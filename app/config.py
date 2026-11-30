@@ -1,0 +1,46 @@
+"""설정값. 모두 환경변수로 덮어쓸 수 있다."""
+import os
+import shutil
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+NOTES_DIR = Path(os.environ.get("NOTES_DIR", ROOT / "notes"))
+PROMPTS_DIR = ROOT / "prompts"
+
+# CLI 경로: 환경변수 → PATH → 알려진 설치 위치 순으로 찾는다.
+# (서버를 띄운 터미널의 PATH에 설치 폴더가 빠져 있어도 동작하도록)
+_HOME = Path.home()
+_LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA", _HOME / "AppData" / "Local"))
+_APPDATA = Path(os.environ.get("APPDATA", _HOME / "AppData" / "Roaming"))
+
+
+def _find_cli(env_var: str, name: str, candidates: list[Path]) -> str:
+    found = os.environ.get(env_var) or shutil.which(name)
+    if found:
+        return found
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    return name  # 못 찾으면 이름 그대로 (실행 시 'CLI를 찾을 수 없음' 오류)
+
+
+AGY = _find_cli("AGY_PATH", "agy", [_LOCALAPPDATA / "agy" / "bin" / "agy.exe"])
+CLAUDE = _find_cli("CLAUDE_PATH", "claude", [
+    _HOME / ".local" / "bin" / "claude.exe",   # 네이티브 설치
+    _APPDATA / "npm" / "claude.cmd",           # npm 전역 설치
+])
+
+# 모델 (비워두면 각 CLI의 기본 모델)
+AGY_MODEL = os.environ.get("AGY_MODEL", "")
+CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "")
+
+# 영상 다운로드 해상도 상한 (화면 속 코드를 읽으려면 너무 낮으면 안 됨)
+VIDEO_MAX_HEIGHT = int(os.environ.get("VIDEO_MAX_HEIGHT", "480"))
+KEEP_VIDEO = os.environ.get("KEEP_VIDEO") == "1"
+
+# 타임아웃(초)
+EXTRACT_TIMEOUT = int(os.environ.get("EXTRACT_TIMEOUT", "3600"))
+CLAUDE_TIMEOUT = int(os.environ.get("CLAUDE_TIMEOUT", "900"))
+
+# 채팅 시 함께 보낼 이전 대화 수
+CHAT_HISTORY_TURNS = int(os.environ.get("CHAT_HISTORY_TURNS", "10"))

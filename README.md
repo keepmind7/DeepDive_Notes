@@ -6,6 +6,28 @@
 - 처리량: 하루 3~4개 영상
 - 비용: **API 키 없이 구독 CLI만 사용** (종량제 과금 없음)
 
+## 빠른 시작
+
+사전 준비: agy·Claude Code CLI가 각자 구독 계정으로 로그인되어 있어야 한다.
+
+```bash
+py -m pip install --user -r requirements.txt
+run.bat            # 또는: py -m uvicorn app.main:app --host 127.0.0.1 --port 8799
+```
+
+브라우저에서 http://127.0.0.1:8799 접속 → URL 입력 → 분석하기.
+
+설정은 환경변수로 바꿀 수 있다 (`app/config.py` 참고).
+
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| `AGY_MODEL` | (agy 기본) | 예: `gemini-4-neon-high`, `gemini-3.8-flash-high` |
+| `CLAUDE_MODEL` | (claude 기본) | 예: `sonnet`, `opus` |
+| `VIDEO_MAX_HEIGHT` | `480` | 다운로드 해상도 상한. 화면 속 코드가 안 읽히면 올린다 |
+| `KEEP_VIDEO` | (꺼짐) | `1`이면 분석 후 영상 파일을 지우지 않음 |
+| `EXTRACT_TIMEOUT` / `CLAUDE_TIMEOUT` | `3600` / `900` | 초 단위 |
+| `NOTES_DIR` | `notes/` | 노트 저장 위치 |
+
 ---
 
 ## 1. 사용 흐름
@@ -101,6 +123,9 @@
 | agy에 유튜브 URL 직접 전달 | ❌ 영상을 보지 못함. 에이전트가 yt-dlp를 실행하려다 무인 모드에서 권한이 거부되어 빈 응답 |
 | yt-dlp로 mp4 다운로드 → agy로 분석 | ✅ 19초 테스트 영상에서 발언 받아쓰기, 타임스탬프별 화면 묘사 모두 정확 |
 | agy `-p` 비대화형 실행 | ✅ `--output-format json` / `stream-json`으로 응답 본문, 토큰 사용량, 거부된 작업 목록 확인 가능 |
+| MVP 전체 흐름 (영상) | ✅ URL 등록 → 다운로드 → agy 추출 → claude 요약 → 영상 파일 삭제까지 약 1분 (19초 영상) |
+| MVP 전체 흐름 (기사) | ✅ trafilatura 본문 추출(약 39KB) → claude 요약, 수치·고유명사 보존 |
+| 채팅 근거 제한 | ✅ 원문에 있는 질문은 출처 섹션과 함께 답변, 없는 질문은 "다루지 않았다" + 가장 가까운 원문 내용 제시 |
 
 ---
 
@@ -130,15 +155,24 @@
 
 ---
 
-## 7. 저장 구조 (예정)
+## 7. 저장 구조
 
 ```
 DeepDive_Notes/
 ├─ README.md
-├─ app/                 # FastAPI 서버 + 프론트
-├─ prompts/             # agy·claude 지시문 파일
-└─ notes/
-   └─ <날짜>_<제목>/
+├─ run.bat              # 서버 실행 + 브라우저 열기
+├─ app/
+│  ├─ main.py           # FastAPI 라우트
+│  ├─ pipeline.py       # 작업 큐, 수집·추출·정리, 채팅
+│  ├─ clis.py           # agy / claude subprocess 호출
+│  ├─ config.py         # 설정 (환경변수)
+│  └─ static/index.html # 화면
+├─ prompts/             # agy·claude 지시문 (수정하면 바로 반영)
+│  ├─ extract_video.md
+│  ├─ summarize.md
+│  └─ chat_system.md
+└─ notes/               # git 제외
+   └─ <YYYYMMDD-HHMMSS-xxxx>/
       ├─ meta.json      # URL, 제목, 상태, 처리 시각
       ├─ extract.md     # 원문 상세 추출본 (채팅 근거)
       ├─ summary.md     # 핵심 내용 + 요약·정리
@@ -151,15 +185,14 @@ DeepDive_Notes/
 
 - [ ] **긴 영상(20~60분)** 이 agy에 한 번에 들어가는지. 안 되면 ffmpeg로 구간을 나눠 추출 후 병합
 - [ ] **화면 속 코드 추출 정확도**: 코딩 영상으로 확인 (테스트 영상은 유명한 영상이라 사전지식 영향 가능성 있음)
-- [ ] trafilatura 기사·블로그 추출 품질
+- [ ] trafilatura 추출 품질을 다양한 사이트(국내 블로그, 뉴스, JS 렌더링 페이지)로 확인
 - [ ] 광고 구간 제외 정확도
 
 ---
 
 ## 9. 개발 로드맵
 
-1. **MVP**: URL 입력 → 다운로드 → agy 추출 → claude 요약 → 결과 화면 → 콘텐츠 단위 채팅
-2. 기사·블로그 지원 (trafilatura)
-3. 작업 큐·진행 상태 표시·실패 재시도
-4. 노트 목록·검색, 여러 노트를 대상으로 하는 채팅
-5. 긴 영상 분할 처리 (검증 결과에 따라)
+1. ✅ **MVP**: URL 입력 → 다운로드 → agy 추출 → claude 요약 → 결과 화면 → 콘텐츠 단위 채팅, 기사·블로그 지원, 순차 작업 큐·단계 표시·실패 재시도
+2. 채팅 답변 스트리밍, 노트 삭제·제목 수정
+3. 노트 목록·검색, 여러 노트를 대상으로 하는 채팅
+4. 긴 영상 분할 처리 (검증 결과에 따라)
