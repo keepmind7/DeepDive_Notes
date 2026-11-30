@@ -55,7 +55,6 @@
 | 항목 | 내용 |
 |---|---|
 | OS | Windows |
-| 프로젝트 폴더 | `C:\Users\jeonghwan.j.lee\Desktop\jeong\club_dev\DeepDive_Notes` |
 | Python | 3.13 (32-bit) |
 | Gemini | **agy (Antigravity CLI) 1.5.20**, Google 계정 OAuth (구독) · 경로 `%LOCALAPPDATA%\agy\bin\agy.exe` (PATH 미등록) |
 | Claude | Claude Code CLI (`claude -p`), 구독 OAuth · `ANTHROPIC_API_KEY`는 설정하지 않음 |
