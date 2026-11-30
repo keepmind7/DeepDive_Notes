@@ -106,9 +106,10 @@ def _safe(fn) -> dict:
         return {"error": str(e)}
 
 
-def get_usage(force: bool = False) -> dict:
+def get_usage(force: bool = False, max_age: float = CACHE_SEC) -> dict:
+    """max_age초 안에 조회한 값이 있으면 그대로 쓴다 (작업 전 확인은 길게 잡아 CLI 실행을 줄인다)."""
     with _lock:
-        if not force and _cache["data"] and time.time() - _cache["at"] < CACHE_SEC:
+        if not force and _cache["data"] and time.time() - _cache["at"] < max_age:
             return _cache["data"]
         with ThreadPoolExecutor(2) as ex:
             claude_f = ex.submit(_safe, _claude_usage)

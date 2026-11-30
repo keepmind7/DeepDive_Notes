@@ -44,3 +44,16 @@ CLAUDE_TIMEOUT = int(os.environ.get("CLAUDE_TIMEOUT", "900"))
 
 # 채팅 시 함께 보낼 이전 대화 수
 CHAT_HISTORY_TURNS = int(os.environ.get("CHAT_HISTORY_TURNS", "10"))
+
+# 긴 영상 분할: SPLIT_MIN분보다 길면 CHUNK_MIN분 단위로 나눠 추출
+SPLIT_MIN = float(os.environ.get("SPLIT_MIN", "40"))
+CHUNK_MIN = float(os.environ.get("CHUNK_MIN", "20"))
+
+# 남은 사용량이 이 비율(%) 이하이면 작업을 시작하지 않고 초기화 시각까지 대기
+LIMIT_PAUSE_PCT = float(os.environ.get("LIMIT_PAUSE_PCT", "3"))
+
+# 묶음 노트(비교·리포트)에 넣을 원문 최대 글자 수. 넘으면 추출본 대신 요약본 사용
+BUNDLE_MAX_CHARS = int(os.environ.get("BUNDLE_MAX_CHARS", "400000"))
+
+# 직접 올리는 파일 최대 크기(MB)
+UPLOAD_MAX_MB = int(os.environ.get("UPLOAD_MAX_MB", "30"))
