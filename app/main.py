@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import pipeline
+from . import pipeline, usage
 from .clis import CliError
 
 STATIC = Path(__file__).parent / "static"
@@ -43,6 +43,11 @@ def _get(nid: str) -> dict:
 @app.get("/")
 def index():
     return FileResponse(STATIC / "index.html")
+
+
+@app.get("/api/usage")
+def usage_info(refresh: bool = False):
+    return usage.get_usage(force=refresh)
 
 
 @app.get("/api/notes")
