@@ -35,18 +35,28 @@ def _parse_reset(text: str | None) -> str | None:
     """'Dec 1, 3:09am (Asia/Seoul)' → 로컬 시각 ISO 문자열. 해석 못 하면 None."""
     if not text:
         return None
+    # 괄호 속 시간대는 claude가 이 PC의 시간대로 찍어 주므로(예: Asia/Seoul) 로컬 시각으로 본다
     s = re.sub(r"\s*\(.*\)\s*$", "", text).strip()
     now = datetime.now()
     for fmt in ("%b %d, %I:%M%p", "%b %d, %I%p", "%I:%M%p", "%I%p"):
         try:
-            dt = datetime.strptime(s, fmt)
+            if "%b" in fmt:
+                # 연도를 붙여서 해석한다. 연도 없이 해석하면 기본 연도 1900(평년) 때문에 'Feb 29'가 오류가 난다
+                dt = None
+                for year in (now.year, now.year + 1):
+                    try:
+                        dt = datetime.strptime(f"{year} {s}", f"%Y {fmt}")
+                    except ValueError:
+                        continue
+                    if dt >= now - timedelta(days=1):
+                        break
+                if dt is None:
+                    raise ValueError(s)
+            else:
+                dt = datetime.strptime(s, fmt)
         except ValueError:
             continue
-        if "%b" in fmt:
-            dt = dt.replace(year=now.year)
-            if dt < now - timedelta(days=1):
-                dt = dt.replace(year=now.year + 1)
-        else:
+        if "%b" not in fmt:   # 시각만 있으면 오늘, 이미 지났으면 내일
             dt = now.replace(hour=dt.hour, minute=dt.minute, second=0, microsecond=0)
             if dt < now:
                 dt += timedelta(days=1)

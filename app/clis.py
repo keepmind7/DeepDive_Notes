@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import tempfile
 import threading
 from pathlib import Path
 from typing import Callable, Iterator
@@ -15,10 +16,18 @@ class CliError(RuntimeError):
     pass
 
 
+_REMOVE_ENV = (
+    # 종량제(API 키) 과금 경로를 막고 구독 로그인만 쓰게 한다
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+    "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI",
+    # Claude Code 세션 안에서 서버를 띄웠을 때의 중첩 실행 감지 회피
+    "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",
+)
+
+
 def _env() -> dict:
     env = os.environ.copy()
-    # 종량제 과금 방지 + Claude Code 세션 안에서 실행될 때의 중첩 감지 회피
-    for key in ("ANTHROPIC_API_KEY", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
+    for key in _REMOVE_ENV:
         env.pop(key, None)
     env["PYTHONUTF8"] = "1"
     return env
@@ -113,7 +122,7 @@ def run_agy(prompt: str, *, cwd: Path, timeout: int, on_start: OnStart | None = 
     return response
 
 
-def _claude_args(output_format: str, system: str | None) -> list[str]:
+def _claude_args(output_format: str, system_file: Path | None) -> list[str]:
     args = [
         config.CLAUDE, "-p",
         "--output-format", output_format,
@@ -125,9 +134,30 @@ def _claude_args(output_format: str, system: str | None) -> list[str]:
         args += ["--verbose", "--include-partial-messages"]
     if config.CLAUDE_MODEL:
         args += ["--model", config.CLAUDE_MODEL]
-    if system:
-        args += ["--append-system-prompt", system]
+    if system_file:
+        # 여러 줄짜리 지시문을 명령줄 인자로 넘기면 claude.cmd(npm 설치) 같은 배치 래퍼에서
+        # 줄바꿈·특수문자(&, |, %)가 깨진다 → 파일로 넘긴다
+        args += ["--append-system-prompt-file", str(system_file)]
     return args
+
+
+class _SystemFile:
+    """지시문을 임시 파일로 써 두고, 끝나면 지운다."""
+
+    def __init__(self, text: str | None):
+        self.text, self.path = text, None
+
+    def __enter__(self) -> Path | None:
+        if self.text:
+            fd, name = tempfile.mkstemp(prefix="deepdive-system-", suffix=".md")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(self.text)
+            self.path = Path(name)
+        return self.path
+
+    def __exit__(self, *exc) -> None:
+        if self.path:
+            self.path.unlink(missing_ok=True)
 
 
 def _claude_result(data: dict | None, err: str = "", code: int | None = None) -> str:
@@ -143,14 +173,36 @@ def _claude_result(data: dict | None, err: str = "", code: int | None = None) ->
 def run_claude(prompt: str, *, cwd: Path, timeout: int, system: str | None = None,
                on_start: OnStart | None = None) -> str:
     """프롬프트는 stdin으로 전달 (Windows 명령줄 길이 제한 회피). 도구는 모두 끈다."""
-    p = _run(_claude_args("json", system), cwd=cwd, timeout=timeout, stdin=prompt, on_start=on_start)
+    with _SystemFile(system) as sf:
+        p = _run(_claude_args("json", sf), cwd=cwd, timeout=timeout, stdin=prompt, on_start=on_start)
     return _claude_result(_parse_json(p.stdout), p.stderr or p.stdout, p.returncode)
 
 
-def stream_claude(prompt: str, *, cwd: Path, system: str | None = None) -> Iterator[dict]:
+def stream_claude(prompt: str, *, cwd: Path, system: str | None = None, timeout: int | None = None,
+                  on_start: OnStart | None = None) -> Iterator[dict]:
     """답변을 조각({"delta": 텍스트})으로 흘려보내고, 마지막에 {"result": 전체 답변}.
-    호출 측이 중간에 멈추면(브라우저 연결 끊김 등) 프로세스를 종료한다."""
-    proc = _popen(_claude_args("stream-json", system), cwd=cwd, stdin=True)
+    호출 측이 중간에 멈추면(브라우저 연결 끊김 등) 프로세스를 종료한다.
+    timeout초가 지나도 끝나지 않으면 프로세스를 끊는다 (멈춘 claude가 영원히 남지 않도록).
+    on_start(proc)로 실행 중인 프로세스를 알려 준다 (채팅 중단용)."""
+    with _SystemFile(system) as sf:
+        yield from _stream_claude(prompt, cwd, sf, timeout, on_start)
+
+
+def _stream_claude(prompt: str, cwd: Path, system_file: Path | None, timeout: int | None,
+                   on_start: OnStart | None) -> Iterator[dict]:
+    proc = _popen(_claude_args("stream-json", system_file), cwd=cwd, stdin=True)
+    if on_start:
+        on_start(proc)
+    timed_out = threading.Event()
+
+    def on_timeout() -> None:
+        timed_out.set()
+        kill_tree(proc)
+
+    timer = threading.Timer(timeout, on_timeout) if timeout else None
+    if timer:
+        timer.daemon = True
+        timer.start()
     err_buf: list[str] = []
 
     def feed() -> None:
@@ -178,7 +230,13 @@ def stream_claude(prompt: str, *, cwd: Path, system: str | None = None) -> Itera
                 result = _claude_result(ev)
         proc.wait(timeout=30)
     finally:
+        if timer:
+            timer.cancel()
         kill_tree(proc)
+        if on_start:
+            on_start(None)
+    if timed_out.is_set():
+        raise CliError(f"claude 시간 초과 ({timeout}초) — 답변을 끊었습니다")
     if result is None:
         raise CliError(f"claude 응답 없음 (exit {proc.returncode}): {_tail(''.join(err_buf))}")
     yield {"result": result}

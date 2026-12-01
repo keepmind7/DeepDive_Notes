@@ -1,6 +1,9 @@
-fastapi
-uvicorn[standard]
-yt-dlp
-imageio-ffmpeg
-trafilatura
-pypdf
+# 검증한 버전 이상. 큰 버전이 바뀌면 깨질 수 있어 상한을 둔다.
+fastapi>=0.137,<1
+uvicorn[standard]>=0.49,<1
+imageio-ffmpeg>=0.8,<1
+trafilatura>=2.4,<3
+pypdf>=6.14,<7
+# yt-dlp는 유튜브 변경을 따라가려면 자주 올려야 하므로 상한을 두지 않는다
+# (다운로드가 갑자기 실패하면: py -m pip install --user -U yt-dlp)
+yt-dlp>=2026.11.23

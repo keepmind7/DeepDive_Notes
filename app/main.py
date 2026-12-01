@@ -6,12 +6,14 @@ import json
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import pipeline, usage
+from . import config, pipeline, usage
 
 STATIC = Path(__file__).parent / "static"
 
@@ -20,9 +22,35 @@ STATIC = Path(__file__).parent / "static"
 async def lifespan(_app: FastAPI):
     pipeline.start_worker()
     yield
+    pipeline.shutdown()   # 실행 중인 agy·claude·ffmpeg를 남기지 않는다
 
 
 app = FastAPI(title="DeepDive Notes", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+def _hostname(value: str) -> str:
+    """'127.0.0.1:8799' / '[::1]:8799' / 'http://localhost:8799' → 호스트 이름만."""
+    if "//" not in value:
+        value = "//" + value
+    return (urlparse(value).hostname or "").lower()
+
+
+@app.middleware("http")
+async def _local_only(request: Request, call_next):
+    """로컬 전용 서버 보호.
+    - Host 검사: 외부 도메인을 127.0.0.1로 돌려 이 서버를 읽는 DNS 리바인딩을 막는다.
+    - Origin 검사: 다른 사이트가 숨은 폼·fetch로 상태 변경 요청(다시 시도·중단·삭제 등)을 보내는 CSRF를 막는다.
+      (브라우저는 다른 사이트에서 보낸 POST에 Origin을 붙인다)"""
+    if _hostname(request.headers.get("host", "")) not in config.ALLOWED_HOSTS:
+        return JSONResponse({"detail": "허용되지 않은 호스트로 들어온 요청입니다"}, status_code=403)
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("origin")
+        cross = (origin is not None and _hostname(origin) not in config.ALLOWED_HOSTS) \
+            or request.headers.get("sec-fetch-site") in ("cross-site", "same-site")
+        if cross:
+            return JSONResponse({"detail": "다른 사이트에서 보낸 요청은 받지 않습니다"}, status_code=403)
+    return await call_next(request)
 
 
 @app.exception_handler(pipeline.UserError)
@@ -71,6 +99,11 @@ class PresetIn(BaseModel):
 
 class ChatIn(BaseModel):
     message: str
+
+
+class MemoIn(BaseModel):
+    text: str
+    rev: float | None = None   # 화면이 매기는 판 번호 (늦게 도착한 옛 저장 요청 무시용)
 
 
 def _get(nid: str) -> dict:
@@ -154,7 +187,20 @@ def detail(nid: str):
         "summary": pipeline.read_text(nid, "summary.md"),
         "extract": pipeline.read_text(nid, "extract.md"),
         "chat": pipeline.read_chat(nid),
+        "memo": (pipeline.read_text(nid, "memo.md") or "").rstrip() or None,
+        "links": pipeline.note_links(nid),
     }
+
+
+@app.put("/api/notes/{nid}/memo")
+def save_memo(nid: str, body: MemoIn):
+    _get(nid)
+    return pipeline.save_memo(nid, body.text, body.rev)
+
+
+@app.get("/api/graph")
+def graph():
+    return pipeline.link_graph()
 
 
 @app.patch("/api/notes/{nid}")
@@ -181,6 +227,12 @@ def resummarize(nid: str, body: PresetIn):
     return pipeline.resummarize(nid, body.preset)
 
 
+@app.post("/api/notes/{nid}/reextract")
+def reextract(nid: str):
+    _get_idle(nid)
+    return pipeline.reextract(nid)
+
+
 @app.post("/api/notes/{nid}/cancel")
 def cancel(nid: str):
     _get(nid)
@@ -191,6 +243,12 @@ def cancel(nid: str):
 def abort(nid: str):
     _get(nid)
     return pipeline.abort(nid)
+
+
+@app.post("/api/notes/{nid}/chat/stop")
+def chat_stop(nid: str):
+    _get(nid)
+    return pipeline.stop_chat(nid)
 
 
 @app.post("/api/notes/{nid}/chat/stream")

@@ -1,18 +1,23 @@
 """노트 저장소 + 순차 작업 큐(수집 → 추출 → 정리) + 채팅·검색·묶음 노트."""
 import base64
+import binascii
+import ipaddress
 import json
+import math
 import os
 import queue
 import re
 import shutil
+import socket
 import threading
 import time
 import traceback
+import urllib.request
 import uuid
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
-from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse
 
 from . import config
 from .clis import _run, kill_tree, run_agy, run_claude, stream_claude
@@ -43,13 +48,15 @@ PDF_TEXT, PDF_OCR = "PDF 텍스트 추출 중", "PDF 분석 중 (Gemini)"
 SUMMARIZE = "요약·정리 중 (Claude)"
 _EXTRACT_STEPS = {"video": [DOWNLOAD, VIDEO], "article": [ARTICLE], "pdf": [PDF_TEXT],
                   "image": [IMAGE], "text": [], "bundle": []}
-_TEMP_GLOBS = ("video.*", "part*.mp4", "image.*", "*.tmp")
+_TEMP_GLOBS = ("video.*", "part*.mp4", "image.*", "captions*.txt", "*.part", "*.ytdl")
+# 쓰는 중인 임시 파일(*.tmp)은 다른 스레드가 곧 교체할 수 있으므로 서버 시작 때만 지운다
 
 _jobs: "queue.Queue[str]" = queue.Queue()
 _pending: list[str] = []          # 큐 순서 표시용 (여기 없는 항목은 워커가 건너뜀)
 _lock = threading.Lock()
 _running: dict = {"nid": None, "proc": None}
 _abort: set[str] = set()
+_shutting_down = threading.Event()
 
 
 class UserError(ValueError):
@@ -87,16 +94,20 @@ def note_dir(nid: str) -> Path:
 
 def _write_atomic(path: Path, text: str) -> None:
     """임시 파일에 쓴 뒤 교체 → 쓰는 도중 서버가 꺼져도 원래 파일이 깨지지 않는다.
-    (그래서 읽기는 잠금 없이 해도 반쯤 쓴 파일을 읽지 않는다)"""
-    tmp = path.with_name(path.name + ".tmp")
+    (그래서 읽기는 잠금 없이 해도 반쯤 쓴 파일을 읽지 않는다)
+    임시 파일 이름은 매번 달라서, 같은 파일을 동시에 써도 서로의 임시 파일을 덮어쓰지 않는다."""
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     tmp.write_text(text, encoding="utf-8")
-    for _ in range(5):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:  # Windows: 다른 쪽이 잠깐 열고 있는 경우
-            time.sleep(0.05)
-    os.replace(tmp, path)
+    try:
+        for _ in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:  # Windows: 다른 쪽이 잠깐 열고 있는 경우
+                time.sleep(0.05)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _load(path: Path) -> dict:
@@ -175,8 +186,10 @@ def canonical_key(url: str) -> str:
 
 
 def find_duplicate(url: str) -> dict | None:
+    """실패한 노트는 중복으로 치지 않는다 (다시 넣는 것 = 다시 해 보겠다는 뜻)."""
     key = canonical_key(url)
-    return next((m for m in list_notes() if m.get("url") and canonical_key(m["url"]) == key), None)
+    return next((m for m in list_notes()
+                 if m.get("url") and m.get("status") != "error" and canonical_key(m["url"]) == key), None)
 
 
 # ---------- 노트 생성 ----------
@@ -237,8 +250,14 @@ def create_file_note(filename: str, data_b64: str, title: str = "") -> dict:
     kind = _FILE_KINDS.get(ext)
     if not kind:
         raise UserError(f"지원하지 않는 파일 형식입니다 ({ext or '확장자 없음'}). PDF, 이미지, TXT, MD만 가능합니다")
-    data = base64.b64decode(data_b64)
-    if len(data) > config.UPLOAD_MAX_MB * 1024 * 1024:
+    limit = config.UPLOAD_MAX_MB * 1024 * 1024
+    if len(data_b64) > limit * 4 // 3 + 4:   # 디코딩 전에 크기부터 확인 (base64는 원본의 4/3배)
+        raise UserError(f"파일이 {config.UPLOAD_MAX_MB}MB를 넘습니다")
+    try:
+        data = base64.b64decode(data_b64, validate=True)
+    except (binascii.Error, ValueError):
+        raise UserError("파일 데이터가 올바르지 않습니다 (base64 해석 실패)")
+    if len(data) > limit:
         raise UserError(f"파일이 {config.UPLOAD_MAX_MB}MB를 넘습니다")
     if kind == "text":
         try:
@@ -301,10 +320,14 @@ def _first_line(text: str, n: int) -> str:
 
 # ---------- 큐 조작 ----------
 
-def enqueue(nid: str) -> None:
+def enqueue(nid: str) -> bool:
+    """이미 대기 중이거나 처리 중이면 다시 넣지 않는다 (더블클릭·스케줄러와 수동 재시도가 겹쳐도 한 번만 실행)."""
     with _lock:
+        if nid in _pending or _running["nid"] == nid:
+            return False
         _pending.append(nid)
     _jobs.put(nid)
+    return True
 
 
 def retry(nid: str, **fields) -> dict:
@@ -328,20 +351,53 @@ def resummarize(nid: str, preset: str) -> dict:
     return retry(nid, preset=preset)
 
 
-def _cleanup_temp(d: Path) -> None:
-    for pattern in _TEMP_GLOBS:
+def reextract(nid: str) -> dict:
+    """추출부터 다시: 추출본·요약을 지우고 처음부터 처리한다 (메모·채팅은 유지).
+    추출이 잘못된 노트(예: Gemini가 파일을 못 읽은 채 저장된 경우)를 고칠 때 쓴다."""
+    meta = read_meta(nid)
+    if meta.get("kind") == "bundle":
+        raise UserError("묶음 노트는 추출 단계가 없습니다. '다시 요약'을 쓰세요")
+    d = note_dir(nid)
+    for f in [d / "extract.md", d / "summary.md", *d.glob("chunk-*.md")]:
+        f.unlink(missing_ok=True)
+    return retry(nid, tags=[], reextracted_at=_now())
+
+
+def _unlink_quietly(path: Path) -> None:
+    """Windows에서 다른 프로세스가 잠깐 파일을 잡고 있으면 지우기가 실패한다. 몇 번 다시 해 보고, 그래도 안 되면 넘어간다
+    (남은 임시 파일은 다음 작업 끝이나 서버 시작 때 다시 지운다)."""
+    for _ in range(5):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            time.sleep(0.5)
+        except OSError:
+            return
+
+
+def _cleanup_temp(d: Path, include_tmp: bool = False) -> None:
+    for pattern in _TEMP_GLOBS + (("*.tmp",) if include_tmp else ()):
         for f in d.glob(pattern):
-            f.unlink(missing_ok=True)
+            if not (config.KEEP_VIDEO and f.name.startswith("video.") and not f.name.endswith((".part", ".ytdl"))):
+                _unlink_quietly(f)
+
+
+def _ever_processed(nid: str, d: Path) -> bool:
+    """사용자가 남긴 것(메모·채팅)이나 중간 결과(구간 추출본)가 있거나 한 번이라도 완료된 노트는
+    취소·중단해도 지우지 않는다."""
+    return any((d / n).exists() for n in ("extract.md", "memo.md", "chat.jsonl")) \
+        or any(d.glob("chunk-*.md")) or bool(read_meta(nid).get("summarized_at"))
 
 
 def _remove_or_restore(nid: str, reason: str) -> dict:
-    """취소·중단 후 정리: 요약이 있으면 완료로, 추출까지 했으면 실패로 되돌리고, 아무 결과가 없으면 삭제."""
+    """취소·중단 후 정리: 요약이 있으면 완료로, 처리된 적이 있으면 실패로 되돌리고, 아무 결과가 없으면 삭제."""
     d = note_dir(nid)
     _cleanup_temp(d)
     if (d / "summary.md").exists():
         return {**update_meta(nid, status="done", stage=DONE, error=None, retry_at=None, progress=None),
                 "deleted": False}
-    if (d / "extract.md").exists():
+    if _ever_processed(nid, d):
         return {**update_meta(nid, status="error", stage=FAILED, error=reason, retry_at=None, progress=None),
                 "deleted": False}
     with _lock:
@@ -356,6 +412,10 @@ def cancel(nid: str) -> dict:
     with _lock:
         if nid in _pending:
             _pending.remove(nid)
+        elif _running["nid"] == nid and status == "queued":
+            # 워커가 막 꺼내서 사용량을 확인하는 중 (화면에는 아직 '대기'로 보임) → 중단으로 처리
+            _abort.add(nid)
+            return {"id": nid, "aborting": True, "deleted": False}
         elif status != "waiting":
             raise NotCancellable("대기 중인 작업만 취소할 수 있습니다 (처리 중이면 '중단'을 쓰세요)")
     return _remove_or_restore(nid, "다시 시도를 취소했습니다.")
@@ -381,6 +441,7 @@ def delete_note(nid: str) -> dict:
         if nid in _pending:
             _pending.remove(nid)
         shutil.rmtree(d, ignore_errors=True)
+    invalidate_graph()
     return {"id": nid, "deleted": True}
 
 
@@ -388,11 +449,20 @@ def rename_note(nid: str, title: str) -> dict:
     title = title.strip()
     if not title:
         raise UserError("제목을 입력하세요")
-    return update_meta(nid, title=title[:200], title_locked=True)
+    meta = update_meta(nid, title=title[:200], title_locked=True)
+    invalidate_graph()
+    return meta
 
 
 def _prompt(name: str) -> str:
     return (config.PROMPTS_DIR / name).read_text(encoding="utf-8")
+
+
+def _inside(tag: str, text: str) -> str:
+    """외부에서 온 글(원문·게시물·질문)을 <tag>…</tag> 안에 넣는다. 글 속의 </tag>는 무력화해서
+    외부 글이 경계를 닫고 지시문처럼 보이게 만드는 것을 막는다."""
+    safe = re.sub(rf"<\s*/\s*{tag}\s*>", f"</ {tag}>", text, flags=re.I)
+    return f"<{tag}>\n{safe}\n</{tag}>"
 
 
 # ---------- 단계·중단·진행률 ----------
@@ -549,7 +619,12 @@ def _download_video(url: str, d: Path, nid: str, height: int) -> tuple[dict, Pat
         "postprocessor_hooks": [pp_hook],
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
+        info = ydl.extract_info(url, download=False)
+        # 진행 중·예정인 라이브는 받기 시작하면 끝나지 않는다 (디스크가 찰 때까지 받고 워커가 멈춤)
+        if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming", "post_live"):
+            raise RuntimeError("라이브 방송(진행 중·예정·방금 끝나 처리 중)은 분석할 수 없습니다. "
+                               "다시보기가 올라온 뒤에 다시 넣어 주세요")
+        info = ydl.process_ie_result(info, download=True)
         captions = _save_captions(ydl, info, d)
     files = sorted(d.glob("video.*"))
     if not files:
@@ -605,27 +680,71 @@ def _vtt_to_text(vtt: str, window: int = 30) -> str:
 
 
 def _video_hints(info: dict, captions: Path | None, segment: tuple[float, float] | None) -> str:
+    """참고 자료 안내. 분할 구간이면 챕터·자막 시각을 그 구간 기준(00:00부터)으로 바꿔서 준다
+    — 출력은 구간 기준으로 쓰라면서 참고 자료는 전체 기준으로 주면, 모델이 전체 시각을 섞어 써서
+    서버 보정 때 시각이 두 번 밀린다."""
+    off, end = segment if segment else (0.0, float("inf"))
+    basis = "이 영상 파일 기준 시각" if segment else "영상 기준 시각"
     lines = []
-    chapters = info.get("chapters") or []
+    chapters = [(c.get("start_time", 0) - off, c.get("title", "")) for c in info.get("chapters") or []
+                if c.get("end_time", c.get("start_time", 0) + 1) > off and c.get("start_time", 0) < end]
     if chapters:
-        ch = " / ".join(f"{_fmt_ts(c.get('start_time', 0))} {c.get('title', '')}" for c in chapters[:40])
-        lines.append(f"- 유튜브 챕터(섹션 구분 참고용, 전체 영상 기준 시각): {ch}")
+        ch = " / ".join(f"{_fmt_ts(max(0, t))} {title}" for t, title in chapters[:40])
+        lines.append(f"- 유튜브 챕터(섹션 구분 참고용, {basis}): {ch}")
     if captions:
-        rng = f" 이 조각은 전체 영상의 {_fmt_ts(segment[0])}~{_fmt_ts(segment[1])} 구간이므로 자막도 그 구간만 참고하라." \
-            if segment else ""
         lines.append(
-            f"- 같은 폴더의 `{captions.name}`는 유튜브 자막(자동 생성일 수 있음, 전체 영상 기준 시각)이다. "
+            f"- 같은 폴더의 `{captions.name}`는 유튜브 자막(자동 생성일 수 있음, {basis})이다. "
             "이 파일도 읽어서 고유명사·전문용어 철자 확인과 잘 안 들리는 발언 보완에만 참고하라. "
-            "영상에서 확인되지 않는 내용을 자막만 보고 추가하지는 마라." + rng
+            "영상에서 확인되지 않는 내용을 자막만 보고 추가하지는 마라."
         )
     if segment:
         lines.append(
             f"- 이 영상 파일은 전체 영상의 {_fmt_ts(segment[0])}~{_fmt_ts(segment[1])} 구간을 잘라낸 조각이다. "
-            "**타임스탬프는 이 조각 파일 기준(00:00부터)으로** 적어라 (서버가 전체 기준으로 바꾼다)."
+            "**타임스탬프는 이 조각 파일 기준(00:00부터)으로** 적어라 (서버가 전체 기준으로 바꾼다). "
+            "위 챕터·자막 시각도 이미 이 조각 기준으로 맞춰 두었다."
         )
         if segment[0] > 0:
             lines.append("- 중간 구간이므로 `## 개요`는 생략하고 시간순 섹션부터 출력하라.")
     return ("\n## 참고 자료\n" + "\n".join(lines) + "\n") if lines else ""
+
+
+_CAPTION_LINE_RE = re.compile(r"^\[((?:\d+:)?\d{1,2}:\d{2})\]\s?(.*)$")
+
+
+def _segment_captions(captions: Path | None, d: Path, idx: int, start: float, end: float) -> Path | None:
+    """전체 자막에서 [start, end] 구간만 골라 시각을 구간 기준으로 바꾼 captions_partN.txt."""
+    if not captions or not captions.exists():
+        return None
+    out = []
+    for line in captions.read_text(encoding="utf-8").splitlines():
+        m = _CAPTION_LINE_RE.match(line)
+        if not m:
+            continue
+        sec = sum(int(x) * 60 ** i for i, x in enumerate(reversed(m.group(1).split(":"))))
+        if start - 30 <= sec <= end:   # 자막은 30초 단위로 묶여 있어서 앞쪽 30초를 더 본다
+            out.append(f"[{_fmt_ts(max(0, sec - start))}] {m.group(2)}")
+    if not out:
+        return None
+    path = d / f"captions_part{idx}.txt"
+    path.write_text("\n".join(out), encoding="utf-8")
+    return path
+
+
+_EXTRACT_FAILED_RE = re.compile(r"^\s*`?EXTRACT_FAILED\s*:?\s*(.*)", re.S)
+# 지시를 어기고 실패를 설명문으로 돌려준 경우를 잡기 위한 알려진 오류 문구.
+# 오탐을 막으려고 '짧은 응답' + '읽으려던 파일 이름을 언급' + '오류 문구'가 모두 맞을 때만 실패로 본다.
+_READ_ERROR_RE = re.compile(r"exceeds the \d+\s*MB limit|파일 크기 제한|읽기에 실패|could not (?:read|open) the file", re.I)
+
+
+def _checked(text: str, what: str, filename: str = "") -> str:
+    """agy가 파일을 읽지 못하고 돌려준 응답이면 실패로 처리한다 (오류 설명이 추출본·요약이 되지 않도록)."""
+    m = _EXTRACT_FAILED_RE.match(text)
+    if m:
+        raise RuntimeError(f"Gemini가 {what} 파일을 읽지 못함: {m.group(1).strip().strip('`').strip()[:300] or '사유 없음'}")
+    if filename and len(text) < 3000 and filename in text and _READ_ERROR_RE.search(text):
+        brief = " ".join(text.split())[:300]
+        raise RuntimeError(f"Gemini가 {what} 파일을 읽지 못함: {brief}")
+    return text
 
 
 def _agy_video(nid: str, d: Path, video: Path, info: dict, captions: Path | None,
@@ -633,40 +752,70 @@ def _agy_video(nid: str, d: Path, video: Path, info: dict, captions: Path | None
     prompt = (_prompt("extract_video.md").replace("{video_file}", video.name)
               .replace("{hints}", _video_hints(info, captions, segment)))
     size = (segment[1] - segment[0]) if segment else (info.get("duration") or 300)
-    return _timed(nid, VIDEO, "analyze", size,
-                  partial(run_agy, prompt, cwd=d, timeout=config.EXTRACT_TIMEOUT), detail=detail)
+    return _checked(_timed(nid, VIDEO, "analyze", size,
+                           partial(run_agy, prompt, cwd=d, timeout=config.EXTRACT_TIMEOUT), detail=detail),
+                    "영상", video.name)
 
 
-_TS_RE = re.compile(r"(?<![\d:.])(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?![\d:])")
+_TS = r"(?:\d{1,2}:)?\d{1,2}:\d{2}"
+# 대괄호 안의 시각([12:30], [1:02:03], [12:30~13:10])만 영상 타임스탬프로 본다.
+# 본문 속 "오후 12:30", "09:00~18:00" 같은 일반 시각은 건드리지 않는다 (프롬프트도 시각을 대괄호로 쓰게 한다).
+_BRACKET_TS_RE = re.compile(rf"\[\s*({_TS})(\s*[~–\-]\s*)?({_TS})?\s*\]")
 
 
 def _shift_timestamps(text: str, offset: float, long: bool) -> str:
-    """코드 블록 밖의 mm:ss / h:mm:ss 를 offset초만큼 뒤로 민다 (분할 추출 결과를 전체 기준으로)."""
+    """코드 블록 밖, 대괄호 안의 mm:ss / h:mm:ss 를 offset초만큼 뒤로 민다 (분할 추출 결과를 전체 기준으로)."""
+    def one(ts: str) -> str | None:
+        parts = [int(x) for x in ts.split(":")]
+        if parts[-1] >= 60 or (len(parts) == 3 and parts[1] >= 60):
+            return None
+        return _fmt_ts(sum(p * 60 ** i for i, p in enumerate(reversed(parts))) + offset, long)
+
     def shift(m: re.Match) -> str:
-        h, mi, s = int(m.group(1) or 0), int(m.group(2)), int(m.group(3))
-        return m.group(0) if s >= 60 else _fmt_ts(h * 3600 + mi * 60 + s + offset, long)
+        a = one(m.group(1))
+        b = one(m.group(3)) if m.group(3) else None
+        if a is None or (m.group(3) and b is None):
+            return m.group(0)
+        return f"[{a}{m.group(2) or ''}{b or ''}]" if m.group(3) else f"[{a}]"
 
     out, in_code = [], False
     for line in text.split("\n"):
         if line.lstrip().startswith("```"):
             in_code = not in_code
-        out.append(line if in_code else _TS_RE.sub(shift, line))
+        out.append(line if in_code else _BRACKET_TS_RE.sub(shift, line))
     return "\n".join(out)
 
 
-def _extract_chunked(nid: str, d: Path, video: Path, info: dict, captions: Path | None) -> str:
+def _plan_parts(duration: float, size_mb: float) -> int:
+    """나눌 구간 수 = max(길이 기준, 파일 크기 기준).
+    길이: SPLIT_MIN분을 넘으면 CHUNK_MIN분 안팎으로. 크기: agy 읽기 한도의 80% 안팎으로
+    (-c copy로 자르면 키프레임 위치에 따라 구간 크기가 조금씩 달라지므로 여유를 둔다)."""
+    by_len = math.ceil(duration / (config.CHUNK_MIN * 60)) if duration > config.SPLIT_MIN * 60 else 1
+    by_size = math.ceil(size_mb / (config.AGY_FILE_MAX_MB * 0.8))
+    return max(1, by_len, by_size)
+
+
+def _extract_chunked(nid: str, d: Path, video: Path, info: dict, captions: Path | None, parts: int) -> str:
     import imageio_ffmpeg
 
     ff = imageio_ffmpeg.get_ffmpeg_exe()
     duration = float(info.get("duration") or 0)
-    starts = list(range(0, int(duration), int(config.CHUNK_MIN * 60)))
-    if len(starts) > 1 and duration - starts[-1] < 120:
-        starts.pop()  # 2분 미만 꼬리는 앞 구간에 붙인다
+    if not duration:
+        raise RuntimeError("영상 길이를 알 수 없어 구간으로 나누지 못함 — 화질을 기본(480p)으로 바꿔 다시 넣어 보세요")
+    step = duration / parts
+    starts = [round(i * step) for i in range(parts)]
     long = duration >= 3600
     bodies = []
     for i, s in enumerate(starts):
         e = min(duration, starts[i + 1] + 10) if i + 1 < len(starts) else duration  # 10초 겹침
         label = f"구간 {i + 1}/{len(starts)} ({_fmt_ts(s, long)}~{_fmt_ts(e, long)})"
+        # 구간별 결과를 디스크에 남겨 두고, 다시 시도할 때 끝난 구간은 건너뛴다
+        # (마지막 구간에서 실패해도 앞 구간에 쓴 시간·Gemini 사용량이 날아가지 않도록).
+        # 파일 이름에 구간 수를 넣어서, 나누는 방식이 바뀌면 예전 결과를 쓰지 않게 한다.
+        checkpoint = d / f"chunk-{parts}-{i + 1}.md"
+        if checkpoint.exists():
+            bodies.append(checkpoint.read_text(encoding="utf-8"))
+            continue
         part = d / f"part{i + 1}.mp4"
         p = _run([ff, "-y", "-loglevel", "error", "-ss", str(s), "-i", str(video), "-t", str(e - s),
                   "-c", "copy", "-avoid_negative_ts", "make_zero", str(part)],
@@ -674,11 +823,21 @@ def _extract_chunked(nid: str, d: Path, video: Path, info: dict, captions: Path 
         _check_abort(nid)
         if p.returncode != 0 or not part.exists():
             raise RuntimeError(f"영상 분할 실패: {(p.stderr or '').strip()[-300:]}")
-        try:
-            body = _agy_video(nid, d, part, info, captions, (s, e), detail=label)
-        finally:
+        part_mb = part.stat().st_size / 1024 / 1024
+        if part_mb > config.AGY_FILE_MAX_MB:
             part.unlink(missing_ok=True)
-        bodies.append(f"> 🎞 {label}\n\n" + _shift_timestamps(body, s, long))
+            raise RuntimeError(f"구간 파일이 너무 큼 ({part_mb:.0f}MB > {config.AGY_FILE_MAX_MB:g}MB) — "
+                               "화질을 기본(480p)으로 바꿔 다시 넣어 보세요")
+        part_captions = _segment_captions(captions, d, i + 1, s, e)
+        try:
+            body = _agy_video(nid, d, part, info, part_captions, (s, e), detail=label)
+        finally:
+            _unlink_quietly(part)
+            if part_captions:
+                _unlink_quietly(part_captions)
+        text = f"> 🎞 {label}\n\n" + _shift_timestamps(body, s, long)
+        _write_atomic(checkpoint, text)
+        bodies.append(text)
     return "\n\n".join(bodies)
 
 
@@ -690,17 +849,18 @@ def _process_video(nid: str, d: Path, meta: dict) -> str:
     duration = info.get("duration") or 0
     channel = info.get("channel") or info.get("uploader")
     update_meta(nid, title=title, channel=channel, duration=duration)
-    split = duration > config.SPLIT_MIN * 60
+    size_mb = video.stat().st_size / 1024 / 1024
+    parts = _plan_parts(duration, size_mb)
     try:
-        body = _extract_chunked(nid, d, video, info, captions) if split \
+        body = _extract_chunked(nid, d, video, info, captions, parts) if parts > 1 \
             else _agy_video(nid, d, video, info, captions)
     finally:
         if not config.KEEP_VIDEO:
-            video.unlink(missing_ok=True)
+            _unlink_quietly(video)
         if captions:
-            captions.unlink(missing_ok=True)
+            _unlink_quietly(captions)
     extras = (["유튜브 자막을 용어 확인용으로 참고"] if captions else []) + \
-             ([f"{config.CHUNK_MIN:g}분 단위로 나눠 추출"] if split else [])
+             ([f"{parts}개 구간(약 {duration / parts / 60:.0f}분씩)으로 나눠 추출 — 영상 {size_mb:.0f}MB"] if parts > 1 else [])
     return (f"# {title}\n\n- 출처: {meta['url']}\n- 채널: {channel or '-'}\n"
             f"- 길이: {_fmt_ts(duration) if duration else '알 수 없음'}\n"
             + (f"- 추출 방식: {', '.join(extras)}\n" if extras else "")
@@ -740,7 +900,7 @@ def _process_article(nid: str, d: Path, meta: dict) -> str:
         if image:
             update_meta(nid, title=title)
             _add_step(nid, IMAGE, after=ARTICLE)
-            text += "\n\n" + _analyze_image_url(nid, d, image, desc)
+            text += "\n\n" + _analyze_image_url(nid, d, urljoin(meta["url"], image), desc)
 
     update_meta(nid, title=title)
     return f"# {title}\n\n" + "\n".join(source_lines) + f"\n\n---\n\n{text}\n"
@@ -749,11 +909,35 @@ def _process_article(nid: str, d: Path, meta: dict) -> str:
 _IMAGE_EXT = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
 
 
-def _download_image(url: str, d: Path) -> Path:
-    import urllib.request
+def _check_public_http(url: str) -> None:
+    """외부 페이지가 정한 주소(og:image)를 서버가 대신 가져오므로, 로컬 파일(file://)이나
+    이 PC·사내망 주소를 가리키면 거부한다 (로컬 파일·내부 서비스 내용이 추출본으로 새는 것 방지)."""
+    u = urlparse(url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise RuntimeError(f"http(s) 주소가 아님 ({u.scheme or '형식 오류'})")
+    try:
+        addrs = {info[4][0] for info in socket.getaddrinfo(u.hostname, u.port or None)}
+    except socket.gaierror:
+        raise RuntimeError(f"주소를 찾을 수 없음 ({u.hostname})")
+    for a in addrs:
+        ip = ipaddress.ip_address(a.split("%")[0])
+        if not ip.is_global:
+            raise RuntimeError(f"내부망·로컬 주소는 가져오지 않음 ({u.hostname} → {ip})")
 
+
+class _PublicOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """리다이렉트로 내부망 주소로 넘어가는 것도 막는다."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _check_public_http(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _download_image(url: str, d: Path) -> Path:
+    _check_public_http(url)
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    opener = urllib.request.build_opener(_PublicOnlyRedirect())
+    with opener.open(req, timeout=30) as r:
         ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if ctype not in _IMAGE_EXT:
             raise RuntimeError(f"이미지가 아님 ({ctype or '형식 알 수 없음'})")
@@ -766,9 +950,11 @@ def _download_image(url: str, d: Path) -> Path:
 
 
 def _agy_image(nid: str, d: Path, image: Path, post_text: str) -> str:
+    safe_post = re.sub(r"<\s*/\s*post\s*>", "</ post>", post_text[:1500], flags=re.I)
     prompt = (_prompt("extract_image.md").replace("{image_file}", image.name)
-              .replace("{post_text}", post_text[:1500]))
-    return _timed(nid, IMAGE, "image", 1, partial(run_agy, prompt, cwd=d, timeout=600))
+              .replace("{post_text}", safe_post))
+    return _checked(_timed(nid, IMAGE, "image", 1, partial(run_agy, prompt, cwd=d, timeout=600)),
+                    "이미지", image.name)
 
 
 def _analyze_image_url(nid: str, d: Path, url: str, post_text: str) -> str:
@@ -828,12 +1014,15 @@ def _process_pdf(nid: str, d: Path, meta: dict) -> str:
     if pdf_title and title == Path(meta["source"]).stem:  # 파일 이름 대신 문서 제목 사용
         title = update_meta(nid, title=pdf_title)["title"]
     method = "PDF 텍스트 추출"
-    if len(text) < 80 * max(1, len(pages)):  # 쪽당 평균 80자 미만 → 텍스트 층이 없거나 거의 그림
+    # 글자가 거의 없는 쪽(80자 미만)이 30% 이상이면 Gemini로 다시 읽는다.
+    # 평균만 보면 글 많은 1쪽 + 그림 슬라이드 20쪽 같은 문서에서 그림 쪽 내용을 통째로 놓친다.
+    sparse = sum(1 for _, t in pages if len(t) < 80)
+    if len(text) < 80 * max(1, len(pages)) or sparse >= max(1, 0.3 * len(pages)):
         _add_step(nid, PDF_OCR, after=PDF_TEXT)
-        text = _timed(nid, PDF_OCR, "pdf", len(pages),
-                      partial(run_agy, _prompt("extract_pdf.md").replace("{pdf_file}", src.name),
-                              cwd=d, timeout=config.EXTRACT_TIMEOUT))
-        method = "Gemini 문서 분석 (텍스트 층이 없는 PDF)"
+        text = _checked(_timed(nid, PDF_OCR, "pdf", len(pages),
+                               partial(run_agy, _prompt("extract_pdf.md").replace("{pdf_file}", src.name),
+                                       cwd=d, timeout=config.EXTRACT_TIMEOUT)), "PDF", src.name)
+        method = "Gemini 문서 분석 (텍스트 층이 없거나 그림 위주인 쪽이 많은 PDF)"
     return (f"# {title}\n\n- 출처: 직접 올린 PDF ({meta['source']}, {len(pages)}쪽)\n"
             f"- 추출 방식: {method}\n\n---\n\n{text}\n")
 
@@ -876,12 +1065,16 @@ def process(nid: str) -> None:
         extract = _PROCESSORS[meta["kind"]](nid, d, meta)
         _check_abort(nid)
         _write_atomic(extract_path, extract)
+        for f in d.glob("chunk-*.md"):   # 구간별 중간 결과는 합친 추출본이 저장되면 필요 없음
+            _unlink_quietly(f)
     preset = meta.get("preset") or ("compare" if meta["kind"] == "bundle" else "default")
-    prompt = f"{_prompt(PRESETS[preset]['file'])}{TAG_INSTRUCTION}\n\n<source>\n{extract}\n</source>\n"
+    prompt = f"{_prompt(PRESETS[preset]['file'])}{TAG_INSTRUCTION}\n\n{_inside('source', extract)}\n"
     summary, tags = _split_tags(_timed(nid, SUMMARIZE, "summarize", len(extract),
                                        partial(run_claude, prompt, cwd=d, timeout=config.CLAUDE_TIMEOUT)))
     _write_atomic(d / "summary.md", summary)
     _set_stage(nid, DONE, status="done", tags=tags, preset=preset, summarized_at=_now())
+    invalidate_graph()
+    _cleanup_temp(d)   # 추출 중에 못 지운 영상·이미지 임시 파일 정리
 
 
 # ---------- 사용량 연동 ----------
@@ -948,19 +1141,23 @@ def _worker() -> None:
             if nid not in _pending:
                 _jobs.task_done()
                 continue
+            # 대기 목록에서 빼는 것과 '처리 중' 표시를 한 번에 한다. 사이에 틈이 있으면
+            # 사용량 확인(최대 90초) 동안 취소·중단이 거부되고 삭제는 허용되는 공백이 생긴다.
             _pending.remove(nid)
+            _running.update(nid=nid, proc=None)
         try:
             reset_at = _limit_reset_at(nid, read_meta(nid))
+            _check_abort(nid)   # 사용량을 확인하는 동안 취소·중단했으면 여기서 멈춘다
             if reset_at:
                 _wait_for_reset(nid, reset_at)
                 continue
-            with _lock:
-                _running.update(nid=nid, proc=None)
             process(nid)
         except KeyError:
             pass  # 처리 전·중에 삭제된 노트
         except Exception as e:
-            if nid in _abort:
+            if _shutting_down.is_set():
+                pass  # 서버 종료로 끊긴 작업: running 상태 그대로 두면 다음 시작 때 이어서 처리
+            elif nid in _abort:
                 try:
                     _remove_or_restore(nid, "사용자가 중단했습니다.")
                 except KeyError:
@@ -1005,7 +1202,7 @@ def start_worker() -> None:
         if meta.get("status") == "cancelled":  # 이전 버전의 '취소됨' 노트 정리
             shutil.rmtree(d, ignore_errors=True)
             continue
-        _cleanup_temp(d)
+        _cleanup_temp(d, include_tmp=True)
     # 서버가 꺼졌을 때 끝나지 않은 작업은 다시 큐에 넣는다 (한도 대기는 스케줄러가 처리)
     for meta in reversed(list_notes()):
         if meta.get("status") in ("queued", "running"):
@@ -1032,23 +1229,169 @@ def search_notes(q: str = "", tag: str = "") -> list[dict]:
         if tag and tag.lower() not in [t.lower() for t in meta.get("tags") or []]:
             continue
         if terms:
-            summary = read_text(meta["id"], "summary.md") or ""
-            extract = read_text(meta["id"], "extract.md") or ""
-            hay = "\n".join([meta.get("title") or "", " ".join(meta.get("tags") or []), summary, extract]).lower()
+            texts = [read_text(meta["id"], n) or "" for n in ("memo.md", "summary.md", "extract.md")]
+            hay = "\n".join([meta.get("title") or "", " ".join(meta.get("tags") or []), *texts]).lower()
             if not all(t in hay for t in terms):
                 continue
-            meta = {**meta, "snippet": _snippet(summary, terms[0]) or _snippet(extract, terms[0])}
+            meta = {**meta, "snippet": next(filter(None, (_snippet(t, terms[0]) for t in texts)), None)}
         out.append(meta)
     return out
+
+
+# ---------- 내 메모·링크 (지식 베이스) ----------
+# 메모의 [[노트 id 또는 제목|보여줄 글자]]가 노트 사이의 링크가 된다 (Obsidian 위키링크 형식).
+# 묶음 노트 → 원래 노트도 링크로 친다. 모두 notes/ 폴더를 그때그때 읽어 계산한다.
+
+WIKILINK_RE = re.compile(r"\[\[([^\[\]|\n]+?)(?:\|[^\[\]\n]*)?\]\]")
+
+
+_memo_rev: dict[str, float] = {}   # 노트별 마지막으로 저장한 메모 판 번호 (서버 실행 중에만 유지)
+
+
+def save_memo(nid: str, text: str, rev: float | None = None) -> dict:
+    """rev: 화면이 매기는 판 번호(커지기만 함). 늦게 도착한 옛 판이 최신 메모를 덮어쓰지 않도록,
+    이미 저장한 판보다 작은 번호는 무시한다. 쓰기는 잠금 안에서 한다."""
+    path = note_dir(nid) / "memo.md"
+    text = text.rstrip()
+    with _lock:
+        if rev is not None:
+            if rev < _memo_rev.get(nid, float("-inf")):
+                return {"id": nid, "stale": True, "saved_at": _now()}
+            _memo_rev[nid] = rev
+        if text:
+            _write_atomic(path, text + "\n")
+        else:
+            path.unlink(missing_ok=True)
+    invalidate_graph()
+    return {"id": nid, "memo": text or None, "saved_at": _now()}
+
+
+# 링크 그래프는 모든 노트의 meta.json·memo.md를 읽어 만든다. 진행 중인 노트 화면은 1.5~3초마다
+# 상세를 다시 읽으므로, 계산 결과를 잠깐 재사용하고 메모·제목·노트가 바뀌면 바로 버린다.
+# (다른 편집기로 memo.md를 고친 경우도 GRAPH_TTL초 안에 반영된다)
+GRAPH_TTL = 10.0
+_graph_cache: dict = {"at": 0.0, "data": None}
+
+
+def invalidate_graph() -> None:
+    _graph_cache["data"] = None
+
+
+def link_graph() -> dict:
+    """캐시를 거치는 link_graph (돌려받은 값은 고치지 말 것)."""
+    data, at = _graph_cache["data"], _graph_cache["at"]
+    if data is not None and time.monotonic() - at < GRAPH_TTL:
+        return data
+    data = _build_link_graph()
+    _graph_cache.update(data=data, at=time.monotonic())
+    return data
+
+
+def _build_link_graph() -> dict:
+    """노드 = 노트, 링크 = 메모의 위키링크(memo) + 묶음 노트의 원래 노트(bundle)."""
+    metas = list_notes()
+    ids = {m["id"] for m in metas}
+    by_title: dict[str, str] = {}
+    for m in reversed(metas):  # 제목이 같으면 최신 노트로
+        by_title[(m.get("title") or "").strip().lower()] = m["id"]
+
+    def resolve(target: str) -> str | None:
+        target = target.strip()
+        return target if target in ids else by_title.get(target.lower())
+
+    links, seen = [], set()
+
+    def add(src: str, dst: str | None, kind: str) -> None:
+        if dst and dst != src and (src, dst, kind) not in seen:
+            seen.add((src, dst, kind))
+            links.append({"source": src, "target": dst, "type": kind})
+
+    for m in metas:
+        for nid in m.get("note_ids") or []:
+            add(m["id"], nid if nid in ids else None, "bundle")
+        memo = read_text(m["id"], "memo.md") or ""
+        for target in WIKILINK_RE.findall(memo):
+            add(m["id"], resolve(target), "memo")
+    nodes = [{k: m.get(k) for k in ("id", "title", "kind", "status", "tags", "preset", "created_at")}
+             for m in metas]
+    return {"nodes": nodes, "links": links}
+
+
+def note_links(nid: str, graph: dict | None = None) -> dict:
+    """한 노트의 나가는 링크·백링크·관련 노트(같은 태그, 드문 태그일수록 높은 점수)."""
+    g = graph or link_graph()
+    nodes = {n["id"]: n for n in g["nodes"]}
+    me = nodes.get(nid)
+    if not me:
+        return {"out": [], "back": [], "related": []}
+    brief = lambda n, **kw: {"id": n["id"], "title": n["title"], "kind": n["kind"],  # noqa: E731
+                             "preset": n.get("preset"), **kw}
+    out = [brief(nodes[l["target"]], via=l["type"]) for l in g["links"] if l["source"] == nid]
+    back = [brief(nodes[l["source"]], via=l["type"]) for l in g["links"] if l["target"] == nid]
+    linked = {x["id"] for x in out + back} | {nid}
+
+    df: dict[str, int] = {}
+    for n in g["nodes"]:
+        for t in {t.lower() for t in n.get("tags") or []}:
+            df[t] = df.get(t, 0) + 1
+    my_tags = {t.lower(): t for t in me.get("tags") or []}
+    total = max(len(g["nodes"]), 2)
+    related = []
+    for n in g["nodes"]:
+        if n["id"] in linked or n.get("status") != "done":
+            continue
+        shared = [t for t in n.get("tags") or [] if t.lower() in my_tags]
+        if shared:
+            score = sum(math.log(1 + total / df[t.lower()]) for t in shared)
+            related.append((score, brief(n, tags=shared)))
+    related.sort(key=lambda x: (-x[0], x[1]["id"]))
+    return {"out": out, "back": back, "related": [r for _, r in related[:6]]}
 
 
 # ---------- 채팅 ----------
 
 def read_chat(nid: str) -> list[dict]:
+    """한 줄이 깨져 있어도(저장 중 서버가 꺼진 경우 등) 그 줄만 건너뛴다 — 노트 전체가 열리지 않는 일이 없도록."""
     p = note_dir(nid) / "chat.jsonl"
     if not p.exists():
         return []
-    return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+    out = []
+    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            m = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str):
+            out.append(m)
+    return out
+
+
+_chats: dict[str, object] = {}   # 노트별 답변 중인 claude 프로세스 (채팅 중단용, 뜨기 전에는 None)
+_chat_stop: set[str] = set()
+
+
+def stop_chat(nid: str) -> dict:
+    if nid not in _chats:
+        return {"id": nid, "stopped": False}
+    _chat_stop.add(nid)
+    proc = _chats.get(nid)
+    if proc is not None:
+        kill_tree(proc)
+    return {"id": nid, "stopped": True}
+
+
+def shutdown() -> None:
+    """서버 종료 시: 처리 중인 작업과 답변 중인 채팅의 CLI 프로세스를 함께 끝낸다
+    (남겨 두면 서버가 꺼진 뒤에도 백그라운드에서 돌며 구독 사용량을 쓴다).
+    처리 중이던 작업은 meta에 running으로 남겨 두어 다음 시작 때 다시 처리된다."""
+    _shutting_down.set()   # 프로세스를 끊어서 생긴 오류를 '실패'로 기록하지 않도록
+    with _lock:
+        procs = [_running["proc"], *_chats.values()]
+    for proc in procs:
+        if proc is not None:
+            kill_tree(proc)
 
 
 def chat_stream(nid: str, message: str):
@@ -1062,19 +1405,34 @@ def chat_stream(nid: str, message: str):
         f"[{'사용자' if m['role'] == 'user' else '어시스턴트'}]\n{m['content']}" for m in history
     )
     prompt = (
-        f"<source>\n{extract}\n</source>\n\n"
-        + (f"<history>\n{hist_txt}\n</history>\n\n" if hist_txt else "")
-        + f"<question>\n{message}\n</question>\n"
+        _inside("source", extract) + "\n\n"
+        + (_inside("history", hist_txt) + "\n\n" if hist_txt else "")
+        + _inside("question", message) + "\n"
     )
     system = _prompt("chat_system.md")
     if read_meta(nid).get("kind") == "bundle":
         system += "\n\n" + _prompt("chat_bundle.md")
+    with _lock:   # 같은 노트에 답변을 두 개 동시에 만들지 않는다 (자리만 먼저 잡아 둠)
+        if nid in _chats:
+            raise RuntimeError("이 노트에서 이미 답변을 작성하고 있습니다.")
+        _chats[nid] = None
     answer = None
-    for ev in stream_claude(prompt, cwd=d, system=system):
-        if "delta" in ev:
-            yield ev
-        else:
-            answer = ev["result"]
+
+    def on_start(proc) -> None:
+        if proc is not None:
+            _chats[nid] = proc
+            if nid in _chat_stop:   # 프로세스가 뜨기 전에 중단을 눌렀으면 바로 종료
+                kill_tree(proc)
+
+    try:
+        for ev in stream_claude(prompt, cwd=d, system=system, timeout=config.CLAUDE_TIMEOUT, on_start=on_start):
+            if "delta" in ev:
+                yield ev
+            else:
+                answer = ev["result"]
+    finally:
+        _chats.pop(nid, None)
+        _chat_stop.discard(nid)
     with _lock, (d / "chat.jsonl").open("a", encoding="utf-8") as f:
         for role, content in (("user", message), ("assistant", answer)):
             f.write(json.dumps({"role": role, "content": content, "at": _now()}, ensure_ascii=False) + "\n")

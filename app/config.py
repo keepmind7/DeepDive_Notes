@@ -7,6 +7,11 @@ ROOT = Path(__file__).resolve().parent.parent
 NOTES_DIR = Path(os.environ.get("NOTES_DIR", ROOT / "notes"))
 PROMPTS_DIR = ROOT / "prompts"
 
+# 이 서버에 접속을 허용할 호스트 이름. 다른 이름(예: DNS 리바인딩에 쓰인 외부 도메인)으로 들어온 요청은 거부한다.
+# 다른 PC에서 접속하게 하려면 쉼표로 추가 (예: ALLOWED_HOSTS=127.0.0.1,localhost,192.168.0.10)
+ALLOWED_HOSTS = {h.strip().lower() for h in
+                 os.environ.get("ALLOWED_HOSTS", "127.0.0.1,localhost,::1").split(",") if h.strip()}
+
 # CLI 경로: 환경변수 → PATH → 알려진 설치 위치 순으로 찾는다.
 # (서버를 띄운 터미널의 PATH에 설치 폴더가 빠져 있어도 동작하도록)
 _HOME = Path.home()
@@ -48,6 +53,9 @@ CHAT_HISTORY_TURNS = int(os.environ.get("CHAT_HISTORY_TURNS", "10"))
 # 긴 영상 분할: SPLIT_MIN분보다 길면 CHUNK_MIN분 단위로 나눠 추출
 SPLIT_MIN = float(os.environ.get("SPLIT_MIN", "40"))
 CHUNK_MIN = float(os.environ.get("CHUNK_MIN", "20"))
+# agy의 파일 읽기 도구는 100MB를 넘는 파일을 읽지 못한다. 영상이 이보다 크면 길이와 상관없이 나눈다
+# (구간은 이 값의 80% 안팎이 되도록 잡는다)
+AGY_FILE_MAX_MB = float(os.environ.get("AGY_FILE_MAX_MB", "95"))
 
 # 남은 사용량이 이 비율(%) 이하이면 작업을 시작하지 않고 초기화 시각까지 대기
 LIMIT_PAUSE_PCT = float(os.environ.get("LIMIT_PAUSE_PCT", "3"))
