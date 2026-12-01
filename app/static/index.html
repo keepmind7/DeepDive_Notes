@@ -103,7 +103,9 @@
   .ufoot { margin-top: 6px; font-size: 11px; text-align: right; }
 
   /* 본문 */
-  main { overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr) 400px; min-height: 0; }
+  /* 채팅 너비는 손잡이로 조절 (--chat-w). 본문은 최소 360px, 채팅은 최소 280px 남김 */
+  main { overflow: hidden; display: grid; min-height: 0;
+         grid-template-columns: minmax(0, 1fr) clamp(280px, var(--chat-w, 400px), calc(100% - 360px)); }
   .content { overflow-y: auto; padding: 26px 36px 60px; }
   .welcome { max-width: 560px; margin: 12vh auto; text-align: center; color: var(--muted); }
   .welcome h1 { color: var(--ink); font-size: 24px; margin-bottom: 6px; }
@@ -153,8 +155,16 @@
   details.card > summary { cursor: pointer; padding: 12px 0 6px; font-weight: 600; }
 
   /* 채팅 */
-  .chat { border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
-  .chat h2 { font-size: 15px; margin: 0; padding: 16px 18px; border-bottom: 1px solid var(--line); }
+  .chat { border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--panel); position: relative; }
+  .resizer { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 5; touch-action: none; }
+  .resizer::after { content: ""; position: absolute; left: 3px; top: 0; bottom: 0; width: 2px; background: transparent; transition: background .15s; }
+  .resizer:hover::after, .resizer:focus-visible::after, body.resizing .resizer::after { background: var(--accent); }
+  .resizer:focus-visible { outline: none; }
+  body.resizing { cursor: col-resize; user-select: none; }
+  .chat-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px 12px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .chat h2 { font-size: 15px; margin: 0; flex: 1; min-width: 0; }
+  .tabs.scope { margin: 0; flex: none; gap: 2px; }
+  .tabs.scope button { flex: none; padding: 3px 9px; font-size: 12px; }
   .msgs { flex: 1; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
   .msg { padding: 9px 13px; border-radius: 12px; max-width: 92%; font-size: 14px; }
   .msg.user { align-self: flex-end; background: var(--accent); color: #fff; white-space: pre-wrap; }
@@ -249,6 +259,7 @@
     main { grid-template-columns: 1fr; overflow-y: auto; }
     .content { overflow: visible; }
     .chat { border-left: 0; border-top: 1px solid var(--line); min-height: 480px; }
+    .resizer { display: none; }   /* 위아래로 쌓이는 좁은 화면에서는 너비 조절 없음 */
   }
   @media (max-width: 720px) {
     .app { grid-template-columns: 1fr; height: auto; }
@@ -322,7 +333,15 @@
       </div>
     </section>
     <section class="chat" id="chat" hidden>
-      <h2 id="chatTitle">💬 이 콘텐츠에 대해 질문하기</h2>
+      <div class="resizer" id="chatResizer" role="separator" aria-orientation="vertical" aria-label="본문과 채팅 너비 조절"
+           tabindex="0" title="끌어서 너비 조절 · 더블클릭하면 기본 너비 · ←/→ 키로도 조절"></div>
+      <div class="chat-head">
+        <h2 id="chatTitle">💬 이 콘텐츠에 대해 질문하기</h2>
+        <div class="tabs scope" id="chatScope" role="radiogroup" aria-label="답변 범위">
+          <button type="button" role="radio" data-scope="source" title="영상·글에 나온 내용으로만 답합니다. 없으면 '다루지 않았다'고 답합니다.">원문만</button>
+          <button type="button" role="radio" data-scope="general" title="원문으로 먼저 답하고, 원문에 없으면 '원문 밖 일반 지식'으로 구분해 보충합니다.">+ 일반 지식</button>
+        </div>
+      </div>
       <div class="msgs" id="msgs"></div>
       <form class="chat-form" id="chatForm">
         <textarea id="q" rows="2" placeholder="궁금한 점을 입력하세요 (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
@@ -1367,7 +1386,7 @@ function renderChat(n) {
 
 async function streamChat(nid, text, onDelta, signal) {
   const res = await fetch(`/api/notes/${nid}/chat/stream`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text }), signal,
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text, scope: chatScope }), signal,
   });
   if (!res.ok) throw await httpError(res);
   const reader = res.body.getReader(), dec = new TextDecoder();
@@ -1500,6 +1519,64 @@ async function loadUsage(force = false) {
 $("usageRefresh").addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); loadUsage(true); });
 $("usageBox").open = localStorage.getItem("usageOpen") === "1";   // 접힘 상태 기억 (기본: 접힘)
 $("usageBox").addEventListener("toggle", () => localStorage.setItem("usageOpen", $("usageBox").open ? "1" : "0"));
+
+// ---------- 채팅 답변 범위 (원문만 / + 일반 지식) ----------
+let chatScope = localStorage.getItem("chatScope") === "source" ? "source" : "general";
+function setChatScope(s) {
+  chatScope = s;
+  localStorage.setItem("chatScope", s);
+  document.querySelectorAll("#chatScope [data-scope]").forEach((b) => {
+    b.classList.toggle("on", b.dataset.scope === s);
+    b.setAttribute("aria-checked", b.dataset.scope === s);
+  });
+}
+setChatScope(chatScope);
+$("chatScope").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-scope]");
+  if (b) setChatScope(b.dataset.scope);
+});
+
+// ---------- 본문·채팅 너비 조절 ----------
+// 채팅 너비만 기억한다. 화면이 좁아지면 CSS clamp가 본문 360px·채팅 280px을 지켜 준다.
+const CHAT_W_DEFAULT = 400, CHAT_W_MIN = 280, CONTENT_MIN = 360;
+function setChatWidth(w, save = true) {
+  const max = Math.max(CHAT_W_MIN, $("main").clientWidth - CONTENT_MIN);
+  w = Math.round(Math.min(Math.max(w, CHAT_W_MIN), max));
+  $("main").style.setProperty("--chat-w", `${w}px`);
+  $("chatResizer").setAttribute("aria-valuenow", w);
+  if (save) localStorage.setItem("chatWidth", w);
+}
+{
+  const saved = Number(localStorage.getItem("chatWidth"));
+  if (saved) $("main").style.setProperty("--chat-w", `${saved}px`);   // 창 크기 제한은 CSS가 처리
+  const r = $("chatResizer");
+  r.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    r.setPointerCapture(e.pointerId);
+    document.body.classList.add("resizing");
+    const right = $("main").getBoundingClientRect().right;
+    const move = (ev) => setChatWidth(right - ev.clientX, false);
+    const up = () => {
+      r.removeEventListener("pointermove", move);
+      document.body.classList.remove("resizing");
+      setChatWidth($("chat").getBoundingClientRect().width);   // 실제로 보이는 너비를 저장
+    };
+    r.addEventListener("pointermove", move);
+    r.addEventListener("pointerup", up, { once: true });
+    r.addEventListener("pointercancel", up, { once: true });
+  });
+  r.addEventListener("dblclick", () => setChatWidth(CHAT_W_DEFAULT));
+  r.addEventListener("keydown", (e) => {
+    const step = e.shiftKey ? 100 : 30;
+    const cur = $("chat").getBoundingClientRect().width;
+    if (e.key === "ArrowLeft") setChatWidth(cur + step);        // 손잡이를 왼쪽으로 = 채팅이 넓어짐
+    else if (e.key === "ArrowRight") setChatWidth(cur - step);
+    else if (e.key === "Home") setChatWidth(CHAT_W_DEFAULT);
+    else return;
+    e.preventDefault();
+  });
+}
 
 // ---------- 시작 ----------
 api("/api/presets").then((p) => { presets = p; if (noteData) { lastRender = ""; refresh(); } }).catch(() => {});

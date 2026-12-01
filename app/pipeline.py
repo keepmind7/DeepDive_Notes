@@ -455,7 +455,9 @@ def rename_note(nid: str, title: str) -> dict:
 
 
 KEEP_ORIGINAL_FILE = "_keep_original.md"   # 명령어·코드 등을 번역하지 않게 하는 공통 규칙
-_ADDON_PROMPTS = {"chat_bundle.md"}         # 다른 프롬프트 뒤에 붙는 추가분이라 공통 규칙을 또 붙이지 않음
+# 다른 프롬프트 뒤에 붙는 추가분이라 공통 규칙을 또 붙이지 않음
+_ADDON_PROMPTS = {"chat_bundle.md", "chat_mode_source.md", "chat_mode_general.md"}
+CHAT_SCOPES = {"source": "chat_mode_source.md", "general": "chat_mode_general.md"}   # 채팅 답변 범위
 
 
 def _prompt(name: str) -> str:
@@ -1402,8 +1404,11 @@ def shutdown() -> None:
             kill_tree(proc)
 
 
-def chat_stream(nid: str, message: str):
-    """추출본만 근거로 답한다. {"delta": 조각} … {"done": True, "content": 전체 답변}을 내보낸다."""
+def chat_stream(nid: str, message: str, scope: str = "general"):
+    """추출본을 근거로 답한다. scope: "source"=원문만, "general"=원문에 없으면 일반 지식으로 구분해 보충.
+    {"delta": 조각} … {"done": True, "content": 전체 답변}을 내보낸다."""
+    if scope not in CHAT_SCOPES:
+        raise UserError(f"알 수 없는 답변 범위: {scope}")
     d = note_dir(nid)
     extract = read_text(nid, "extract.md")
     if not extract:
@@ -1417,7 +1422,7 @@ def chat_stream(nid: str, message: str):
         + (_inside("history", hist_txt) + "\n\n" if hist_txt else "")
         + _inside("question", message) + "\n"
     )
-    system = _prompt("chat_system.md")
+    system = _prompt("chat_system.md") + "\n\n" + _prompt(CHAT_SCOPES[scope])
     if read_meta(nid).get("kind") == "bundle":
         system += "\n\n" + _prompt("chat_bundle.md")
     with _lock:   # 같은 노트에 답변을 두 개 동시에 만들지 않는다 (자리만 먼저 잡아 둠)

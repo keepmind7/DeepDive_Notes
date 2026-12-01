@@ -6,6 +6,7 @@ import json
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
@@ -99,6 +100,7 @@ class PresetIn(BaseModel):
 
 class ChatIn(BaseModel):
     message: str
+    scope: Literal["source", "general"] = "general"   # 원문만 / 원문 + 일반 지식
 
 
 class MemoIn(BaseModel):
@@ -261,7 +263,7 @@ def chat_stream(nid: str, body: ChatIn):
 
     def events():
         try:
-            for ev in pipeline.chat_stream(nid, msg):
+            for ev in pipeline.chat_stream(nid, msg, body.scope):
                 yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
         except Exception as e:
             yield f"data: {json.dumps({'error': str(e)}, ensure_ascii=False)}\n\n"

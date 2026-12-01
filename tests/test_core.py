@@ -344,3 +344,29 @@ def test_prompts_keep_commands_untranslated():
                  "summarize_dev.md", "chat_system.md"):
         assert P._prompt(name).count(rule) == 1, name
     assert rule not in P._prompt("chat_bundle.md")    # 추가분에는 중복으로 붙이지 않음
+
+
+@pytest.mark.parametrize("scope, has, lacks", [
+    ("general", "원문 밖 일반 지식", "답변 범위 — 원문만"),
+    ("source", "답변 범위 — 원문만", "원문 밖 일반 지식"),
+])
+def test_chat_scope_selects_rules(notes_dir, monkeypatch, scope, has, lacks):
+    nid = make_note()["id"]
+    (notes_dir / nid / "extract.md").write_text("원문", encoding="utf-8")
+    seen = {}
+
+    def fake_stream(prompt, *, cwd, system, timeout, on_start):
+        seen["system"] = system
+        yield {"delta": "답"}
+        yield {"result": "답"}
+    monkeypatch.setattr(P, "stream_claude", fake_stream)
+    evs = list(P.chat_stream(nid, "질문", scope))
+    assert evs[-1] == {"done": True, "content": "답"}
+    assert has in seen["system"] and lacks not in seen["system"]
+    assert seen["system"].count("## 원문 유지 (번역 금지)") == 1
+
+
+def test_chat_api_rejects_unknown_scope(notes_dir):
+    nid = make_note()["id"]
+    r = client().post(f"/api/notes/{nid}/chat/stream", json={"message": "q", "scope": "web"})
+    assert r.status_code == 422
