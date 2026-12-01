@@ -454,8 +454,16 @@ def rename_note(nid: str, title: str) -> dict:
     return meta
 
 
+KEEP_ORIGINAL_FILE = "_keep_original.md"   # 명령어·코드 등을 번역하지 않게 하는 공통 규칙
+_ADDON_PROMPTS = {"chat_bundle.md"}         # 다른 프롬프트 뒤에 붙는 추가분이라 공통 규칙을 또 붙이지 않음
+
+
 def _prompt(name: str) -> str:
-    return (config.PROMPTS_DIR / name).read_text(encoding="utf-8")
+    text = (config.PROMPTS_DIR / name).read_text(encoding="utf-8")
+    if name in _ADDON_PROMPTS:
+        return text
+    rule = config.PROMPTS_DIR / KEEP_ORIGINAL_FILE
+    return f"{text.rstrip()}\n\n{rule.read_text(encoding='utf-8')}" if rule.exists() else text
 
 
 def _inside(tag: str, text: str) -> str:

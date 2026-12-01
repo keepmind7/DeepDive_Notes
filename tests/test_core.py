@@ -334,3 +334,13 @@ def test_parse_reset_handles_leap_day(monkeypatch):
     monkeypatch.setattr(usage, "datetime", FakeDT)
     assert usage._parse_reset("Feb 29, 3:09am (Asia/Seoul)") == "2028-02-29T03:09"
     assert usage._parse_reset("Jan 2, 3am (Asia/Seoul)") == "2029-01-02T03:00"   # 이미 지난 날짜 → 내년
+
+
+# ---------- 프롬프트 ----------
+
+def test_prompts_keep_commands_untranslated():
+    rule = "## 원문 유지 (번역 금지)"
+    for name in ("extract_video.md", "extract_image.md", "extract_pdf.md", "summarize.md",
+                 "summarize_dev.md", "chat_system.md"):
+        assert P._prompt(name).count(rule) == 1, name
+    assert rule not in P._prompt("chat_bundle.md")    # 추가분에는 중복으로 붙이지 않음

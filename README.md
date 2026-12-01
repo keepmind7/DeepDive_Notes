@@ -160,6 +160,7 @@ run.bat            # 또는: py -m uvicorn app.main:app --host 127.0.0.1 --port 
 - 화면은 `notes/` 폴더를 그때그때 읽는다. 서버가 켜져 있는 동안 `memo.md`를 다른 편집기로 고쳐도 새로고침하면 반영된다.
 - 노트 화면 오른쪽 위에서 **제목 수정**·**삭제**를 할 수 있다. 직접 바꾼 제목은 다시 요약해도 유지된다.
 - 분석 지시를 바꾸고 싶으면 `prompts/`의 파일을 고친다 (다음 작업부터 바로 반영).
+- 명령어·코드·경로·URL·메뉴 이름·프롬프트 원문은 번역하지 않고 원문 그대로 남긴다. 이 규칙은 `prompts/_keep_original.md`에 있고, 모든 추출·요약·채팅 지시문 뒤에 자동으로 붙는다.
 
 ---
 
@@ -350,6 +351,7 @@ DeepDive_Notes/
 │  ├─ summarize_planning.md / summarize_dev.md / summarize_share.md   # 요약 관점
 │  ├─ summarize_compare.md / summarize_weekly.md                      # 묶음 노트
 │  ├─ chat_system.md    # 채팅 규칙 (claude)
+│  ├─ _keep_original.md # 공통 규칙: 명령어·코드 등 번역 금지 (위 지시문 모두에 자동으로 붙음)
 │  └─ chat_bundle.md    # 묶음 노트 채팅 추가 규칙
 └─ notes/               # git 제외
    ├─ _stats.json       # 단계별 실제 소요 시간 (예상 진행률 보정용)
