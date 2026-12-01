@@ -213,7 +213,8 @@ def _stream_claude(prompt: str, cwd: Path, system_file: Path | None, timeout: in
             pass
 
     threading.Thread(target=feed, daemon=True).start()
-    threading.Thread(target=lambda: err_buf.append(proc.stderr.read()), daemon=True).start()
+    err_reader = threading.Thread(target=lambda: err_buf.append(proc.stderr.read()), daemon=True)
+    err_reader.start()
 
     result = None
     try:
@@ -238,5 +239,6 @@ def _stream_claude(prompt: str, cwd: Path, system_file: Path | None, timeout: in
     if timed_out.is_set():
         raise CliError(f"claude 시간 초과 ({timeout}초) — 답변을 끊었습니다")
     if result is None:
+        err_reader.join(timeout=5)   # 바로 실패한 경우 오류 메시지를 다 읽은 뒤에 보여 준다
         raise CliError(f"claude 응답 없음 (exit {proc.returncode}): {_tail(''.join(err_buf))}")
     yield {"result": result}

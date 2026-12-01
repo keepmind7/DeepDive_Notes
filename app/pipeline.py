@@ -210,6 +210,7 @@ def _new_note(kind: str, **fields) -> dict:
         **fields,
     }
     _write_atomic(d / "meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
+    invalidate_graph()   # 새 노트가 그래프에 바로 보이도록
     return meta
 
 
@@ -351,16 +352,18 @@ def resummarize(nid: str, preset: str) -> dict:
     return retry(nid, preset=preset)
 
 
-def reextract(nid: str) -> dict:
+def reextract(nid: str, video_height: int | None = None) -> dict:
     """추출부터 다시: 추출본·요약을 지우고 처음부터 처리한다 (메모·채팅은 유지).
-    추출이 잘못된 노트(예: Gemini가 파일을 못 읽은 채 저장된 경우)를 고칠 때 쓴다."""
+    추출이 잘못된 노트(예: Gemini가 파일을 못 읽은 채 저장된 경우, 저화질이라 화면 글자를 잘못 읽은 경우)를
+    고칠 때 쓴다. video_height를 주면 영상을 그 화질로 다시 내려받는다."""
     meta = read_meta(nid)
     if meta.get("kind") == "bundle":
         raise UserError("묶음 노트는 추출 단계가 없습니다. '다시 요약'을 쓰세요")
+    extra = {"video_height": video_height} if video_height and meta.get("kind") == "video" else {}
     d = note_dir(nid)
     for f in [d / "extract.md", d / "summary.md", *d.glob("chunk-*.md")]:
         f.unlink(missing_ok=True)
-    return retry(nid, tags=[], reextracted_at=_now())
+    return retry(nid, tags=[], reextracted_at=_now(), **extra)
 
 
 def _unlink_quietly(path: Path) -> None:
@@ -376,11 +379,30 @@ def _unlink_quietly(path: Path) -> None:
             return
 
 
-def _cleanup_temp(d: Path, include_tmp: bool = False) -> None:
+def _cleanup_temp(d: Path, include_tmp: bool = False, wait: bool = True) -> None:
+    """wait=False면 잠긴 파일을 기다리지 않고 넘어간다 (다음 정리 때 다시 시도)."""
     for pattern in _TEMP_GLOBS + (("*.tmp",) if include_tmp else ()):
         for f in d.glob(pattern):
-            if not (config.KEEP_VIDEO and f.name.startswith("video.") and not f.name.endswith((".part", ".ytdl"))):
+            if config.KEEP_VIDEO and f.name.startswith("video.") and not f.name.endswith((".part", ".ytdl")):
+                continue
+            if wait:
                 _unlink_quietly(f)
+            else:
+                try:
+                    f.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+
+def _sweep_stale_temp() -> None:
+    """앞선 작업에서 파일이 잠겨 있어 못 지운 영상 등을 정리한다. 작업이 끝날 때마다 부른다.
+    (분석이 끝난 뒤에도 몇 분간 영상 파일이 잠겨 있어 그 작업 안에서는 못 지운 사례가 있었다.)
+    대기·처리 중인 노트는 건드리지 않으려고 완료·실패 상태만 본다."""
+    with _lock:
+        busy = set(_pending) | {_running["nid"]}
+    for meta in list_notes():
+        if meta["id"] not in busy and meta.get("status") in ("done", "error"):
+            _cleanup_temp(note_dir(meta["id"]), wait=False)
 
 
 def _ever_processed(nid: str, d: Path) -> bool:
@@ -402,23 +424,36 @@ def _remove_or_restore(nid: str, reason: str) -> dict:
                 "deleted": False}
     with _lock:
         shutil.rmtree(d, ignore_errors=True)
+    invalidate_graph()
     return {"id": nid, "deleted": True}
 
 
 def cancel(nid: str) -> dict:
     """대기(queued·waiting) 중인 작업 취소. queue.Queue에서는 항목을 뺄 수 없으므로
     _pending에서만 지우고, 워커는 _pending에 없는 항목을 건너뛴다."""
-    status = read_meta(nid).get("status")
+    running, proc = False, None
     with _lock:
-        if nid in _pending:
-            _pending.remove(nid)
-        elif _running["nid"] == nid and status == "queued":
+        # 상태 판정은 모두 잠금 안에서: 밖에서 읽으면 '한도 대기'였던 노트가 막 실행되는 순간
+        # 옛 상태를 믿고 실행 중인 노트 폴더를 지울 수 있다.
+        if _running["nid"] == nid:
             # 워커가 막 꺼내서 사용량을 확인하는 중 (화면에는 아직 '대기'로 보임) → 중단으로 처리
             _abort.add(nid)
-            return {"id": nid, "aborting": True, "deleted": False}
-        elif status != "waiting":
+            running, proc = True, _running["proc"]
+        elif nid in _pending:
+            _pending.remove(nid)
+        elif read_meta(nid).get("status") != "waiting":
             raise NotCancellable("대기 중인 작업만 취소할 수 있습니다 (처리 중이면 '중단'을 쓰세요)")
+    if running:
+        if proc is not None:
+            kill_tree(proc)
+        return {"id": nid, "aborting": True, "deleted": False}
     return _remove_or_restore(nid, "다시 시도를 취소했습니다.")
+
+
+def is_busy(nid: str) -> bool:
+    """대기열에 있거나 처리 중인지 (meta 상태보다 정확함: 상태를 쓰기 직전·직후의 틈이 없다)."""
+    with _lock:
+        return nid in _pending or _running["nid"] == nid
 
 
 def abort(nid: str) -> dict:
@@ -456,7 +491,7 @@ def rename_note(nid: str, title: str) -> dict:
 
 KEEP_ORIGINAL_FILE = "_keep_original.md"   # 명령어·코드 등을 번역하지 않게 하는 공통 규칙
 # 다른 프롬프트 뒤에 붙는 추가분이라 공통 규칙을 또 붙이지 않음
-_ADDON_PROMPTS = {"chat_bundle.md", "chat_mode_source.md", "chat_mode_general.md"}
+_ADDON_PROMPTS = {"chat_bundle.md", "chat_mode_source.md", "chat_mode_general.md", "_verify.md"}
 CHAT_SCOPES = {"source": "chat_mode_source.md", "general": "chat_mode_general.md"}   # 채팅 답변 범위
 
 
@@ -611,6 +646,7 @@ def _download_video(url: str, d: Path, nid: str, height: int) -> tuple[dict, Pat
     import yt_dlp
 
     progress_hook, pp_hook = _download_hooks(nid)
+    _cleanup_temp(d)   # 이전에 실패한 시도의 중간 파일(video.f137.mp4, *.part 등)이 결과로 잘못 집히지 않도록
     opts = {
         # mp4(H.264)+m4a 우선, 없으면 해상도 상한 내 아무거나
         "format": (
@@ -636,10 +672,21 @@ def _download_video(url: str, d: Path, nid: str, height: int) -> tuple[dict, Pat
                                "다시보기가 올라온 뒤에 다시 넣어 주세요")
         info = ydl.process_ie_result(info, download=True)
         captions = _save_captions(ydl, info, d)
-    files = sorted(d.glob("video.*"))
+    return info, _downloaded_video(d, info), captions
+
+
+def _downloaded_video(d: Path, info: dict) -> Path:
+    """yt-dlp가 알려 준 최종 파일을 쓴다. 없으면 합쳐진 결과(video.mp4 등)를 고르고,
+    포맷별 중간 파일(video.f137.mp4)·받다 만 파일(.part/.ytdl)은 고르지 않는다."""
+    for r in info.get("requested_downloads") or []:
+        p = Path(r.get("filepath") or "")
+        if p.name and p.parent == d and p.exists():
+            return p
+    files = [f for f in sorted(d.glob("video.*"))
+             if not re.search(r"\.f\d+\.|\.part$|\.ytdl$|\.temp\.", f.name)]
     if not files:
         raise RuntimeError("영상 다운로드 결과 파일이 없음")
-    return info, files[0], captions
+    return next((f for f in files if f.suffix == ".mp4"), files[0])
 
 
 def _save_captions(ydl, info: dict, d: Path) -> Path | None:
@@ -883,9 +930,7 @@ def _process_article(nid: str, d: Path, meta: dict) -> str:
     import trafilatura
 
     _set_stage(nid, ARTICLE)
-    html = trafilatura.fetch_url(meta["url"])
-    if not html:
-        raise RuntimeError("페이지를 가져오지 못함")
+    html = _fetch_page(meta["url"])
     text = trafilatura.extract(html, output_format="markdown", include_tables=True, include_links=False)
     md = trafilatura.extract_metadata(html)
     title = (md.title if md and md.title else None) or meta["url"]
@@ -914,6 +959,43 @@ def _process_article(nid: str, d: Path, meta: dict) -> str:
 
     update_meta(nid, title=title)
     return f"# {title}\n\n" + "\n".join(source_lines) + f"\n\n---\n\n{text}\n"
+
+
+_DIRECT_HINT = " 본문을 복사해 '직접 넣기'로 넣으면 분석할 수 있습니다."
+_HTTP_REASONS = {
+    401: "로그인이 필요한 페이지입니다 (HTTP 401).",
+    403: "사이트가 자동 수집을 막고 있습니다 (HTTP 403, 봇 차단).",
+    404: "페이지가 없습니다 (HTTP 404). 주소를 확인하세요.",
+    410: "삭제된 페이지입니다 (HTTP 410).",
+    429: "요청이 너무 많다고 사이트가 거부했습니다 (HTTP 429). 잠시 뒤 다시 시도하세요.",
+}
+
+
+def _fetch_page(url: str) -> str:
+    """페이지 HTML을 가져온다. 실패하면 원인(주소 없음·차단·404·연결 실패 등)을 구분해 알려 준다."""
+    from trafilatura.downloads import fetch_response
+
+    r = fetch_response(url, decode=True)
+    if r is None:
+        host = urlparse(url).hostname or ""
+        try:
+            socket.getaddrinfo(host, None)
+        except (socket.gaierror, UnicodeError):
+            raise RuntimeError(f"페이지를 가져오지 못함: 도메인 '{host}'을(를) 찾을 수 없습니다 (DNS 조회 실패). "
+                               "주소가 맞는지, 사이트가 없어졌거나 회사·학교 네트워크에서 막힌 사이트가 아닌지 확인하세요.")
+        raise RuntimeError("페이지를 가져오지 못함: 서버에 연결하지 못했습니다 (시간 초과·연결 거부·보안 연결 오류 등). "
+                           "브라우저에서 열리는지 확인한 뒤 다시 시도하세요.")
+    if r.status >= 400:
+        reason = _HTTP_REASONS.get(r.status) or (
+            f"사이트 서버 오류입니다 (HTTP {r.status}). 잠시 뒤 다시 시도하세요." if r.status >= 500
+            else f"사이트가 요청을 거부했습니다 (HTTP {r.status}).")
+        raise RuntimeError(f"페이지를 가져오지 못함: {reason}"
+                           + (_DIRECT_HINT if r.status in (401, 403, 429) else ""))
+    html = r.html if isinstance(getattr(r, "html", None), str) else None
+    if not html:
+        raise RuntimeError("페이지를 가져오지 못함: 내용이 비어 있거나 HTML이 아닙니다 (파일 다운로드 주소일 수 있음)."
+                           + _DIRECT_HINT)
+    return html
 
 
 _IMAGE_EXT = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
@@ -982,17 +1064,21 @@ def _analyze_image_url(nid: str, d: Path, url: str, post_text: str) -> str:
 
 
 def _meta_tag(html: str, name: str) -> str | None:
-    """<meta property|name="name" content="..."> 값을 줄바꿈을 살려서 읽는다."""
+    """<meta property|name="name" content="..."> 값을 줄바꿈을 살려서 읽는다.
+    속성 순서와 따옴표 종류("·'·없음)에 상관없이 읽는다."""
     from html import unescape
 
-    for pat in (
-        rf'<meta[^>]+(?:property|name)="{re.escape(name)}"[^>]*?content="([^"]*)"',
-        rf'<meta[^>]+content="([^"]*)"[^>]*?(?:property|name)="{re.escape(name)}"',
-    ):
-        m = re.search(pat, html, re.I)
-        if m:
-            return unescape(m.group(1)).strip() or None
+    want = name.lower()
+    for tag in _META_RE.finditer(html):
+        attrs = {a.group(1).lower(): next(v for v in a.groups()[1:] if v is not None)
+                 for a in _ATTR_RE.finditer(tag.group(1))}
+        if want in ((attrs.get("property") or "").lower(), (attrs.get("name") or "").lower()):
+            return unescape(attrs.get("content") or "").strip() or None
     return None
+
+
+_META_RE = re.compile(r"<meta\b([^>]*)>", re.I)
+_ATTR_RE = re.compile(r"""([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""")
 
 
 # ---------- 직접 넣은 원문 ----------
@@ -1040,7 +1126,8 @@ def _process_pdf(nid: str, d: Path, meta: dict) -> str:
 # ---------- 정리 ----------
 
 def _split_tags(text: str) -> tuple[str, list[str]]:
-    matches = list(re.finditer(r"^\s*`?TAGS?\s*:\s*(.+?)`?\s*$", text, re.M | re.I))
+    # `TAGS: a, b` · **TAGS:** a, b · **TAGS**: a, b · _TAGS:_ a 처럼 강조 기호가 붙어도 인식
+    matches = list(re.finditer(r"^\s*[*_`]*TAGS?[*_`]*\s*:\s*[*_`]*\s*(.+?)[*_`]*\s*$", text, re.M | re.I))
     if not matches:
         return text.strip(), []
     m = matches[-1]
@@ -1078,7 +1165,9 @@ def process(nid: str) -> None:
         for f in d.glob("chunk-*.md"):   # 구간별 중간 결과는 합친 추출본이 저장되면 필요 없음
             _unlink_quietly(f)
     preset = meta.get("preset") or ("compare" if meta["kind"] == "bundle" else "default")
-    prompt = f"{_prompt(PRESETS[preset]['file'])}{TAG_INSTRUCTION}\n\n{_inside('source', extract)}\n"
+    # 요약 관점 지시 + 확인 필요(원문 안 모순·판독 의심 값) + 태그
+    prompt = (f"{_prompt(PRESETS[preset]['file'])}\n\n{_prompt('_verify.md')}{TAG_INSTRUCTION}"
+              f"\n\n{_inside('source', extract)}\n")
     summary, tags = _split_tags(_timed(nid, SUMMARIZE, "summarize", len(extract),
                                        partial(run_claude, prompt, cwd=d, timeout=config.CLAUDE_TIMEOUT)))
     _write_atomic(d / "summary.md", summary)
@@ -1181,14 +1270,19 @@ def _worker() -> None:
             with _lock:
                 _running.update(nid=None, proc=None)
                 _abort.discard(nid)
+            try:
+                _sweep_stale_temp()
+            except Exception:   # noqa: BLE001 — 정리 실패가 워커를 멈추면 안 됨
+                traceback.print_exc()
             _jobs.task_done()
 
 
 def _fail(nid: str, msg: str) -> None:
     try:
         meta = read_meta(nid)
-        # 사용량 한도 때문으로 보이면 실패 대신 초기화 후 자동 재시도 (한도 관련 오류일 때만 새로 조회)
-        reset_at = _limit_reset_at(nid, meta, fresh=bool(_LIMIT_HINT.search(msg)))
+        # 오류 내용이 사용량 한도로 보일 때만 '한도 대기'로 돌린다. (내용과 상관없이 남은 사용량만 보면,
+        # 죽은 URL·파일 크기 초과 같은 일반 오류도 사용량이 적을 때 몇 시간 뒤 헛되이 다시 시도된다)
+        reset_at = _limit_reset_at(nid, meta, fresh=True) if _LIMIT_HINT.search(msg) else None
         if reset_at:
             _wait_for_reset(nid, reset_at, error=msg[:2000])
             return
@@ -1383,10 +1477,11 @@ _chat_stop: set[str] = set()
 
 
 def stop_chat(nid: str) -> dict:
-    if nid not in _chats:
-        return {"id": nid, "stopped": False}
-    _chat_stop.add(nid)
-    proc = _chats.get(nid)
+    with _lock:
+        if nid not in _chats:
+            return {"id": nid, "stopped": False}
+        _chat_stop.add(nid)
+        proc = _chats.get(nid)
     if proc is not None:
         kill_tree(proc)
     return {"id": nid, "stopped": True}
@@ -1432,10 +1527,13 @@ def chat_stream(nid: str, message: str, scope: str = "general"):
     answer = None
 
     def on_start(proc) -> None:
-        if proc is not None:
+        if proc is None:
+            return
+        with _lock:
             _chats[nid] = proc
-            if nid in _chat_stop:   # 프로세스가 뜨기 전에 중단을 눌렀으면 바로 종료
-                kill_tree(proc)
+            stop = nid in _chat_stop   # 프로세스가 뜨기 전에 중단을 눌렀으면 바로 종료
+        if stop:
+            kill_tree(proc)
 
     try:
         for ev in stream_claude(prompt, cwd=d, system=system, timeout=config.CLAUDE_TIMEOUT, on_start=on_start):
@@ -1444,8 +1542,9 @@ def chat_stream(nid: str, message: str, scope: str = "general"):
             else:
                 answer = ev["result"]
     finally:
-        _chats.pop(nid, None)
-        _chat_stop.discard(nid)
+        with _lock:
+            _chats.pop(nid, None)
+            _chat_stop.discard(nid)
     with _lock, (d / "chat.jsonl").open("a", encoding="utf-8") as f:
         for role, content in (("user", message), ("assistant", answer)):
             f.write(json.dumps({"role": role, "content": content, "at": _now()}, ensure_ascii=False) + "\n")

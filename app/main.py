@@ -117,7 +117,7 @@ def _get(nid: str) -> dict:
 
 def _get_idle(nid: str) -> dict:
     meta = _get(nid)
-    if meta["status"] in ("queued", "running"):
+    if meta["status"] in ("queued", "running") or pipeline.is_busy(nid):
         raise HTTPException(409, "이미 처리 중입니다")
     return meta
 
@@ -135,6 +135,12 @@ def usage_info(refresh: bool = False):
 @app.get("/api/presets")
 def presets():
     return [{"key": k, "label": v["label"], "scope": v["scope"]} for k, v in pipeline.PRESETS.items()]
+
+
+@app.get("/api/settings")
+def settings():
+    """화면이 미리 알아야 하는 서버 설정 (업로드 전에 크기를 확인하는 데 씀)."""
+    return {"upload_max_mb": config.UPLOAD_MAX_MB}
 
 
 @app.get("/api/notes")
@@ -229,10 +235,14 @@ def resummarize(nid: str, body: PresetIn):
     return pipeline.resummarize(nid, body.preset)
 
 
+class ReextractIn(BaseModel):
+    video_height: Literal[480, 720] | None = None   # 영상 화질을 바꿔 다시 내려받을 때
+
+
 @app.post("/api/notes/{nid}/reextract")
-def reextract(nid: str):
+def reextract(nid: str, body: ReextractIn | None = None):
     _get_idle(nid)
-    return pipeline.reextract(nid)
+    return pipeline.reextract(nid, body.video_height if body else None)
 
 
 @app.post("/api/notes/{nid}/cancel")

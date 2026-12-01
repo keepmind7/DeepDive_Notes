@@ -369,6 +369,7 @@ let current = null, pollTimer = null, lastRender = "";
 let noteData = null, chatLog = [];          // 현재 노트 원문과 채팅 기록 (복사용)
 let allNotes = [];                           // 최근 목록 (묶음의 원본 노트 제목 표시용)
 let presets = [];
+let uploadMaxMb = 30;                        // 서버 설정(UPLOAD_MAX_MB)으로 곧 바뀜
 let searchQ = "", searchTag = "";
 let selectMode = false;
 const selected = new Set();
@@ -456,12 +457,27 @@ function noteItem(n) {
   </button>`;
 }
 
+// 목록 칸(#list)은 바뀐 게 있을 때만 다시 그린다. 10초마다 통째로 갈아 끼우면 마우스 올림·펼친 태그 같은
+// 화면 상태가 매번 초기화된다. (목록·태그 트리 모두 이 함수로만 그린다)
+let listHtml = "", lastNotes = [];
+function setList(html) {
+  if (html === listHtml) return;
+  listHtml = html;
+  $("list").innerHTML = html;
+}
+
 async function loadList() {
   const params = new URLSearchParams();
   if (searchQ) params.set("q", searchQ);
   if (searchTag) params.set("tag", searchTag);
   const notes = await api(`/api/notes?${params}`);
   if (!searchQ && !searchTag) { allNotes = notes; renderTags(); }
+  lastNotes = notes;
+  renderList(notes);
+}
+
+// 서버에 다시 묻지 않고 마지막으로 받은 목록으로 다시 그린다 (선택 표시만 바뀔 때 등)
+function renderList(notes = lastNotes) {
   if (navMode === "tags" && !searchQ) { renderTagTree(); return; }
   const item = noteItem;
   let groups;
@@ -474,9 +490,9 @@ async function loadList() {
       ["✅ 분석 완료", notes.filter((n) => n.status === "done")],
     ].filter(([, list]) => list.length);
   }
-  $("list").innerHTML = notes.length
+  setList(notes.length
     ? groups.map(([label, list]) => `<div class="lgroup">${label}<span>${list.length}</span></div>${list.map(item).join("")}`).join("")
-    : `<div class="empty">${searchQ || searchTag ? "검색 결과가 없습니다." : "아직 분석한 콘텐츠가 없습니다."}</div>`;
+    : `<div class="empty">${searchQ || searchTag ? "검색 결과가 없습니다." : "아직 분석한 콘텐츠가 없습니다."}</div>`);
   if (searchTag) renderTags();   // 선택 표시만 갱신
 }
 
@@ -545,9 +561,9 @@ function renderTagTree() {
     <summary><span style="color:var(--muted)">태그 없음</span><span class="tcount">${untagged.length}</span></summary>
     ${untagged.map(noteItem).join("")}</details>` : "";
   const body = branch(root) + none;
-  $("list").innerHTML = body
+  setList(body
     ? `<div class="lgroup">🏷 태그<span>${root.children.size}</span></div>${body}`
-    : `<div class="empty">아직 태그가 붙은 완료 노트가 없습니다.</div>`;
+    : `<div class="empty">아직 태그가 붙은 완료 노트가 없습니다.</div>`);
 }
 // 펼침 상태 기억 (toggle 이벤트는 버블링되지 않으므로 캡처 단계에서 받는다)
 $("list").addEventListener("toggle", (e) => {
@@ -644,7 +660,7 @@ $("list").addEventListener("click", (e) => {
     if (btn.classList.contains("disabled")) return;
     const id = btn.dataset.id;
     selected.has(id) ? selected.delete(id) : selected.add(id);
-    updateSelBar(); loadList();
+    updateSelBar(); renderList();   // 선택 표시만 바뀌므로 서버에 다시 묻지 않는다
     return;
   }
   open(btn.dataset.id);
@@ -704,8 +720,13 @@ $("urlForm").addEventListener("submit", async (e) => {
         if (err.status === 409 && err.detail?.existing) {
           const ex = err.detail.existing;
           if (urls.length === 1) {
-            if (confirm(`이미 등록된 콘텐츠입니다:\n"${ex.title}"\n\n[확인] 기존 노트 열기\n[취소] 그래도 새로 분석하기`)) { await open(ex.id); }
-            else created.push(await api("/api/notes", { method: "POST", body: JSON.stringify({ url, video_height: height, force: true }) }));
+            // 취소·Esc는 언제나 '아무것도 안 함'. 새로 분석(다운로드·사용량 소모)은 명시적으로 한 번 더 확인한다.
+            if (confirm(`이미 등록된 콘텐츠입니다:\n"${ex.title}"\n\n기존 노트를 열까요?`)) { await open(ex.id); }
+            else if (confirm("그래도 새로 분석할까요?\n\n새 노트를 만들고 처음부터 다시 분석합니다 (영상은 다시 내려받고 구독 사용량을 씁니다).")) {
+              try {
+                created.push(await api("/api/notes", { method: "POST", body: JSON.stringify({ url, video_height: height, force: true }) }));
+              } catch (err2) { errors.push(`${url}: ${err2.message}`); }
+            }
           } else dups.push(ex.title);
         } else errors.push(`${url}: ${err.message}`);
       }
@@ -725,6 +746,11 @@ $("directForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const file = $("dFile").files[0], title = $("dTitle").value.trim(), text = $("dText").value.trim();
   if (!file && !text) { alert("텍스트를 붙여 넣거나 파일을 고르세요"); return; }
+  // 큰 파일을 base64로 바꿔 다 보낸 뒤에야 거절당하지 않도록 미리 확인 (최종 확인은 서버가 한다)
+  if (file && file.size > uploadMaxMb * 1024 * 1024) {
+    alert(`파일이 ${uploadMaxMb}MB를 넘습니다 (${(file.size / 1024 / 1024).toFixed(1)}MB).`);
+    return;
+  }
   $("directBtn").disabled = true;
   try {
     let note;
@@ -928,7 +954,15 @@ $("content").addEventListener("click", async (e) => {
         break;
       case "reextract":
         if (!confirm("원문 추출부터 다시 할까요?\n\n지금의 추출본과 요약은 지워지고 새로 만듭니다 (영상은 다시 내려받음).\n내 메모와 채팅 기록은 그대로 남습니다.")) return;
-        await api(`/api/notes/${id}/reextract`, { method: "POST" });
+        {
+          // 저화질 영상은 화면 글자(표·대시보드 숫자, 코드)를 잘못 읽기 쉬워서 720p로 올릴 기회를 준다
+          const body = {};
+          if (n.kind === "video" && (n.video_height || 480) < 720
+              && confirm("영상을 720p로 내려받을까요?\n\n화면 속 작은 글자·숫자·코드를 더 정확히 읽습니다 (파일이 커지고 분석이 조금 느려짐).\n\n확인 = 720p로 / 취소 = 지금 화질(480p) 그대로")) {
+            body.video_height = 720;
+          }
+          await api(`/api/notes/${id}/reextract`, { method: "POST", body: JSON.stringify(body) });
+        }
         $("nExtract").dataset.key = "";
         break;
       case "rename": {
@@ -939,6 +973,10 @@ $("content").addEventListener("click", async (e) => {
       }
       case "delete":
         if (!confirm(`"${n.title}" 노트를 삭제할까요?\n추출본·요약·채팅·내 메모가 모두 지워지며 되돌릴 수 없습니다.`)) return;
+        if (memo.nid === id) {   // 지울 노트의 저장 안 된 메모는 버린다 (지운 뒤 저장하려다 '저장 실패'가 뜨지 않도록)
+          clearTimeout(memo.timer);
+          memo = { ...memo, timer: 0, editing: false, text: memo.saved };
+        }
         await api(`/api/notes/${id}`, { method: "DELETE" });
         showWelcome();
         return;
@@ -973,9 +1011,11 @@ async function copyMarkdown(markdown, btn) {
     document.execCommand("copy"); ta.remove();
   }
   if (btn) {
-    const label = btn.innerHTML;
+    // 원래 글자는 처음 한 번만 기억한다 (연달아 누르면 '✓ 복사됨'을 원래 글자로 착각해 고정되던 문제)
+    btn.dataset.label ??= btn.innerHTML;
     btn.innerHTML = "✓ 복사됨"; btn.classList.add("copied");
-    setTimeout(() => { btn.innerHTML = label; btn.classList.remove("copied"); }, 1500);
+    clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(() => { btn.innerHTML = btn.dataset.label; btn.classList.remove("copied"); }, 1500);
   }
 }
 function copySource(kind) {
@@ -1428,15 +1468,17 @@ $("chatForm").addEventListener("submit", async (e) => {
   const paint = () => {
     raf = 0;
     const el = current === nid && $("pending");
-    if (!el) return;
+    const s = streams[nid];   // 답변이 끝난 직후에 예약돼 있던 그리기가 실행될 수 있음
+    if (!el || !s) return;
     const atBottom = $("msgs").scrollHeight - $("msgs").scrollTop - $("msgs").clientHeight < 60;
-    el.innerHTML = md(streams[nid].text);
+    el.innerHTML = md(s.text);
     if (atBottom) $("msgs").scrollTop = $("msgs").scrollHeight;
   };
   try {
     await streamChat(nid, text, (partial) => { streams[nid].text = partial; if (!raf) raf = requestAnimationFrame(paint); },
       streams[nid].ctrl.signal);
   } catch (err) {
+    cancelAnimationFrame(raf);
     const s = streams[nid];
     delete streams[nid];
     // 다른 노트를 보고 있어도 기억해 두었다가 돌아오면 보여 준다 (질문을 다시 보낼 수 있도록)
@@ -1449,6 +1491,7 @@ $("chatForm").addEventListener("submit", async (e) => {
     }
     return;
   }
+  cancelAnimationFrame(raf);
   delete streams[nid];
   // 다른 노트를 보고 있으면 화면은 건드리지 않는다 (답변은 서버에 저장됨)
   if (current === nid) { $("msgs").dataset.key = ""; await refresh(); $("q").focus(); }
@@ -1559,12 +1602,14 @@ function setChatWidth(w, save = true) {
     const move = (ev) => setChatWidth(right - ev.clientX, false);
     const up = () => {
       r.removeEventListener("pointermove", move);
+      r.removeEventListener("pointerup", up);
+      r.removeEventListener("pointercancel", up);
       document.body.classList.remove("resizing");
       setChatWidth($("chat").getBoundingClientRect().width);   // 실제로 보이는 너비를 저장
     };
     r.addEventListener("pointermove", move);
-    r.addEventListener("pointerup", up, { once: true });
-    r.addEventListener("pointercancel", up, { once: true });
+    r.addEventListener("pointerup", up);
+    r.addEventListener("pointercancel", up);
   });
   r.addEventListener("dblclick", () => setChatWidth(CHAT_W_DEFAULT));
   r.addEventListener("keydown", (e) => {
@@ -1580,9 +1625,10 @@ function setChatWidth(w, save = true) {
 
 // ---------- 시작 ----------
 api("/api/presets").then((p) => { presets = p; if (noteData) { lastRender = ""; refresh(); } }).catch(() => {});
+api("/api/settings").then((s) => { uploadMaxMb = s.upload_max_mb || uploadMaxMb; }).catch(() => {});
 setNav(navMode, false);
 loadList().then(() => { if (location.hash.length > 1) route(); });
-setInterval(() => { if (!selectMode) loadList(); }, 10000);
+setInterval(() => { if (!selectMode) loadList().catch(() => {}); }, 10000);   // 서버가 잠깐 꺼져도 오류를 쌓지 않음
 loadUsage();
 setInterval(loadUsage, 5 * 60 * 1000);
 </script>

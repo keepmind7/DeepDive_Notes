@@ -339,7 +339,7 @@ def test_parse_reset_handles_leap_day(monkeypatch):
 # ---------- 프롬프트 ----------
 
 def test_prompts_keep_commands_untranslated():
-    rule = "## 원문 유지 (번역 금지)"
+    rule = "[표기 규칙"
     for name in ("extract_video.md", "extract_image.md", "extract_pdf.md", "summarize.md",
                  "summarize_dev.md", "chat_system.md"):
         assert P._prompt(name).count(rule) == 1, name
@@ -363,10 +363,173 @@ def test_chat_scope_selects_rules(notes_dir, monkeypatch, scope, has, lacks):
     evs = list(P.chat_stream(nid, "질문", scope))
     assert evs[-1] == {"done": True, "content": "답"}
     assert has in seen["system"] and lacks not in seen["system"]
-    assert seen["system"].count("## 원문 유지 (번역 금지)") == 1
+    assert seen["system"].count("[표기 규칙") == 1
 
 
 def test_chat_api_rejects_unknown_scope(notes_dir):
     nid = make_note()["id"]
     r = client().post(f"/api/notes/{nid}/chat/stream", json={"message": "q", "scope": "web"})
     assert r.status_code == 422
+
+
+# ---------- 확인 필요·임시 파일·화질 ----------
+
+def test_summary_prompt_asks_for_verification(notes_dir, monkeypatch):
+    nid = make_note(kind="text")["id"]
+    (notes_dir / nid / "extract.md").write_text("원문", encoding="utf-8")
+    seen = {}
+
+    def fake_claude(prompt, **kw):
+        seen["prompt"] = prompt
+        return "## 핵심 내용\n- a\n\nTAGS: x, y"
+    monkeypatch.setattr(P, "run_claude", fake_claude)
+    P.process(nid)
+    p = seen["prompt"]
+    assert "## 확인 필요" in p and "TAGS:" in p
+    assert p.index("## 확인 필요") < p.index("TAGS:") < p.index("\n<source>\n")
+    assert p.count("[표기 규칙") == 1          # 공통 규칙은 한 번만
+    assert not p.lstrip().startswith("##")     # 규칙 제목이 출력 섹션처럼 보이지 않게
+    assert P.read_meta(nid)["status"] == "done"
+
+
+def test_sweep_removes_stale_video_only_for_finished_notes(notes_dir):
+    done = make_note(kind="video", url="https://youtu.be/a", status="done")["id"]
+    queued = make_note(kind="video", url="https://youtu.be/b", status="queued")["id"]
+    for nid in (done, queued):
+        (notes_dir / nid / "video.mp4").write_bytes(b"v")
+        (notes_dir / nid / "extract.md").write_text("x", encoding="utf-8")
+    P._sweep_stale_temp()
+    assert not (notes_dir / done / "video.mp4").exists()
+    assert (notes_dir / done / "extract.md").exists()
+    assert (notes_dir / queued / "video.mp4").exists()   # 대기 중인 노트의 파일은 건드리지 않음
+
+
+def test_reextract_can_raise_video_quality(notes_dir):
+    nid = make_note(kind="video", url="https://youtu.be/y", status="done")["id"]
+    c = client()
+    assert c.post(f"/api/notes/{nid}/reextract", json={"video_height": 1080}).status_code == 422
+    r = c.post(f"/api/notes/{nid}/reextract", json={"video_height": 720})
+    assert r.status_code == 200 and P.read_meta(nid)["video_height"] == 720
+    P.update_meta(nid, status="done")
+    P._pending.clear()   # (시험용) 워커 없이 대기열에 남은 첫 요청을 비운다
+    assert c.post(f"/api/notes/{nid}/reextract").status_code == 200   # 본문 없이도 동작 (화질 유지)
+    assert P.read_meta(nid)["video_height"] == 720
+
+
+# ---------- 2차 완성도 진단 반영 ----------
+
+def test_cancel_while_worker_started_never_deletes(notes_dir):
+    """한도 대기(waiting)였던 노트를 워커가 막 꺼낸 순간 취소해도 폴더를 지우지 않고 '중단'으로 처리."""
+    nid = make_note(kind="article", url="https://e.com/a", status="waiting")["id"]
+    P._running.update(nid=nid, proc=None)
+    r = P.cancel(nid)
+    assert r["aborting"] is True and r["deleted"] is False
+    assert (notes_dir / nid / "meta.json").exists() and nid in P._abort
+
+
+def test_busy_note_rejects_reextract_even_if_meta_says_done(notes_dir):
+    nid = make_note(kind="article", url="https://e.com/a", status="done")["id"]
+    P._pending.append(nid)   # meta는 아직 done인데 대기열에는 들어간 순간
+    assert client().post(f"/api/notes/{nid}/reextract").status_code == 409
+
+
+def test_downloaded_video_skips_intermediate_files(tmp_path):
+    for name in ("video.f137.mp4", "video.f140.m4a", "video.mp4.part", "video.mp4"):
+        (tmp_path / name).write_bytes(b"x")
+    assert P._downloaded_video(tmp_path, {}).name == "video.mp4"
+    assert P._downloaded_video(tmp_path, {"requested_downloads": [{"filepath": str(tmp_path / "video.mp4")}]}).name == "video.mp4"
+    (tmp_path / "video.mp4").unlink()
+    with pytest.raises(RuntimeError):
+        P._downloaded_video(tmp_path, {})   # 중간 파일만 남았으면 결과로 쓰지 않음
+
+
+def _low_usage(monkeypatch):
+    from app import usage as U
+    monkeypatch.setattr(U, "get_usage", lambda **kw: {"claude": {"buckets": [
+        {"name": "현재 세션", "remaining_pct": 1, "resets_at": "2030-01-01T00:00:00"}]}})
+
+
+def test_fail_generic_error_is_not_limit_wait(notes_dir, monkeypatch):
+    _low_usage(monkeypatch)
+    nid = make_note(kind="article", url="https://e.com/a")["id"]
+    P._fail(nid, "페이지를 가져오지 못함: 페이지가 없습니다 (HTTP 404).")
+    assert P.read_meta(nid)["status"] == "error"        # 사용량이 적어도 일반 오류는 그냥 실패
+
+
+def test_fail_limit_error_waits_for_reset(notes_dir, monkeypatch):
+    _low_usage(monkeypatch)
+    nid = make_note(kind="article", url="https://e.com/a")["id"]
+    P._fail(nid, "claude: usage limit reached")
+    assert P.read_meta(nid)["status"] == "waiting"
+
+
+@pytest.mark.parametrize("line, tags", [
+    ("TAGS: AI, RAG", ["AI", "RAG"]),
+    ("**TAGS:** AI, RAG", ["AI", "RAG"]),
+    ("**TAGS**: MCP, #에이전트", ["MCP", "에이전트"]),
+    ("`TAGS: a, b`", ["a", "b"]),
+])
+def test_split_tags_variants(line, tags):
+    body, got = P._split_tags(f"## 핵심 내용\n- x\n\n{line}")
+    assert got == tags and "TAGS" not in body.upper()
+
+
+@pytest.mark.parametrize("html", [
+    '<meta property="og:description" content="Hi &amp; bye">',
+    "<meta content='Hi &amp; bye' property='og:description'>",
+    "<meta name=og:description content='Hi &amp; bye' />",
+])
+def test_meta_tag_quotes_and_order(html):
+    assert P._meta_tag(html, "og:description") == "Hi & bye"
+
+
+def test_fetch_page_explains_failures(monkeypatch):
+    import socket
+    from trafilatura import downloads
+
+    class R:
+        def __init__(self, status, html=None): self.status, self.html = status, html
+    monkeypatch.setattr(downloads, "fetch_response", lambda url, **kw: None)
+    def no_dns(*a, **k): raise socket.gaierror("x")
+    monkeypatch.setattr(socket, "getaddrinfo", no_dns)
+    with pytest.raises(RuntimeError, match="DNS"):
+        P._fetch_page("https://nowhere.invalid/a")
+    monkeypatch.setattr(downloads, "fetch_response", lambda url, **kw: R(403))
+    with pytest.raises(RuntimeError, match="403.*직접 넣기"):
+        P._fetch_page("https://e.com/a")
+    monkeypatch.setattr(downloads, "fetch_response", lambda url, **kw: R(200, "<html>ok</html>"))
+    assert P._fetch_page("https://e.com/a") == "<html>ok</html>"
+
+
+def test_vtt_to_text_groups_and_dedupes():
+    vtt = ("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n안녕하세요\n\n00:00:02.000 --> 00:00:04.000\n안녕하세요\n\n"
+           "00:00:35.000 --> 00:00:37.000\n<c>다음</c> 문장\n")
+    assert P._vtt_to_text(vtt) == "[00:01] 안녕하세요\n[00:35] 다음 문장"
+
+
+def _done_note(notes_dir, title, extract, **kw):
+    nid = make_note(kind="article", url=f"https://e.com/{title}", title=title, status="done", **kw)["id"]
+    (notes_dir / nid / "extract.md").write_text(f"# {title}\n\n{extract}", encoding="utf-8")
+    (notes_dir / nid / "summary.md").write_text(f"{title} 요약", encoding="utf-8")
+    return nid
+
+
+def test_bundle_snapshot_and_weekly_report(notes_dir):
+    a = _done_note(notes_dir, "A글", "에이 본문")
+    b = _done_note(notes_dir, "B글", "비 본문")
+    meta = P.create_bundle([a, b, "없는-노트"])
+    doc = (notes_dir / meta["id"] / "source.md").read_text(encoding="utf-8")
+    assert "## [1] A글" in doc and "## [2] B글" in doc and "에이 본문" in doc
+    assert meta["note_ids"] == [a, b] and meta["id"] in P._pending
+    weekly = P.create_weekly_report(7)
+    assert weekly["preset"] == "weekly" and set(weekly["note_ids"]) == {a, b}   # 묶음 노트는 제외
+
+
+def test_search_notes_memo_tag_and_snippet(notes_dir):
+    a = _done_note(notes_dir, "검색대상", "본문에 RAG 이야기", tags=["AI"])
+    _done_note(notes_dir, "다른글", "관계없음", tags=["기획"])
+    P.save_memo(a, "내 생각: 벡터DB 비교 필요")
+    assert [m["id"] for m in P.search_notes("벡터db")] == [a]           # 메모도 검색
+    assert [m["id"] for m in P.search_notes("rag", tag="ai")] == [a]    # 태그 필터는 대소문자 무시
+    assert P.search_notes("rag", tag="기획") == []
+    assert "RAG" in P.search_notes("rag")[0]["snippet"]
