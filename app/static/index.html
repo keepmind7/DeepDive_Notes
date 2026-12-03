@@ -248,7 +248,11 @@
   .gl.bundle, .lg-bundlel { stroke: var(--g-bundle); stroke-width: 1.5px; stroke-dasharray: 4 3; }
   .glabel { font-size: 11px; fill: var(--ink); paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
   .gn.tag .glabel { fill: var(--muted); }
-  .dense:not(.zoomed) .gn:not(.tag):not(.hl):not(.focus) .glabel { display: none; }
+  .dense:not(.zoomed) .gn:not(.tag):not(.hl):not(.focus):not(.src) .glabel { display: none; }
+  /* 그래프 채팅이 답변에 쓴 노트 */
+  .gn.src path { stroke: var(--warn); stroke-width: 3.5px; }
+  .gn.src .glabel { font-weight: 700; }
+  .msrc { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
   .hovering .gn:not(.hl) { opacity: .15; }
   .hovering .gl:not(.hl) { opacity: .08; }
   .gtip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 12px; max-width: 300px; box-shadow: 0 6px 18px rgba(0,0,0,.15); }
@@ -341,6 +345,7 @@
           <button type="button" role="radio" data-scope="source" title="영상·글에 나온 내용으로만 답합니다. 없으면 '다루지 않았다'고 답합니다.">원문만</button>
           <button type="button" role="radio" data-scope="general" title="원문으로 먼저 답하고, 원문에 없으면 '원문 밖 일반 지식'으로 구분해 보충합니다.">+ 일반 지식</button>
         </div>
+        <button type="button" class="btn ghost xs" id="chatClear" hidden title="노트 전체 채팅 기록을 지우고 새로 시작합니다">새 대화</button>
       </div>
       <div class="msgs" id="msgs"></div>
       <form class="chat-form" id="chatForm">
@@ -924,6 +929,7 @@ function renderNote(n) {
     linkTimes($("extractCard"), vid);
   }
   $("chat").hidden = false;
+  $("chatClear").hidden = true;
   $("chatTitle").textContent = n.kind === "bundle" ? "💬 묶은 노트 전체에 대해 질문하기" : "💬 이 콘텐츠에 대해 질문하기";
 }
 
@@ -1036,7 +1042,8 @@ const WIKI_RE = /\[\[([^\[\]|\n]+?)(?:\|([^\[\]\n]*))?\]\]/g;
 function resolveNote(target) {
   target = target.trim();
   const t = target.toLowerCase();
-  return allNotes.find((n) => n.id === target) || allNotes.find((n) => (n.title || "").trim().toLowerCase() === t);
+  const pool = graphData?.nodes?.length ? [...allNotes, ...graphData.nodes] : allNotes;   // 검색 중에도 찾을 수 있게
+  return pool.find((n) => n.id === target) || pool.find((n) => (n.title || "").trim().toLowerCase() === t);
 }
 // 렌더링된 메모 안의 [[…]]를 누를 수 있는 링크로 (코드 안은 제외)
 function linkWiki(root) {
@@ -1218,6 +1225,9 @@ window.addEventListener("beforeunload", () => {
 // 노드: 노트(●) · 묶음·리포트 노트(◆) · 태그(회색, 켜고 끌 수 있음)
 // 선: 메모의 [[링크]] (실선) · 묶음 → 원래 노트 (점선) · 노트 → 태그 (가는 선)
 let d3Ready = null, graphSim = null, graphData = null, graphFocus = null;
+// 그래프 화면의 오른쪽 채팅은 노트 전체에 대해 묻는다 (채팅 대상 키 "graph")
+let inGraph = false, graphChat = [], graphSrc = new Set();
+const graphRO = new ResizeObserver(() => fitGraphBox());
 
 function loadD3() {
   return d3Ready ||= new Promise((resolve, reject) => {
@@ -1232,7 +1242,8 @@ function loadD3() {
 function leaveGraph() {
   graphSim?.stop();
   graphSim = null;
-  $("main").classList.remove("full");
+  graphRO.disconnect();
+  if (inGraph) { inGraph = false; $("msgs").innerHTML = ""; delete $("msgs").dataset.key; }
 }
 
 async function showGraph(focusId = current) {
@@ -1241,8 +1252,13 @@ async function showGraph(focusId = current) {
   graphFocus = focusId;
   current = null; noteData = null; lastRender = "";
   setHash("graph");
-  $("chat").hidden = true;
-  $("main").classList.add("full");
+  inGraph = true;
+  $("chat").hidden = false;
+  $("chatClear").hidden = false;
+  $("chatTitle").textContent = "💬 노트 전체에 대해 질문하기";
+  $("msgs").innerHTML = ""; delete $("msgs").dataset.key;
+  renderChat(graphChatView());
+  loadGraphChat();
   const showTags = localStorage.getItem("graphTags") !== "0";
   $("content").innerHTML = `<div class="ghead"><h1>🕸 노트 그래프</h1>
       <div class="glegend">
@@ -1255,7 +1271,8 @@ async function showGraph(focusId = current) {
       <div class="gopts"><span id="gStats"></span>
         <label><input type="checkbox" id="gTags" ${showTags ? "checked" : ""}> 태그 표시</label></div></div>
     <div class="gwrap" id="gwrap"><div class="empty">불러오는 중…</div></div>
-    <div class="ghint">노드를 누르면 노트가 열리고, 태그를 누르면 왼쪽 목록이 그 태그로 걸러집니다 · 끌어서 옮기기 · 휠로 확대·축소</div>`;
+    <div class="ghint">노드를 누르면 노트가 열리고, 태그를 누르면 왼쪽 목록이 그 태그로 걸러집니다 · 끌어서 옮기기 · 휠로 확대·축소 · 오른쪽 채팅에 물으면 관련 노트를 찾아 <b style="color:var(--warn)">테두리</b>로 표시합니다</div>`;
+  graphRO.observe($("gwrap"));
   $("gTags").addEventListener("change", (e) => { localStorage.setItem("graphTags", e.target.checked ? "1" : "0"); drawGraph(); });
   loadList();   // 목록의 선택 표시 해제
   try {
@@ -1304,7 +1321,7 @@ function drawGraph() {
   const root = svg.append("g");
   const link = root.append("g").selectAll("line").data(links).join("line").attr("class", (d) => `gl ${d.type}`);
   const node = root.append("g").selectAll("g").data(nodes).join("g")
-    .attr("class", (d) => `gn ${d.type}${d.id === graphFocus ? " focus" : ""}${d.status && d.status !== "done" ? " pending" : ""}`);
+    .attr("class", (d) => `gn ${d.type}${d.id === graphFocus ? " focus" : ""}${d.status && d.status !== "done" ? " pending" : ""}${graphSrc.has(d.id) ? " src" : ""}`);
   node.append("circle").attr("class", "hit").attr("r", (d) => Math.max(d.r + 5, 11));
   node.append("path").attr("d", (d) => d3.symbol(d.type === "bundle" ? d3.symbolDiamond : d3.symbolCircle,
     Math.PI * d.r * d.r * (d.type === "bundle" ? 1.3 : 1))());
@@ -1377,10 +1394,56 @@ function drawGraph() {
     .on("drag", (e, d) => { d.fx = e.x; d.fy = e.y; })
     .on("end", (e, d) => { if (!e.active) sim.alphaTarget(0); d.fx = null; d.fy = null; }));
 }
-window.addEventListener("resize", () => {
+// 창 크기나 채팅 너비가 바뀌면 그래프 영역도 따라간다
+function fitGraphBox() {
   const wrap = $("gwrap"), svg = $("gsvg");
   if (wrap && svg) svg.setAttribute("viewBox", [-wrap.clientWidth / 2, -wrap.clientHeight / 2, wrap.clientWidth, wrap.clientHeight].join(" "));
+}
+
+// 그래프 채팅이 고른 노트를 그래프에 표시 (src), 출처 링크에 마우스를 올리면 그 노드만 강조
+function markGraphSources(list) {
+  graphSrc = new Set((list || []).map((s) => s.id));
+  if ($("gsvg")) d3.select("#gsvg").selectAll(".gn").classed("src", (d) => graphSrc.has(d.id));
+}
+function peekGraphNode(id) {
+  if (!$("gsvg")) return;
+  const svg = d3.select("#gsvg").classed("hovering", !!id);
+  svg.selectAll(".gn").classed("hl", (d) => d.id === id);
+  svg.selectAll(".gl").classed("hl", false);
+}
+const srcHtml = (list) => list?.length
+  ? `<div class="msrc">참고한 노트 ${list.length}개: ${list.map((s) => `<a class="wl" data-open="${esc(s.id)}" data-src="${esc(s.id)}">${esc(s.title)}</a>`).join("")}</div>`
+  : "";
+const graphChatView = () => ({ id: "graph", kind: "graph", extract: true, chat: graphChat });
+const chatTarget = () => current || (inGraph ? "graph" : null);
+
+async function loadGraphChat() {
+  try { graphChat = await api("/api/graph/chat"); } catch { return; }
+  if (!inGraph) return;
+  if (!streams.graph) markGraphSources([...graphChat].reverse().find((m) => m.role === "assistant")?.sources);
+  renderChat(graphChatView());
+}
+async function refreshChat(nid) {
+  if (nid === "graph") await loadGraphChat(); else await refresh();
+}
+
+$("chatClear").addEventListener("click", async () => {
+  if (streams.graph) return alert("답변을 작성하는 중에는 지울 수 없습니다.");
+  if (!graphChat.length || !confirm("노트 전체 채팅 기록을 지울까요?")) return;
+  try { await api("/api/graph/chat", { method: "DELETE" }); } catch (err) { return alert(err.message); }
+  delete chatErrors.graph;
+  markGraphSources([]);
+  await loadGraphChat();
 });
+$("msgs").addEventListener("click", (e) => {
+  const o = e.target.closest("[data-open]");
+  if (o) open(o.dataset.open);
+});
+$("msgs").addEventListener("mouseover", (e) => {
+  const a = e.target.closest("[data-open]");
+  if (inGraph) peekGraphNode(a ? a.dataset.open : null);
+});
+$("msgs").addEventListener("mouseleave", () => { if (inGraph) peekGraphNode(null); });
 $("graphBtn").addEventListener("click", () => showGraph());
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-copy], [data-chat-idx]");
@@ -1392,9 +1455,12 @@ document.addEventListener("click", (e) => {
 // ---------- 채팅 (스트리밍) ----------
 function msgHtml(m, i) {
   if (m.role === "user") return `<div class="msg user">${esc(m.content)}</div>`;
-  return `<div class="msg assistant">${md(m.content)}<button class="mcopy" data-chat-idx="${i}" title="이 답변 복사">📋 복사</button></div>`;
+  return `<div class="msg assistant">${md(m.content)}${srcHtml(m.sources)}<button class="mcopy" data-chat-idx="${i}" title="이 답변 복사">📋 복사</button></div>`;
 }
-const pendingHtml = (text) => `<div class="msg assistant pending" id="pending">${text ? md(text) : `<div class="wait"><div class="spinner"></div>답변 작성 중…</div>`}</div>`;
+const pendingInner = (s) => (s.text ? md(s.text)
+  : `<div class="wait"><div class="spinner"></div>${s.sources ? `관련 노트 ${s.sources.length}개를 읽고 답변 작성 중…` : s.graph ? "관련 노트를 찾는 중…" : "답변 작성 중…"}</div>`)
+  + srcHtml(s.sources);
+const pendingHtml = (s) => `<div class="msg assistant pending" id="pending">${pendingInner(s)}</div>`;
 
 // 답변이 실패·중단된 질문은 노트별로 기억해 둔다 (다른 노트를 보다가 실패해도 돌아왔을 때 보이도록)
 const chatErrors = {};
@@ -1410,22 +1476,24 @@ function renderChat(n) {
   $("msgs").dataset.key = key;
   chatLog = n.chat.slice();
   if (!n.chat.length && !s && !fail) {
-    $("msgs").innerHTML = `<div class="hint">${ready
-      ? (n.kind === "bundle" ? "예: 공통으로 강조하는 트렌드는? / 서로 다른 주장을 표로 비교해줘" : "예: 핵심 주장의 근거가 뭐야? / 언급된 도구들을 정리해줘")
-      : "분석이 끝나면 질문할 수 있습니다."}</div>`;
+    $("msgs").innerHTML = `<div class="hint">${!ready ? "분석이 끝나면 질문할 수 있습니다."
+      : n.kind === "graph" ? "저장한 노트 전체에서 관련 노트를 찾아 답합니다. 답에 쓴 노트는 그래프에 테두리로 표시됩니다.<br>예: 지금까지 본 AI 에이전트 관련 내용 정리해줘 / 프롬프트 작성 팁이 나온 노트는?"
+      : n.kind === "bundle" ? "예: 공통으로 강조하는 트렌드는? / 서로 다른 주장을 표로 비교해줘" : "예: 핵심 주장의 근거가 뭐야? / 언급된 도구들을 정리해줘"}</div>`;
     return;
   }
   $("msgs").innerHTML = n.chat.map((m, i) => msgHtml(m, i)).join("")
-    + (s ? `<div class="msg user">${esc(s.question)}</div>${pendingHtml(s.text)}` : "")
+    + (s ? `<div class="msg user">${esc(s.question)}</div>${pendingHtml(s)}` : "")
     + (fail && !s ? `<div class="msg user">${esc(fail.question)}</div>
         <div class="msg ${fail.stopped ? "assistant" : "err"}">${fail.stopped ? "⏹ 답변을 중단했습니다." : `오류: ${esc(fail.message)}`}
         ${fail.partial ? `<details><summary>중단 전까지 받은 내용</summary>${md(fail.partial)}</details>` : ""}</div>` : "");
-  $("msgs").querySelectorAll(".msg.assistant").forEach((el) => linkTimes(el, noteVid(n)));
+  $("msgs").querySelectorAll(".msg.assistant").forEach((el) => n.kind === "graph" ? linkWiki(el) : linkTimes(el, noteVid(n)));
   $("msgs").scrollTop = $("msgs").scrollHeight;
 }
 
-async function streamChat(nid, text, onDelta, signal) {
-  const res = await fetch(`/api/notes/${nid}/chat/stream`, {
+const chatUrl = (nid, action) => nid === "graph" ? `/api/graph/chat/${action}` : `/api/notes/${nid}/chat/${action}`;
+
+async function streamChat(nid, text, onDelta, signal, onSources) {
+  const res = await fetch(chatUrl(nid, "stream"), {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text, scope: chatScope }), signal,
   });
   if (!res.ok) throw await httpError(res);
@@ -1442,6 +1510,7 @@ async function streamChat(nid, text, onDelta, signal) {
       if (!line) continue;
       const ev = JSON.parse(line.slice(6));
       if (ev.error) throw new Error(ev.error);
+      if (ev.sources) onSources?.(ev.sources);
       if (ev.delta) { answer += ev.delta; onDelta(answer); }
       if (ev.done) return ev.content;
     }
@@ -1451,41 +1520,50 @@ async function streamChat(nid, text, onDelta, signal) {
 
 $("chatForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const text = $("q").value.trim(), nid = current;
+  const text = $("q").value.trim(), nid = chatTarget();   // 노트 id 또는 "graph"(노트 전체)
   if (nid && streams[nid]) {   // 답변 중에는 버튼이 '중단'
     const s = streams[nid];
+    if (s.stopped) return;
     s.stopped = true;
-    api(`/api/notes/${nid}/chat/stop`, { method: "POST" }).catch(() => {});
+    $("sendBtn").disabled = true;
+    await api(chatUrl(nid, "stop"), { method: "POST" }).catch(() => {});   // 서버가 답변을 끊은 뒤에 연결을 닫는다
     s.ctrl.abort();
+    $("sendBtn").disabled = false;
     return;
   }
   if (!text || !nid) return;
   delete chatErrors[nid];
-  streams[nid] = { question: text, text: "", ctrl: new AbortController(), stopped: false };
+  streams[nid] = { question: text, text: "", ctrl: new AbortController(), stopped: false, graph: nid === "graph" };
   $("q").value = "";
-  renderChat(noteData);
+  renderChat(nid === "graph" ? graphChatView() : noteData);
   let raf = 0;
   const paint = () => {
     raf = 0;
-    const el = current === nid && $("pending");
+    const el = chatTarget() === nid && $("pending");
     const s = streams[nid];   // 답변이 끝난 직후에 예약돼 있던 그리기가 실행될 수 있음
     if (!el || !s) return;
     const atBottom = $("msgs").scrollHeight - $("msgs").scrollTop - $("msgs").clientHeight < 60;
-    el.innerHTML = md(s.text);
+    el.innerHTML = pendingInner(s);
+    if (s.graph) linkWiki(el);
     if (atBottom) $("msgs").scrollTop = $("msgs").scrollHeight;
+  };
+  const onSources = (list) => {
+    streams[nid].sources = list;
+    if (chatTarget() === nid) markGraphSources(list);
+    if (!raf) raf = requestAnimationFrame(paint);
   };
   try {
     await streamChat(nid, text, (partial) => { streams[nid].text = partial; if (!raf) raf = requestAnimationFrame(paint); },
-      streams[nid].ctrl.signal);
+      streams[nid].ctrl.signal, onSources);
   } catch (err) {
     cancelAnimationFrame(raf);
     const s = streams[nid];
     delete streams[nid];
     // 다른 노트를 보고 있어도 기억해 두었다가 돌아오면 보여 준다 (질문을 다시 보낼 수 있도록)
     chatErrors[nid] = { question: text, message: err.message, stopped: s.stopped, partial: s.text, at: Date.now() };
-    if (current === nid) {
+    if (chatTarget() === nid) {
       $("msgs").dataset.key = "";
-      await refresh();
+      await refreshChat(nid);
       $("q").value = $("q").value || text;   // 입력창이 비어 있으면 질문을 되돌려 놓는다
       $("msgs").scrollTop = $("msgs").scrollHeight;
     }
@@ -1494,13 +1572,13 @@ $("chatForm").addEventListener("submit", async (e) => {
   cancelAnimationFrame(raf);
   delete streams[nid];
   // 다른 노트를 보고 있으면 화면은 건드리지 않는다 (답변은 서버에 저장됨)
-  if (current === nid) { $("msgs").dataset.key = ""; await refresh(); $("q").focus(); }
+  if (chatTarget() === nid) { $("msgs").dataset.key = ""; await refreshChat(nid); $("q").focus(); }
 });
 
 $("q").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
-    if (!streams[current]) $("chatForm").requestSubmit();   // 답변 중 Enter로 답변이 멈추지 않도록 (중단은 버튼으로만)
+    if (!streams[chatTarget()]) $("chatForm").requestSubmit();   // 답변 중 Enter로 답변이 멈추지 않도록 (중단은 버튼으로만)
   }
 });
 

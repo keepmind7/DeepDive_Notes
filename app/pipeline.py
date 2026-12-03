@@ -1455,8 +1455,11 @@ def note_links(nid: str, graph: dict | None = None) -> dict:
 # ---------- 채팅 ----------
 
 def read_chat(nid: str) -> list[dict]:
+    return _read_chat_file(note_dir(nid) / "chat.jsonl")
+
+
+def _read_chat_file(p: Path) -> list[dict]:
     """한 줄이 깨져 있어도(저장 중 서버가 꺼진 경우 등) 그 줄만 건너뛴다 — 노트 전체가 열리지 않는 일이 없도록."""
-    p = note_dir(nid) / "chat.jsonl"
     if not p.exists():
         return []
     out = []
@@ -1508,44 +1511,210 @@ def chat_stream(nid: str, message: str, scope: str = "general"):
     extract = read_text(nid, "extract.md")
     if not extract:
         raise RuntimeError("아직 추출본이 없습니다. 분석이 끝난 뒤 질문해 주세요.")
-    history = read_chat(nid)[-config.CHAT_HISTORY_TURNS * 2:]
-    hist_txt = "\n\n".join(
-        f"[{'사용자' if m['role'] == 'user' else '어시스턴트'}]\n{m['content']}" for m in history
-    )
     prompt = (
         _inside("source", extract) + "\n\n"
-        + (_inside("history", hist_txt) + "\n\n" if hist_txt else "")
+        + _history_block(read_chat(nid))
         + _inside("question", message) + "\n"
     )
     system = _prompt("chat_system.md") + "\n\n" + _prompt(CHAT_SCOPES[scope])
     if read_meta(nid).get("kind") == "bundle":
         system += "\n\n" + _prompt("chat_bundle.md")
-    with _lock:   # 같은 노트에 답변을 두 개 동시에 만들지 않는다 (자리만 먼저 잡아 둠)
-        if nid in _chats:
-            raise RuntimeError("이 노트에서 이미 답변을 작성하고 있습니다.")
-        _chats[nid] = None
+    answer = yield from _stream_answer(nid, d, prompt, system, "이 노트에서 이미 답변을 작성하고 있습니다.")
+    _append_chat(d / "chat.jsonl", message, answer)
+    yield {"done": True, "content": answer}
+
+
+def _history_block(chat: list[dict]) -> str:
+    history = chat[-config.CHAT_HISTORY_TURNS * 2:]
+    hist_txt = "\n\n".join(
+        f"[{'사용자' if m['role'] == 'user' else '어시스턴트'}]\n{m['content']}" for m in history
+    )
+    return _inside("history", hist_txt) + "\n\n" if hist_txt else ""
+
+
+def _append_chat(path: Path, message: str, answer: str, **extra) -> None:
+    with _lock, path.open("a", encoding="utf-8") as f:
+        for role, content, more in (("user", message, {}), ("assistant", answer, extra)):
+            f.write(json.dumps({"role": role, "content": content, "at": _now(), **more}, ensure_ascii=False) + "\n")
+
+
+def _stream_answer(key: str, cwd: Path, prompt: str, system: str, busy_msg: str):
+    """claude 답변 조각({"delta"})을 흘려보내고, 다 받은 전체 답변을 return 한다 (yield from으로 받음).
+    key 하나에 답변은 한 번에 하나만 — stop_chat(key)로 중단한다."""
+    with _lock:   # 같은 대화에서 답변을 두 개 동시에 만들지 않는다 (자리만 먼저 잡아 둠)
+        if key in _chats:
+            raise RuntimeError(busy_msg)
+        _chats[key] = None
     answer = None
 
     def on_start(proc) -> None:
         if proc is None:
             return
         with _lock:
-            _chats[nid] = proc
-            stop = nid in _chat_stop   # 프로세스가 뜨기 전에 중단을 눌렀으면 바로 종료
+            _chats[key] = proc
+            stop = key in _chat_stop   # 프로세스가 뜨기 전에 중단을 눌렀으면 바로 종료
         if stop:
             kill_tree(proc)
 
     try:
-        for ev in stream_claude(prompt, cwd=d, system=system, timeout=config.CLAUDE_TIMEOUT, on_start=on_start):
+        for ev in stream_claude(prompt, cwd=cwd, system=system, timeout=config.CLAUDE_TIMEOUT, on_start=on_start):
             if "delta" in ev:
                 yield ev
             else:
                 answer = ev["result"]
     finally:
         with _lock:
-            _chats.pop(nid, None)
-            _chat_stop.discard(nid)
-    with _lock, (d / "chat.jsonl").open("a", encoding="utf-8") as f:
-        for role, content in (("user", message), ("assistant", answer)):
-            f.write(json.dumps({"role": role, "content": content, "at": _now()}, ensure_ascii=False) + "\n")
-    yield {"done": True, "content": answer}
+            _chats.pop(key, None)
+            _chat_stop.discard(key)
+    return answer
+
+
+# ---------- 그래프 채팅 (노트 전체에 대한 질문) ----------
+# 질문과 관련 있어 보이는 노트를 골라(검색 + 그래프 연결) 그 요약·메모·추출본을 근거로 답한다.
+# 한국어는 조사가 붙어 단어가 달라지므로("영상을"/"영상에서") 한글은 두 글자씩 잘라 비교한다.
+
+GRAPH_CHAT = "graph"   # _chats 키 (노트 id 형식과 겹치지 않음)
+_WORD_RE = re.compile(r"[0-9a-z]+|[가-힣]+")
+
+
+def _graph_chat_path() -> Path:
+    return config.NOTES_DIR / "_graph_chat.jsonl"
+
+
+def read_graph_chat() -> list[dict]:
+    return _read_chat_file(_graph_chat_path())
+
+
+def clear_graph_chat() -> dict:
+    for _ in range(30):
+        with _lock:
+            if GRAPH_CHAT not in _chats:
+                _graph_chat_path().unlink(missing_ok=True)
+                return {"cleared": True}
+            stopping = GRAPH_CHAT in _chat_stop
+        if not stopping:
+            break
+        time.sleep(0.1)   # 방금 중단한 답변이 정리되는 동안 잠깐 기다린다
+    raise NotCancellable("답변을 작성하는 중에는 대화를 지울 수 없습니다")
+
+
+def _terms(text: str) -> list[str]:
+    """영문·숫자는 단어 그대로, 한글은 두 글자씩. 한 글자짜리는 버린다 ('팁'·'돈'은 '팁을'과도 안 맞아 잡음만 됨)."""
+    out = []
+    for w in _WORD_RE.findall(text.lower()):
+        if len(w) < 2:
+            continue
+        if "가" <= w[0] <= "힣":
+            out += [w[i:i + 2] for i in range(len(w) - 1)]
+        else:
+            out.append(w)
+    return out
+
+
+def _bm25(q: set[str], texts: list[str]) -> list[float]:
+    """BM25. 모든 노트에 나오는 말(예: AI 노트만 모았을 때의 'AI')도 조금은 점수가 되도록 idf 하한을 둔다."""
+    tfs, lens = [], []
+    for text in texts:
+        terms = _terms(text)
+        tf: dict[str, int] = {}
+        for t in terms:
+            if t in q:
+                tf[t] = tf.get(t, 0) + 1
+        tfs.append(tf)
+        lens.append(len(terms))
+    n, avg = len(texts), (sum(lens) / len(lens)) or 1.0
+    df = {t: sum(1 for tf in tfs if t in tf) for t in q}
+    k1, b = 1.2, 0.75
+    return [sum(max(0.2, math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))) * f * (k1 + 1)
+                / (f + k1 * (1 - b + b * length / avg)) for t, f in tf.items())
+            for tf, length in zip(tfs, lens)]
+
+
+def _rank_notes(query: str, docs: list[dict], graph: dict) -> list[tuple[float, dict]]:
+    """(제목·태그·내 메모 점수 × 2) + 본문(요약·추출본) 점수 + 그래프 보너스.
+    둘을 따로 세는 이유: 긴 영상 추출본은 흔한 말이 수백 번 나와 제목에 담긴 주제를 묻어 버린다.
+    그래프 보너스: 메모 링크·묶음으로 이어진 노트가 높은 점수를 받으면 조금 따라 올라간다.
+    docs: {"meta", "summary", "memo", "extract"}. 점수가 0인 노트는 빼고 높은 순으로."""
+    q = set(_terms(query))
+    if not q or not docs:
+        return []
+    head = _bm25(q, [f"{d['meta'].get('title') or ''}\n{' '.join(d['meta'].get('tags') or [])}\n{d['memo']}"
+                     for d in docs])
+    body = _bm25(q, [f"{d['summary']}\n{d['extract']}" for d in docs])
+    scores = {d["meta"]["id"]: 2 * h + c for d, h, c in zip(docs, head, body)}
+    bonus: dict[str, float] = {}
+    for link in graph["links"]:
+        a, c = link["source"], link["target"]
+        if a in scores and c in scores:
+            bonus[c] = max(bonus.get(c, 0.0), 0.3 * scores[a])
+            bonus[a] = max(bonus.get(a, 0.0), 0.3 * scores[c])
+    ranked = [(scores[d["meta"]["id"]] + bonus.get(d["meta"]["id"], 0.0), d) for d in docs]
+    ranked = [r for r in ranked if r[0] > 0]
+    ranked.sort(key=lambda r: -r[0])
+    return ranked
+
+
+def _graph_docs() -> list[dict]:
+    """질문에 쓸 수 있는 노트 (요약이나 추출본이 있는 것)."""
+    docs = []
+    for m in list_notes():
+        summary, extract = read_text(m["id"], "summary.md") or "", read_text(m["id"], "extract.md") or ""
+        if summary or extract:
+            docs.append({"meta": m, "summary": summary, "extract": extract,
+                         "memo": read_text(m["id"], "memo.md") or ""})
+    return docs
+
+
+def _graph_context(query: str) -> tuple[str, list[dict]]:
+    """(Claude에게 보낼 노트 묶음 글, 고른 노트 [{id, title}])"""
+    docs, graph = _graph_docs(), link_graph()
+    if not docs:
+        raise UserError("아직 분석이 끝난 노트가 없습니다.")
+    ranked = _rank_notes(query, docs, graph)
+    chosen = [d for s, d in ranked if s >= ranked[0][0] * 0.3][:config.GRAPH_CHAT_NOTES] if ranked else []
+    titles = {n["id"]: n["title"] for n in graph["nodes"]}
+    budget = config.GRAPH_CHAT_MAX_CHARS - sum(len(d["summary"]) + len(d["memo"]) for d in chosen)
+    sections = []
+    for d in chosen:
+        m = d["meta"]
+        links = note_links(m["id"], graph)
+        linked = ", ".join(f"[[{x['id']}|{titles.get(x['id'], '')}]]" for x in links["out"] + links["back"])
+        tags = " ".join("#" + t for t in m.get("tags") or [])
+        origin = m.get("url") or m.get("source")
+        head = [f"## [[{m['id']}|{m['title']}]]",
+                f"- 종류: {m.get('kind')} · 등록: {m['created_at'][:10]}" + (f" · 출처: {origin}" if origin else ""),
+                *([f"- 태그: {tags}"] if tags else []),
+                *([f"- 연결된 노트: {linked}"] if linked else [])]
+        body = [f"### 요약\n{d['summary'].strip()}" if d["summary"] else "",
+                f"### 내 메모\n{d['memo'].strip()}" if d["memo"].strip() else ""]
+        # 남는 글자 수만큼 순위 높은 노트부터 원문 추출본도 넣는다 (1위 노트는 잘라서라도 넣음)
+        extract = d["extract"].strip()
+        if extract and (len(extract) <= budget or (d is chosen[0] and budget > 3000)):
+            cut = extract[:max(budget, 0)]
+            budget -= len(cut)
+            body.append(f"### 원문 추출본\n{cut}" + ("\n…(이하 생략)" if len(cut) < len(extract) else ""))
+        sections.append("\n".join(head) + "\n\n" + "\n\n".join(p for p in body if p))
+    catalog = "\n".join(
+        f"- [[{d['meta']['id']}|{d['meta']['title']}]]"
+        + "".join(f" #{t}" for t in d["meta"].get("tags") or []) for d in docs[:300])
+    notes = "\n\n---\n\n".join(sections) or "(질문과 관련된 노트를 찾지 못했다)"
+    text = _inside("catalog", catalog) + "\n\n" + _inside("notes", notes)
+    return text, [{"id": d["meta"]["id"], "title": d["meta"]["title"]} for d in chosen]
+
+
+def graph_chat_stream(message: str, scope: str = "general"):
+    """노트 전체를 대상으로 답한다. {"sources": [...]} → {"delta"} … → {"done", "content", "sources"}"""
+    if scope not in CHAT_SCOPES:
+        raise UserError(f"알 수 없는 답변 범위: {scope}")
+    chat = read_graph_chat()
+    # 이어지는 질문("그거 더 자세히")도 찾을 수 있게 바로 앞 질문을 함께 검색한다
+    prev = next((m["content"] for m in reversed(chat) if m["role"] == "user"), "")
+    context, sources = _graph_context(f"{message}\n{prev}")
+    yield {"sources": sources}
+    prompt = context + "\n\n" + _history_block(chat) + _inside("question", message) + "\n"
+    system = _prompt("graph_chat.md") + "\n\n" + _prompt(CHAT_SCOPES[scope])
+    config.NOTES_DIR.mkdir(parents=True, exist_ok=True)
+    answer = yield from _stream_answer(GRAPH_CHAT, config.NOTES_DIR, prompt, system,
+                                       "이미 노트 전체에 대한 답변을 작성하고 있습니다.")
+    _append_chat(_graph_chat_path(), message, answer, sources=sources)
+    yield {"done": True, "content": answer, "sources": sources}

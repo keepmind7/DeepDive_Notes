@@ -60,6 +60,11 @@ AGY_FILE_MAX_MB = float(os.environ.get("AGY_FILE_MAX_MB", "95"))
 # 남은 사용량이 이 비율(%) 이하이면 작업을 시작하지 않고 초기화 시각까지 대기
 LIMIT_PAUSE_PCT = float(os.environ.get("LIMIT_PAUSE_PCT", "3"))
 
+# 그래프 채팅: 질문마다 관련 노트를 최대 GRAPH_CHAT_NOTES개 골라, 합쳐서 GRAPH_CHAT_MAX_CHARS자 안에서
+# 요약 → (남으면) 원문 추출본 순으로 Claude에게 보낸다
+GRAPH_CHAT_NOTES = int(os.environ.get("GRAPH_CHAT_NOTES", "6"))
+GRAPH_CHAT_MAX_CHARS = int(os.environ.get("GRAPH_CHAT_MAX_CHARS", "80000"))
+
 # 묶음 노트(비교·리포트)에 넣을 원문 최대 글자 수. 넘으면 추출본 대신 요약본 사용
 BUNDLE_MAX_CHARS = int(os.environ.get("BUNDLE_MAX_CHARS", "400000"))
 

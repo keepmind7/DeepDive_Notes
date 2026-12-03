@@ -3,7 +3,9 @@
 실행: py -m uvicorn app.main:app --port 8799
 """
 import json
+import queue
 import re
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -211,6 +213,75 @@ def graph():
     return pipeline.link_graph()
 
 
+_END = object()
+
+
+def _in_background(gen):
+    """gen을 별도 스레드에서 끝까지 돌리고 나오는 이벤트를 넘겨준다.
+    브라우저 연결이 끊기면(중단 버튼·새로고침) 서버는 응답 생성기를 그냥 버리는데, 그러면 생성기 안의
+    정리 코드(finally: '답변 중' 표시 해제 등)가 한참 동안 실행되지 않아 다음 질문이 "이미 답변 중"으로
+    막혔다. 스레드가 끝까지 돌리면 정리·기록이 항상 실행된다 (중단은 stop으로 프로세스를 끊어서 한다)."""
+    q: queue.Queue = queue.Queue()
+
+    def run():
+        try:
+            for ev in gen:
+                q.put(ev)
+        except Exception as e:
+            q.put(e)
+        finally:
+            q.put(_END)
+
+    threading.Thread(target=run, daemon=True).start()
+    while (item := q.get()) is not _END:
+        if isinstance(item, Exception):
+            raise item
+        yield item
+
+
+def _sse(gen):
+    """Server-Sent Events: data: {"delta"} … data: {"done", "content"} 또는 data: {"error"}"""
+    def events():
+        try:
+            for ev in _in_background(gen):
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+        except Exception as e:
+            yield f"data: {json.dumps({'error': str(e)}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+def _question(body: "ChatIn") -> str:
+    msg = body.message.strip()
+    if not msg:
+        raise HTTPException(400, "질문을 입력하세요")
+    return msg
+
+
+# ---------- 그래프 채팅 (노트 전체에 대한 질문) ----------
+
+@app.get("/api/graph/chat")
+def graph_chat():
+    return pipeline.read_graph_chat()
+
+
+@app.delete("/api/graph/chat")
+def graph_chat_clear():
+    return pipeline.clear_graph_chat()
+
+
+@app.post("/api/graph/chat/stop")
+def graph_chat_stop():
+    return pipeline.stop_chat(pipeline.GRAPH_CHAT)
+
+
+@app.post("/api/graph/chat/stream")
+def graph_chat_stream(body: ChatIn):
+    """첫 이벤트로 {"sources": [고른 노트]}를 보낸 뒤 답변을 흘려보낸다."""
+    return _sse(pipeline.graph_chat_stream(_question(body), body.scope))
+
+
 @app.patch("/api/notes/{nid}")
 def rename(nid: str, body: TitleIn):
     _get(nid)
@@ -265,18 +336,5 @@ def chat_stop(nid: str):
 
 @app.post("/api/notes/{nid}/chat/stream")
 def chat_stream(nid: str, body: ChatIn):
-    """Server-Sent Events: data: {"delta"} … data: {"done", "content"} 또는 data: {"error"}"""
     _get(nid)
-    msg = body.message.strip()
-    if not msg:
-        raise HTTPException(400, "질문을 입력하세요")
-
-    def events():
-        try:
-            for ev in pipeline.chat_stream(nid, msg, body.scope):
-                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
-        except Exception as e:
-            yield f"data: {json.dumps({'error': str(e)}, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(events(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return _sse(pipeline.chat_stream(nid, _question(body), body.scope))

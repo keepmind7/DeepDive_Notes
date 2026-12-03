@@ -533,3 +533,91 @@ def test_search_notes_memo_tag_and_snippet(notes_dir):
     assert [m["id"] for m in P.search_notes("rag", tag="ai")] == [a]    # 태그 필터는 대소문자 무시
     assert P.search_notes("rag", tag="기획") == []
     assert "RAG" in P.search_notes("rag")[0]["snippet"]
+
+
+# ---------- 그래프 채팅 (노트 전체에 대한 질문) ----------
+
+def test_terms_split_korean_into_bigrams():
+    assert P._terms("영상에서 RAG를") == ["영상", "상에", "에서", "rag"]
+    assert P._terms("a 1 팁") == []      # 한 글자짜리는 버림
+
+
+def test_rank_notes_finds_relevant_and_follows_links(notes_dir):
+    rag = _done_note(notes_dir, "벡터 검색 입문", "임베딩과 벡터 데이터베이스로 RAG를 만드는 법", tags=["RAG"])
+    linked = _done_note(notes_dir, "회의 기록", "다음 분기 일정 논의")
+    other = _done_note(notes_dir, "요리 영상", "김치찌개 끓이는 법")
+    P.save_memo(rag, f"[[{linked}]] 에서 이어서 논의")
+    ranked = P._rank_notes("RAG 벡터데이터베이스", P._graph_docs(), P.link_graph())
+    ids = [d["meta"]["id"] for _, d in ranked]
+    assert ids[0] == rag
+    assert linked in ids          # 검색어는 없지만 1위 노트와 메모 링크로 이어져 있음
+    assert other not in ids
+
+
+def test_graph_chat_stream_sends_relevant_notes_and_saves_sources(notes_dir, monkeypatch):
+    rag = _done_note(notes_dir, "벡터 검색 입문", "임베딩 본문 " * 10, tags=["RAG"])
+    _done_note(notes_dir, "요리 영상", "김치찌개")
+    seen = []
+
+    def fake_stream(prompt, *, cwd, system, timeout, on_start):
+        seen.append((prompt, system))
+        yield {"delta": "답"}
+        yield {"result": f"[[{rag}|벡터 검색 입문]] 참고"}
+    monkeypatch.setattr(P, "stream_claude", fake_stream)
+    evs = list(P.graph_chat_stream("벡터 검색이 뭐야?", "source"))
+    assert evs[0] == {"sources": [{"id": rag, "title": "벡터 검색 입문"}]}
+    assert evs[-1]["done"] and evs[-1]["sources"][0]["id"] == rag
+    prompt, system = seen[0]
+    notes = prompt.split("<notes>")[1]
+    assert "벡터 검색 입문 요약" in notes and "임베딩 본문" in notes   # 요약 + (여유 있으면) 추출본
+    assert "김치찌개" not in prompt and "요리 영상" in prompt.split("<notes>")[0]   # 목록에만
+    assert "답변 범위 — 원문만" in system and system.count("[표기 규칙") == 1
+    chat = P.read_graph_chat()
+    assert [m["role"] for m in chat] == ["user", "assistant"] and chat[1]["sources"][0]["id"] == rag
+    # 이어지는 질문: 이전 대화가 함께 가고, 앞 질문 덕분에 같은 노트를 다시 찾는다
+    evs = list(P.graph_chat_stream("더 자세히 알려줘"))
+    assert evs[0]["sources"][0]["id"] == rag and "<history>" in seen[1][0]
+
+
+def test_graph_context_trims_extract_to_budget(notes_dir, monkeypatch):
+    monkeypatch.setattr(config, "GRAPH_CHAT_MAX_CHARS", 5000)
+    _done_note(notes_dir, "긴 노트", "벡터 " * 5000)
+    text, sources = P._graph_context("벡터")
+    assert len(sources) == 1 and "…(이하 생략)" in text and len(text) < 6000
+
+
+def test_graph_chat_without_notes_or_match(notes_dir, monkeypatch):
+    with pytest.raises(P.UserError):
+        P._graph_context("아무거나")
+    _done_note(notes_dir, "요리", "김치찌개")
+    text, sources = P._graph_context("양자역학")
+    assert sources == [] and "관련된 노트를 찾지 못했다" in text
+
+
+def test_graph_chat_api(notes_dir):
+    c = client()
+    assert c.get("/api/graph/chat").json() == []
+    P._append_chat(P._graph_chat_path(), "q", "a", sources=[])
+    assert len(c.get("/api/graph/chat").json()) == 2
+    P._chats[P.GRAPH_CHAT] = None                          # 답변 작성 중
+    assert c.delete("/api/graph/chat").status_code == 409
+    P._chats.clear()
+    assert c.delete("/api/graph/chat").json() == {"cleared": True}
+    assert c.get("/api/graph/chat").json() == []
+    assert c.post("/api/graph/chat/stream", json={"message": " "}).status_code == 400
+    assert c.post("/api/graph/chat/stop").json() == {"id": "graph", "stopped": False}
+
+
+def test_stream_cleanup_runs_even_if_browser_leaves():
+    """중단·새로고침으로 브라우저가 더 읽지 않아도 답변 생성기는 끝까지 돌아 정리(finally)가 실행된다."""
+    done = threading.Event()
+
+    def gen():
+        try:
+            yield 1
+            yield 2
+        finally:
+            done.set()
+    it = main._in_background(gen())
+    assert next(it) == 1
+    assert done.wait(3)          # 나머지를 읽지 않았는데도 끝까지 실행됨
