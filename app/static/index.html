@@ -51,6 +51,8 @@
   .filelabel { font-size: 12px; color: var(--muted); }
   .tools { padding: 8px 10px 4px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--line); }
   .tools .row { display: flex; gap: 6px; }
+  .tools .row.btns { gap: 4px; flex-wrap: wrap; }   /* 넘치면 글자를 쪼개지 않고 버튼째 다음 줄로 */
+  .tools .row.btns .btn.xs { white-space: nowrap; padding: 2px 5px; }
   .tags { display: flex; flex-wrap: wrap; gap: 4px; max-height: 48px; overflow: hidden; }
   .tags:empty { display: none; }
   .chip { font-size: 11px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); background: none; color: var(--muted); cursor: pointer; }
@@ -208,6 +210,9 @@
   .mstate { font-size: 12px; color: var(--muted); }
   .mstate.err { color: var(--err); }
   .memo .md { padding-top: 4px; }
+  .mconflict { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 8px; font-size: 13px; line-height: 1.6; }
+  .mconflict pre { white-space: pre-wrap; max-height: 200px; overflow: auto; background: var(--bg); padding: 8px; border-radius: 6px; font-size: 12px; }
+  .mconflict .actions { display: flex; gap: 6px; margin-top: 6px; }
   .memo textarea { margin-top: 10px; min-height: 160px; font-size: 14px; line-height: 1.6; background: var(--bg); }
   .mempty { color: var(--muted); font-size: 13px; padding: 10px 0 2px; cursor: pointer; }
   .links .mempty { cursor: default; }
@@ -218,6 +223,16 @@
   .lrow { display: flex; gap: 8px; align-items: baseline; padding: 5px 8px; border-radius: 7px; cursor: pointer; font-size: 14px; color: var(--ink); text-decoration: none; }
   .lrow:hover { background: var(--bg); }
   .lrow span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #content.switching #nMain, #content.switching #nExtras, #content.switching #nExtract { opacity: .45; pointer-events: none; }
+  .xlinks .cnt { background: var(--bg); border-radius: 99px; padding: 0 7px; font-size: 12px; color: var(--muted); font-weight: 600; }
+  .xlinks .notice { margin: 10px 0 0; }
+  .xrow { display: flex; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 7px; }
+  .xrow:hover { background: var(--bg); }
+  .xrow .xt { flex: 1; min-width: 0; }
+  .xrow .xt a { display: block; font-size: 14px; color: var(--ink); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .xrow .xt a:hover { color: var(--accent); text-decoration: underline; }
+  .xrow small { display: block; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .xrow .btn { flex: none; text-decoration: none; }
   .lrow em { flex: none; font-style: normal; font-size: 12px; color: var(--muted); max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* 그래프 */
@@ -246,6 +261,7 @@
   .gl { stroke: var(--g-edge); stroke-width: 1px; }
   .gl.memo, .lg-memo { stroke: var(--g-note); stroke-width: 2px; }
   .gl.bundle, .lg-bundlel { stroke: var(--g-bundle); stroke-width: 1.5px; stroke-dasharray: 4 3; }
+  .gl.ref, .lg-ref { stroke: var(--g-note); stroke-width: 1.5px; stroke-dasharray: 1 3; stroke-linecap: round; }
   .glabel { font-size: 11px; fill: var(--ink); paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
   .gn.tag .glabel { fill: var(--muted); }
   .dense:not(.zoomed) .gn:not(.tag):not(.hl):not(.focus):not(.src) .glabel { display: none; }
@@ -258,6 +274,39 @@
   .gtip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 12px; max-width: 300px; box-shadow: 0 6px 18px rgba(0,0,0,.15); }
   .gtip b { display: block; font-size: 13px; margin-bottom: 2px; }
   .gtip div { color: var(--muted); }
+
+  /* 알림 (왼쪽 아래): 작업 완료·실패, 휴지통 되돌리기, 근거 위치 */
+  .toasts { position: fixed; left: 12px; bottom: 12px; z-index: 60; display: flex; flex-direction: column; gap: 8px;
+            width: min(340px, calc(100vw - 24px)); pointer-events: none; }
+  .toast { pointer-events: auto; display: flex; gap: 8px; align-items: flex-start; background: var(--panel); border: 1px solid var(--line);
+           border-left: 4px solid var(--accent); border-radius: 10px; padding: 9px 8px 9px 12px; font-size: 13px; line-height: 1.5;
+           box-shadow: 0 8px 26px rgba(0,0,0,.18); animation: tin .18s ease-out; }
+  @keyframes tin { from { transform: translateY(8px); opacity: 0; } }
+  .toast.ok { border-left-color: var(--ok); } .toast.err { border-left-color: var(--err); } .toast.warn { border-left-color: var(--warn); }
+  .toast .tb { flex: 1; min-width: 0; }
+  .toast .tb b { display: block; }
+  .toast .tb .tm { color: var(--muted); font-size: 12px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+  .toast .ta { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .toast .tx { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; line-height: 1; padding: 0 3px; }
+  .toast .tx:hover { color: var(--ink); }
+
+  /* 휴지통 */
+  .trash { padding: 4px 18px; }
+  .trow { display: flex; gap: 10px; align-items: center; padding: 10px 2px; border-bottom: 1px solid var(--line); }
+  .trow:last-child { border-bottom: 0; }
+  .trow .tti { flex: 1; min-width: 0; }
+  .trow .tti b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .trow small { color: var(--muted); font-size: 12px; }
+  .trow .btn { flex: none; }
+  .muted { color: var(--muted); font-size: 13px; }
+
+  /* 답변 문장 → 원문 근거 */
+  .msg.assistant .why { visibility: hidden; margin-left: 4px; border: 1px solid var(--line); background: var(--panel); color: var(--muted);
+                        border-radius: 5px; font-size: 11px; line-height: 1.4; padding: 0 5px; cursor: pointer; vertical-align: 1px; white-space: nowrap; }
+  .msg.assistant :is(p, li):hover > .why, .msg.assistant tr:hover .why, .msg.assistant .why:focus-visible { visibility: visible; }
+  .msg.assistant .why:hover { color: var(--accent); border-color: var(--accent); }
+  .msg.assistant .why:disabled { opacity: .5; cursor: progress; }
+  .hit { background: color-mix(in srgb, var(--warn) 16%, transparent); box-shadow: 0 0 0 2px var(--warn); border-radius: 4px; }
 
   @media (max-width: 1100px) {
     main { grid-template-columns: 1fr; overflow-y: auto; }
@@ -306,10 +355,11 @@
         <button data-nav="list" class="on">📋 목록</button><button data-nav="tags">🏷 태그 트리</button>
       </div>
       <div class="tags" id="tagChips"></div>
-      <div class="row">
+      <div class="row btns">
         <button class="btn ghost xs" id="selToggle" title="여러 노트를 골라 비교·정리 노트를 만듭니다">☑ 묶어서 비교</button>
         <button class="btn ghost xs" id="weeklyBtn" title="최근 7일 완료 노트로 트렌드 리포트 생성">📊 주간 리포트</button>
         <button class="btn ghost xs" id="graphBtn" title="노트·태그·링크를 그래프로 보기">🕸 그래프</button>
+        <button class="btn ghost xs" id="trashBtn" title="휴지통: 삭제한 노트를 복구하거나 완전히 지웁니다" aria-label="휴지통">🗑</button>
       </div>
     </div>
     <div class="selbar" id="selBar" hidden>
@@ -476,7 +526,7 @@ async function loadList() {
   if (searchQ) params.set("q", searchQ);
   if (searchTag) params.set("tag", searchTag);
   const notes = await api(`/api/notes?${params}`);
-  if (!searchQ && !searchTag) { allNotes = notes; renderTags(); }
+  if (!searchQ && !searchTag) { allNotes = notes; renderTags(); watchJobs(notes); }
   lastNotes = notes;
   renderList(notes);
 }
@@ -737,6 +787,7 @@ $("urlForm").addEventListener("submit", async (e) => {
       }
     }
     $("urls").value = "";
+    if (created.length) offerDesktopNotify();
     if (dups.length || errors.length) {
       alert([`${created.length}개 등록`,
         dups.length ? `중복이라 건너뜀 ${dups.length}개:\n- ${dups.join("\n- ")}` : "",
@@ -771,16 +822,22 @@ $("directForm").addEventListener("submit", async (e) => {
       note = await api("/api/notes/text", { method: "POST", body: JSON.stringify({ text, title }) });
     }
     $("dTitle").value = ""; $("dText").value = ""; $("dFile").value = "";
+    offerDesktopNotify();
     await open(note.id);
   } catch (err) { alert(err.message); }
   finally { $("directBtn").disabled = false; }
 });
 
 // ---------- 노트 보기 ----------
+// 다른 노트로 옮기는 중(새 노트를 받기 전)에는 화면에 남은 이전 노트의 버튼을 잠근다.
+// 잠그지 않으면 A 노트 화면에서 '삭제'를 눌렀는데 요청은 막 연 B 노트로 갈 수 있다.
+const setSwitching = (on) => $("content").classList.toggle("switching", on);
+
 async function open(id) {
   leaveGraph();
   if (current !== id) {
     endMemoEdit();
+    noteData = null; setSwitching(true);
     lastRender = ""; $("msgs").innerHTML = ""; delete $("msgs").dataset.key;
   }
   current = id;
@@ -791,7 +848,7 @@ async function open(id) {
 
 function showWelcome() {
   leaveGraph(); endMemoEdit();
-  current = null; noteData = null; lastRender = ""; clearTimeout(pollTimer);
+  current = null; noteData = null; lastRender = ""; clearTimeout(pollTimer); setSwitching(false);
   setHash("");
   $("content").innerHTML = WELCOME;
   $("chat").hidden = true;
@@ -806,6 +863,7 @@ function setHash(hash) {
 function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   if (h === "graph") showGraph(null);
+  else if (h === "trash") showTrash();
   else if (h) open(h);
   else showWelcome();
 }
@@ -826,7 +884,7 @@ async function refresh() {
   try { n = await api(`/api/notes/${id}`); }
   catch (err) {
     if (current !== id) return;
-    if (err.status === 404) { showWelcome(); return; }
+    if (err.status === 404) { err.detail?.trashed ? showTrashedNote(id) : showWelcome(); return; }
     showLoadError(err);
     clearTimeout(pollTimer);
     pollTimer = setTimeout(refresh, 5000);
@@ -835,6 +893,7 @@ async function refresh() {
   if (current !== id) return;
   $("loadErr")?.remove();
   noteData = n;
+  setSwitching(false);
   const key = JSON.stringify([n.status, n.stage, n.stage_detail, n.title, n.error, n.queue_position, n.retry_at,
     n.summarized_at, n.tags, n.steps, !!n.summary, !!n.extract, n.download]);
   if (key !== lastRender) {
@@ -916,7 +975,7 @@ function renderNote(n) {
       <div class="acts"><button class="btn ghost xs" data-act="rename" title="제목 수정">✏️</button>
       <button class="btn ghost xs danger" data-act="delete" title="노트 삭제">삭제</button></div></div>
     ${status}
-    ${n.status === "done" && n.error ? `<div class="notice">⚠️ 마지막 다시 요약은 실패했습니다 (이전 요약을 보여줍니다): ${esc(n.error)}</div>` : ""}
+    ${n.status === "done" && n.error ? `<div class="notice">⚠️ 마지막 작업(다시 요약 등)은 실패했습니다 (이전 요약을 보여줍니다): ${esc(n.error)}</div>` : ""}
     ${toolbar}
     ${n.summary ? `<article class="card md" id="summaryCard">${md(n.summary)}</article>` : ""}`;
   const vid = noteVid(n);
@@ -937,13 +996,19 @@ function renderNote(n) {
 $("content").addEventListener("click", async (e) => {
   const o = e.target.closest("[data-open]");
   if (o) { open(o.dataset.open); return; }
+  const t = e.target.closest("[data-restore], [data-purge], [data-trash-empty], [data-trash-view]");
+  if (t) return trashAction(t);
   const b = e.target.closest("[data-act]");
-  if (!b || !current) return;
-  const id = current, n = noteData;
+  // 확인창·요청 모두 화면에 그려진 노트(noteData)를 기준으로 한다. 다른 노트로 옮기는 중이면 무시
+  const n = noteData;
+  if (!b || !n || n.id !== current) return;
+  const id = n.id;
   switch (b.dataset.act) {   // 서버를 다시 읽지 않는 동작
     case "memo-edit": return startMemoEdit();
     case "memo-done": return finishMemoEdit();
     case "memo-link": return pickMemoLink(0);
+    case "memo-mine": return resolveMemoConflict(true);
+    case "memo-theirs": return resolveMemoConflict(false);
     case "graph": return showGraph(id);
   }
   try {
@@ -958,8 +1023,22 @@ $("content").addEventListener("click", async (e) => {
       case "resummarize":
         await api(`/api/notes/${id}/resummarize`, { method: "POST", body: JSON.stringify({ preset: $("presetSel").value }) });
         break;
+      case "extras-fetch":
+        if (!confirm("영상 설명란·고정 댓글을 가져올까요?\n\n영상은 다시 받지 않고 글만 가져와 추출본 끝에 붙인 뒤, 요약을 다시 합니다 (Claude 사용).\n내 메모와 채팅 기록은 그대로 남습니다.")) return;
+        await api(`/api/notes/${id}/video-extras`, { method: "POST" });
+        $("nExtract").dataset.key = "";
+        break;
+      case "mklink":
+        b.disabled = true;
+        try {
+          await api("/api/notes", { method: "POST", body: JSON.stringify({ url: b.dataset.url }) });
+        } catch (err) {
+          if (!(err.status === 409 && err.detail?.existing)) { b.disabled = false; throw err; }   // 이미 있으면 그 노트와 연결된다
+        }
+        await loadList();
+        break;
       case "reextract":
-        if (!confirm("원문 추출부터 다시 할까요?\n\n지금의 추출본과 요약은 지워지고 새로 만듭니다 (영상은 다시 내려받음).\n내 메모와 채팅 기록은 그대로 남습니다.")) return;
+        if (!confirm("원문 추출부터 다시 할까요? (영상은 다시 내려받음)\n\n새 추출본과 요약이 모두 만들어지면 지금 것과 바꿉니다. 도중에 실패하면 지금 결과가 그대로 남습니다.\n내 메모와 채팅 기록은 그대로 남습니다.")) return;
         {
           // 저화질 영상은 화면 글자(표·대시보드 숫자, 코드)를 잘못 읽기 쉬워서 720p로 올릴 기회를 준다
           const body = {};
@@ -977,14 +1056,16 @@ $("content").addEventListener("click", async (e) => {
         await api(`/api/notes/${id}`, { method: "PATCH", body: JSON.stringify({ title: t }) });
         break;
       }
-      case "delete":
-        if (!confirm(`"${n.title}" 노트를 삭제할까요?\n추출본·요약·채팅·내 메모가 모두 지워지며 되돌릴 수 없습니다.`)) return;
-        if (memo.nid === id) {   // 지울 노트의 저장 안 된 메모는 버린다 (지운 뒤 저장하려다 '저장 실패'가 뜨지 않도록)
-          clearTimeout(memo.timer);
-          memo = { ...memo, timer: 0, editing: false, text: memo.saved };
+      case "delete":   // 휴지통으로 옮긴다 (되돌리기 가능하므로 확인창 대신 알림의 '되돌리기')
+        if (memo.nid === id && memo.editing) {   // 쓰던 메모는 먼저 저장한다 (되돌리면 그대로 돌아오도록)
+          try { await flushMemo(); } catch { return alert("메모를 저장하지 못해 삭제하지 않았습니다. 메모 충돌·오류를 먼저 해결해 주세요."); }
+          memo = { ...memo, editing: false };
         }
         await api(`/api/notes/${id}`, { method: "DELETE" });
         showWelcome();
+        toast({ title: "🗑 휴지통으로 옮겼습니다", body: n.title, timeout: 10000, actions: [
+          { label: "되돌리기", fn: () => restoreNote(id, true) },
+          { label: "휴지통 보기", fn: () => showTrash() }] });
         return;
     }
     lastRender = ""; clearTimeout(pollTimer); await refresh();
@@ -999,6 +1080,115 @@ async function cancelJob(id) {
   else if (id === current) { lastRender = ""; await refresh(); }
   else await loadList();
 }
+
+// ---------- 알림 (왼쪽 아래) ----------
+// actions: [{label, fn, keep}] — keep이면 눌러도 알림을 닫지 않고 fn(알림 요소)를 부른다.
+// timeout 0 = 직접 닫을 때까지 남김 (실패 알림). 마우스를 올리면 사라지지 않는다.
+function toast({ kind = "", title, body = "", actions = [], timeout = 8000 }) {
+  let box = $("toasts");
+  if (!box) { box = document.createElement("div"); box.id = "toasts"; box.className = "toasts"; document.body.append(box); }
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.setAttribute("role", kind === "err" ? "alert" : "status");
+  el.innerHTML = `<div class="tb"><b>${esc(title)}</b>${body ? `<div class="tm">${esc(body)}</div>` : ""}
+    ${actions.length ? `<div class="ta">${actions.map((a, i) => `<button class="btn ${i ? "ghost " : ""}xs" data-i="${i}">${esc(a.label)}</button>`).join("")}</div>` : ""}</div>
+    <button class="tx" title="닫기" aria-label="알림 닫기">×</button>`;
+  let timer = 0;
+  const close = () => { clearTimeout(timer); el.remove(); };
+  const arm = () => { clearTimeout(timer); if (timeout) timer = setTimeout(close, timeout); };
+  el.addEventListener("click", (e) => {
+    if (e.target.closest(".tx")) return close();
+    const b = e.target.closest("[data-i]");
+    if (!b) return;
+    const a = actions[Number(b.dataset.i)];
+    if (a.keep) a.fn(el); else { close(); a.fn(); }
+  });
+  el.addEventListener("mouseenter", () => clearTimeout(timer));
+  el.addEventListener("mouseleave", arm);
+  box.append(el);
+  while (box.children.length > 5) box.firstElementChild.remove();
+  arm();
+  return { el, close };
+}
+
+// ---------- 휴지통 ----------
+// 삭제한 노트는 서버의 notes/_trash/로 옮겨진다. 복구하면 메모·채팅까지 그대로 돌아온다.
+async function restoreNote(id, openAfter = false) {
+  try { await api(`/api/trash/${id}/restore`, { method: "POST" }); }
+  catch (err) { alert(err.message); return false; }
+  await loadList();
+  if (openAfter) await open(id);
+  return true;
+}
+
+function showTrash() {
+  leaveGraph(); endMemoEdit();
+  current = null; noteData = null; lastRender = ""; clearTimeout(pollTimer); setSwitching(false);
+  setHash("trash");
+  $("chat").hidden = true;
+  $("content").innerHTML = `<div class="ghead"><h1>🗑 휴지통</h1><span class="muted" id="trashInfo"></span>
+      <div class="gopts"><button class="btn ghost sm danger" data-trash-empty hidden id="trashEmptyBtn">휴지통 비우기</button></div></div>
+    <section class="card trash" id="trashBody"><div class="empty">불러오는 중…</div></section>`;
+  loadList();   // 목록의 선택 표시 해제
+  renderTrash();
+}
+
+async function renderTrash() {
+  let r;
+  try { r = await api("/api/trash"); }
+  catch (err) { if ($("trashBody")) $("trashBody").innerHTML = `<div class="empty" style="color:var(--err)">${esc(err.message)}</div>`; return; }
+  if (location.hash !== "#trash" || !$("trashBody")) return;
+  const left = (iso) => {
+    if (!r.days || !iso) return "";
+    const d = Math.ceil((new Date(iso).getTime() + r.days * 86400000 - Date.now()) / 86400000);
+    return d > 0 ? ` · ${d}일 뒤 완전히 삭제` : " · 다음 서버 시작 때 완전히 삭제";
+  };
+  $("trashInfo").textContent = r.days > 0 ? `지운 노트는 ${r.days}일이 지나면 완전히 지워집니다. 그 전에는 메모·채팅까지 그대로 복구할 수 있습니다.`
+    : "지운 노트는 직접 비울 때까지 남아 있습니다.";
+  $("trashEmptyBtn").hidden = !r.notes.length;
+  $("trashBody").innerHTML = r.notes.length ? r.notes.map((n) => `<div class="trow">${kindIcon(n)}
+      <div class="tti"><b title="${esc(n.title)}">${esc(n.title)}</b>
+        <small>${n.deleted_at ? `지운 때 ${fmtWhen(n.deleted_at)}` : ""}${n.created_at ? ` · 등록 ${esc(n.created_at.slice(0, 10))}` : ""}${left(n.deleted_at)}</small></div>
+      <button class="btn ghost xs" data-restore="${esc(n.id)}">↩ 복구</button>
+      <button class="btn ghost xs danger" data-purge="${esc(n.id)}" data-title="${esc(n.title)}">완전히 삭제</button></div>`).join("")
+    : `<div class="empty">휴지통이 비어 있습니다.</div>`;
+}
+
+// 휴지통에 있는 노트의 주소(#id)를 열었을 때 (그래프 채팅의 출처 링크·이전 기록 등)
+function showTrashedNote(id) {
+  noteData = null; setSwitching(false); clearTimeout(pollTimer); endMemoEdit();
+  $("chat").hidden = true;
+  $("content").innerHTML = `<div class="welcome"><h1>🗑 휴지통에 있는 노트입니다</h1>
+    <p>복구하면 추출본·요약·내 메모·채팅이 모두 그대로 돌아옵니다.</p>
+    <p><button class="btn" data-restore="${esc(id)}" data-reopen="1">↩ 복구하고 열기</button>
+      <button class="btn ghost" data-trash-view>휴지통 보기</button></p></div>`;
+}
+
+async function trashAction(b) {
+  if (b.dataset.trashView !== undefined) return showTrash();
+  if (b.dataset.restore) {
+    b.disabled = true;
+    const id = b.dataset.restore;
+    if (!(await restoreNote(id, !!b.dataset.reopen))) { b.disabled = false; return; }
+    if (!b.dataset.reopen) {
+      const title = allNotes.find((x) => x.id === id)?.title || "";
+      toast({ kind: "ok", title: "↩ 복구했습니다", body: title, actions: [{ label: "열기", fn: () => open(id) }] });
+      renderTrash();
+    }
+    return;
+  }
+  try {
+    if (b.dataset.purge) {
+      if (!confirm(`"${b.dataset.title}" 노트를 완전히 삭제할까요?\n추출본·요약·채팅·내 메모가 모두 지워지며 되돌릴 수 없습니다.`)) return;
+      await api(`/api/trash/${b.dataset.purge}`, { method: "DELETE" });
+    } else if (b.dataset.trashEmpty !== undefined) {
+      if (!confirm("휴지통의 노트를 모두 완전히 삭제할까요?\n되돌릴 수 없습니다.")) return;
+      await api("/api/trash", { method: "DELETE" });
+    }
+  } catch (err) { alert(err.message); }
+  renderTrash();
+}
+$("trashBtn").addEventListener("click", () => showTrash());
 
 // ---------- 복사 ----------
 async function copyMarkdown(markdown, btn) {
@@ -1085,7 +1275,7 @@ function memoCardHtml(n) {
 
 function linksCardHtml(L) {
   if (!L) return "";
-  const via = { memo: "메모 링크", bundle: "묶음" };
+  const via = { memo: "메모 링크", bundle: "묶음", ref: "설명·댓글 링크" };
   const row = (x, extra) => `<a class="lrow" data-open="${x.id}">${kindIcon(x)} <span>${esc(x.title)}</span><em>${extra}</em></a>`;
   const sec = (title, list, extra) => list.length
     ? `<div class="lsec"><h4>${title}<span>${list.length}</span></h4>${list.map((x) => row(x, extra(x))).join("")}</div>` : "";
@@ -1098,13 +1288,38 @@ function linksCardHtml(L) {
     <div style="height:4px"></div></section>`;
 }
 
+// 영상 설명란·고정 댓글 속 링크: 골라서 노트로 만들 수 있다 (만든 노트는 그래프에서 이 영상과 연결됨)
+const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
+function ytLinksCardHtml(n) {
+  if (n.kind !== "video" || !n.extract) return "";
+  const busy = ["queued", "running"].includes(n.status);
+  const L = n.extra_links || [];
+  const fetchBtn = busy ? "" : `<button class="btn ghost xs" data-act="extras-fetch"
+    title="영상은 다시 받지 않고 설명란·고정 댓글만 새로 가져와 추출본 끝에 붙인 뒤 다시 요약합니다">${n.extras_at ? "↻ 다시 가져오기" : "📌 가져오기"}</button>`;
+  const noteBtn = (l) => {
+    if (!l.note) return `<button class="btn ghost xs" data-act="mklink" data-url="${esc(l.url)}" title="이 링크의 내용을 새 노트로 만듭니다 (유튜브면 영상 분석)">＋ 노트로 만들기</button>`;
+    const st = l.note.status === "done" ? "📄 노트 열기" : l.note.status === "error" ? "⚠️ 노트(실패)" : "⏳ 노트(처리 중)";
+    return `<a class="btn ghost xs" data-open="${l.note.id}" title="${esc(l.note.title)}">${st}</a>`;
+  };
+  const rows = L.map((l) => `<div class="xrow"><div class="xt">
+      <a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.text || hostOf(l.url))}</a>
+      <small>${esc(l.src)} · ${esc(hostOf(l.url))}</small></div>${noteBtn(l)}</div>`).join("");
+  const body = !n.extras_at
+    ? `<div class="mempty">${n.extras_error ? "" : "이 노트에는 아직 영상 설명란·고정 댓글이 반영되지 않았습니다. "}가져오면 추출본 끝에 붙이고 요약을 다시 합니다 (영상은 다시 받지 않음).</div>`
+    : rows || `<div class="mempty">설명란·고정 댓글에 링크가 없습니다.</div>`;
+  return `<section class="card xlinks"><div class="chead"><h3>📌 설명·댓글 속 링크${L.length ? ` <span class="cnt">${L.length}</span>` : ""}</h3>${fetchBtn}</div>
+    ${n.extras_error ? `<div class="notice">⚠️ 설명·댓글을 가져오지 못했습니다: ${esc(n.extras_error)}</div>` : ""}
+    ${body}<div style="height:4px"></div></section>`;
+}
+
 function renderExtras(n) {
   if (memo.editing && memo.nid === n.id) return;    // 메모 편집 중에는 다시 그리지 않음
   const box = $("nExtras");
-  const key = JSON.stringify([n.id, n.memo, n.links, allNotes.length]);
+  const key = JSON.stringify([n.id, n.memo, n.links, allNotes.length, n.extra_links, n.extras_at, n.extras_error,
+    n.kind === "video" && ["queued", "running"].includes(n.status), !!n.extract]);
   if (!box || box.dataset.key === key) return;
   box.dataset.key = key;
-  box.innerHTML = memoCardHtml(n) + linksCardHtml(n.links);
+  box.innerHTML = memoCardHtml(n) + linksCardHtml(n.links) + ytLinksCardHtml(n);
   linkWiki($("memoView"));
   linkTimes($("memoView"), noteVid(n));
 }
@@ -1117,7 +1332,8 @@ function setMemoState(text, err = false) {
 function startMemoEdit() {
   const n = noteData;
   if (!n) return;
-  memo = { nid: n.id, editing: true, text: n.memo || "", saved: n.memo || "", timer: 0 };
+  memo = { nid: n.id, editing: true, text: n.memo || "", saved: n.memo || "", timer: 0, conflict: null };
+  memoBase[n.id] = n.memo_version;
   $("nExtras").querySelector(".memo").outerHTML = `<section class="card memo"><div class="chead"><h3>✍️ 내 메모</h3>
       <span class="mstate" id="memoState">자동 저장됩니다</span>
       <button class="btn ghost xs" data-act="memo-link" title="다른 노트로 가는 [[링크]] 넣기 ([[ 입력으로도 가능)">🔗 노트 링크</button>
@@ -1147,9 +1363,9 @@ function onMemoInput(e) {
   const ta = e.target;
   memo.text = ta.value;
   fitMemo();
-  setMemoState("입력 중…");
   clearTimeout(memo.timer);
-  memo.timer = setTimeout(flushMemo, 800);
+  if (memo.conflict) setMemoState("저장 보류 — 위에서 어느 글을 남길지 골라 주세요", true);
+  else { setMemoState("입력 중…"); memo.timer = setTimeout(flushMemo, 800); }
   // 방금 [[ 를 입력했으면 링크할 노트 고르기. 단, 코드 안(``` 블록·`인라인`)이거나
   // arr[[0]]처럼 영문·숫자·괄호 바로 뒤에 붙은 [[는 코드로 보고 건너뛴다.
   const pos = ta.selectionStart;
@@ -1174,31 +1390,69 @@ function pickMemoLink(replaceBefore) {
   }, () => $("memoEdit")?.focus());
 }
 
-// 저장 요청은 한 번에 하나씩, 보낸 순서대로 보낸다. 판 번호(rev)도 함께 보내서, 탭을 닫을 때의
-// 마지막 저장과 자동 저장이 겹쳐도 서버가 늦게 도착한 옛 판을 무시한다.
-let memoRev = Date.now();      // 새로 열어도 이전 판보다 큰 번호에서 시작
+// 저장 요청은 한 번에 하나씩, 보낸 순서대로 보낸다. 함께 보내는 것:
+// - base: 이 화면이 마지막으로 본 메모의 판. 다른 탭·다른 프로그램에서 먼저 바뀌었으면 서버가 덮어쓰지 않고
+//   409(충돌)로 알려 준다 → 쓰던 글은 그대로 두고 어느 글을 남길지 고르게 한다.
+// - client·seq: 탭 id와 순번. 탭을 닫을 때의 마지막 저장과 자동 저장이 겹쳐도 늦게 도착한 옛 요청은 무시된다.
+const TAB_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
+let memoSeq = 0;
+const memoBase = {};           // 노트별로 이 화면이 마지막으로 본(저장한) 메모 판
 let memoChain = Promise.resolve();
 
 function flushMemo() {
   clearTimeout(memo.timer);
   memo.timer = 0;
   const { nid, text } = memo;
+  if (nid && memo.conflict) {
+    setMemoState("저장 보류 — 위에서 어느 글을 남길지 골라 주세요", true);
+    return Promise.reject(new Error("메모 충돌"));
+  }
   if (!nid || text === memo.saved) { if (nid) setMemoState("저장됨"); return Promise.resolve(); }
-  const rev = ++memoRev;
   setMemoState("저장 중…");
   const job = memoChain
-    .then(() => api(`/api/notes/${nid}/memo`, { method: "PUT", body: JSON.stringify({ text, rev }) }))
-    .then(() => {
+    .then(() => api(`/api/notes/${nid}/memo`, { method: "PUT",   // 판은 앞 저장이 끝난 뒤의 값을 보낸다
+      body: JSON.stringify({ text, base: memoBase[nid], client: TAB_ID, seq: ++memoSeq }) }))
+    .then((r) => {
+      if (r.stale) return;   // 같은 탭의 더 새 저장이 이미 들어감
+      memoBase[nid] = r.version;
       if (memo.nid === nid) memo.saved = text;
-      if (noteData?.id === nid) noteData.memo = text.trimEnd() || null;
+      if (noteData?.id === nid) { noteData.memo = text.trimEnd() || null; noteData.memo_version = r.version; }
       const d = new Date();
       setMemoState(`저장됨 ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`);
     }, (err) => {
-      setMemoState(`저장 실패: ${err.message}`, true);
+      if (err.status === 409 && err.detail?.conflict && memo.nid === nid && memo.editing) showMemoConflict(err.detail.conflict);
+      else setMemoState(`저장 실패: ${err.message}`, true);
       throw err;
     });
   memoChain = job.catch(() => {});
   return job;
+}
+
+// 다른 곳에서 먼저 바뀐 메모: 쓰던 글은 편집창에 그대로 두고, 남길 글을 고르게 한다
+function showMemoConflict(c) {
+  memo.conflict = c;
+  setMemoState("저장 안 됨 — 다른 곳에서 먼저 바뀜", true);
+  $("memoConflict")?.remove();
+  $("memoEdit")?.insertAdjacentHTML("beforebegin", `<div class="mconflict" id="memoConflict">
+    <strong>⚠️ 이 메모가 다른 탭(또는 다른 프로그램)에서 먼저 바뀌어 저장하지 않았습니다.</strong> 지금 쓰던 글은 아래 편집창에 그대로 있습니다.
+    <details><summary>먼저 저장된 글 보기</summary><pre>${esc(c.text) || "(빈 메모)"}</pre></details>
+    <div class="actions"><button class="btn xs" data-act="memo-mine">내 글로 덮어쓰기</button>
+      <button class="btn ghost xs" data-act="memo-theirs">먼저 저장된 글로 바꾸기</button></div></div>`);
+}
+function resolveMemoConflict(keepMine) {
+  const c = memo.conflict, ta = $("memoEdit");
+  if (!c) return;
+  if (!keepMine) {
+    if (memo.text !== c.text && !confirm("지금 쓰던 글을 버리고 먼저 저장된 글로 바꿀까요?")) return;
+    memo.text = memo.saved = c.text;
+    if (ta) { ta.value = c.text; fitMemo(); }
+    if (noteData?.id === memo.nid) { noteData.memo = c.text || null; noteData.memo_version = c.version; }
+  }
+  memoBase[memo.nid] = c.version;
+  memo.conflict = null;
+  $("memoConflict")?.remove();
+  if (keepMine) flushMemo().catch(() => {});
+  else setMemoState("먼저 저장된 글로 바꿨습니다");
 }
 
 async function finishMemoEdit() {
@@ -1211,14 +1465,19 @@ async function finishMemoEdit() {
 
 // 다른 노트·화면으로 옮길 때: 저장 안 된 메모를 보내고 편집 상태를 끝낸다
 function endMemoEdit() {
-  if (memo.editing && memo.text !== memo.saved) flushMemo().catch(() => alert("메모를 저장하지 못했습니다"));
-  memo = { ...memo, editing: false };
-}
-window.addEventListener("beforeunload", () => {
-  if (memo.editing && memo.text !== memo.saved) {
-    fetch(`/api/notes/${memo.nid}/memo`, { method: "PUT", keepalive: true,
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: memo.text, rev: ++memoRev }) });
+  if (memo.editing && memo.conflict
+      && confirm("다른 곳에서 먼저 바뀐 메모를 저장하지 않은 채 떠나려고 합니다.\n\n확인 = 내 글로 덮어쓰기 / 취소 = 내 글 버리기")) {
+    memoBase[memo.nid] = memo.conflict.version;
+    memo.conflict = null;
   }
+  if (memo.editing && !memo.conflict && memo.text !== memo.saved) flushMemo().catch(() => alert("메모를 저장하지 못했습니다"));
+  memo = { ...memo, editing: false, conflict: null };
+}
+window.addEventListener("beforeunload", (e) => {
+  if (!memo.editing || memo.text === memo.saved) return;
+  if (memo.conflict) { e.preventDefault(); e.returnValue = ""; return; }   // 충돌 중이면 떠나기 전에 묻는다
+  fetch(`/api/notes/${memo.nid}/memo`, { method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: memo.text, base: memoBase[memo.nid], client: TAB_ID, seq: ++memoSeq }) });
 });
 
 // ---------- 그래프 ----------
@@ -1250,7 +1509,7 @@ async function showGraph(focusId = current) {
   endMemoEdit();
   clearTimeout(pollTimer);
   graphFocus = focusId;
-  current = null; noteData = null; lastRender = "";
+  current = null; noteData = null; lastRender = ""; setSwitching(false);
   setHash("graph");
   inGraph = true;
   $("chat").hidden = false;
@@ -1267,6 +1526,7 @@ async function showGraph(focusId = current) {
         <span><svg width="8" height="8"><circle cx="4" cy="4" r="4" class="lg-tag"/></svg>태그</span>
         <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" class="lg-memo"/></svg>메모 링크</span>
         <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" class="lg-bundlel"/></svg>묶음</span>
+        <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" class="lg-ref"/></svg>설명·댓글 링크</span>
       </div>
       <div class="gopts"><span id="gStats"></span>
         <label><input type="checkbox" id="gTags" ${showTags ? "checked" : ""}> 태그 표시</label></div></div>
@@ -1436,6 +1696,8 @@ $("chatClear").addEventListener("click", async () => {
   await loadGraphChat();
 });
 $("msgs").addEventListener("click", (e) => {
+  const w = e.target.closest(".why");
+  if (w) { findEvidence(w); return; }
   const o = e.target.closest("[data-open]");
   if (o) open(o.dataset.open);
 });
@@ -1455,7 +1717,7 @@ document.addEventListener("click", (e) => {
 // ---------- 채팅 (스트리밍) ----------
 function msgHtml(m, i) {
   if (m.role === "user") return `<div class="msg user">${esc(m.content)}</div>`;
-  return `<div class="msg assistant">${md(m.content)}${srcHtml(m.sources)}<button class="mcopy" data-chat-idx="${i}" title="이 답변 복사">📋 복사</button></div>`;
+  return `<div class="msg assistant ans">${md(m.content)}${srcHtml(m.sources)}<button class="mcopy" data-chat-idx="${i}" title="이 답변 복사">📋 복사</button></div>`;
 }
 const pendingInner = (s) => (s.text ? md(s.text)
   : `<div class="wait"><div class="spinner"></div>${s.sources ? `관련 노트 ${s.sources.length}개를 읽고 답변 작성 중…` : s.graph ? "관련 노트를 찾는 중…" : "답변 작성 중…"}</div>`)
@@ -1487,6 +1749,7 @@ function renderChat(n) {
         <div class="msg ${fail.stopped ? "assistant" : "err"}">${fail.stopped ? "⏹ 답변을 중단했습니다." : `오류: ${esc(fail.message)}`}
         ${fail.partial ? `<details><summary>중단 전까지 받은 내용</summary>${md(fail.partial)}</details>` : ""}</div>` : "");
   $("msgs").querySelectorAll(".msg.assistant").forEach((el) => n.kind === "graph" ? linkWiki(el) : linkTimes(el, noteVid(n)));
+  $("msgs").querySelectorAll(".msg.ans").forEach(addWhyButtons);
   $("msgs").scrollTop = $("msgs").scrollHeight;
 }
 
@@ -1566,13 +1829,18 @@ $("chatForm").addEventListener("submit", async (e) => {
       await refreshChat(nid);
       $("q").value = $("q").value || text;   // 입력창이 비어 있으면 질문을 되돌려 놓는다
       $("msgs").scrollTop = $("msgs").scrollHeight;
+    } else if (!s.stopped) {
+      toast({ kind: "err", title: "💬 답변 실패", body: err.message, timeout: 0,
+        actions: [{ label: "보기", fn: () => nid === "graph" ? showGraph(null) : open(nid) }] });
     }
     return;
   }
   cancelAnimationFrame(raf);
   delete streams[nid];
-  // 다른 노트를 보고 있으면 화면은 건드리지 않는다 (답변은 서버에 저장됨)
+  // 다른 노트를 보고 있으면 화면은 건드리지 않고 알림만 (답변은 서버에 저장됨)
   if (chatTarget() === nid) { $("msgs").dataset.key = ""; await refreshChat(nid); $("q").focus(); }
+  else toast({ kind: "ok", title: "💬 답변 완료", body: nid === "graph" ? "노트 전체에 대한 질문" : allNotes.find((x) => x.id === nid)?.title || "",
+    actions: [{ label: "보기", fn: () => nid === "graph" ? showGraph(null) : open(nid) }] });
 });
 
 $("q").addEventListener("keydown", (e) => {
@@ -1581,6 +1849,221 @@ $("q").addEventListener("keydown", (e) => {
     if (!streams[chatTarget()]) $("chatForm").requestSubmit();   // 답변 중 Enter로 답변이 멈추지 않도록 (중단은 버튼으로만)
   }
 });
+
+// ---------- 작업 완료·실패 알림 ----------
+// 목록을 받을 때마다 노트 상태를 직전과 비교한다. 대기·처리 중이던 노트가 끝나거나 실패하거나 한도 대기로
+// 바뀌면 왼쪽 아래에 알린다. 다른 창을 보고 있으면 탭 제목에 개수를 붙이고, 허락했으면 Windows 알림도 띄운다.
+const BUSY = ["queued", "running", "waiting"];
+let jobSeen = null, unseen = 0;
+
+function watchJobs(notes) {
+  const prev = jobSeen;
+  jobSeen = new Map(notes.map((n) => [n.id, n.status]));
+  if (!prev) return;   // 처음 받은 목록은 기준으로만
+  for (const n of notes) {
+    const was = prev.get(n.id);
+    if (!was || was === n.status || !BUSY.includes(was)) continue;
+    if (n.status === "done") {
+      if (n.error) notifyJob(n, "warn", "⚠️ 다시 처리 실패 — 이전 결과를 유지합니다", n.error);
+      else notifyJob(n, "ok", "✅ 분석 완료");
+    } else if (n.status === "error") notifyJob(n, "err", "❌ 처리 실패", n.error || "");
+    else if (n.status === "waiting" && was !== "waiting")
+      notifyJob(n, "warn", "⏸ 사용량 한도 대기", n.retry_at ? `${fmtWhen(n.retry_at)} 이후 자동으로 다시 시작합니다` : "");
+  }
+}
+
+function notifyJob(n, kind, what, detail = "") {
+  const body = n.title + (detail ? ` — ${detail.slice(0, 160)}` : "");
+  if (!(n.id === current && !document.hidden))   // 지금 보고 있는 노트는 화면에서 이미 보임
+    toast({ kind, title: what, body, timeout: kind === "err" ? 0 : 12000, actions: [{ label: "열기", fn: () => open(n.id) }] });
+  if (!document.hidden) return;
+  unseen++;
+  document.title = `(${unseen}) DeepDive Notes`;
+  if (window.Notification && Notification.permission === "granted") {
+    const no = new Notification(what, { body, tag: n.id });
+    no.onclick = () => { window.focus(); open(n.id); no.close(); };
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && unseen) { unseen = 0; document.title = "DeepDive Notes"; }
+});
+
+// 처음 작업을 넣을 때 한 번만: 다른 창을 보고 있을 때도 Windows 알림을 받을지 묻는다
+function offerDesktopNotify() {
+  if (!window.Notification || Notification.permission !== "default" || localStorage.getItem("notifyAsked")) return;
+  localStorage.setItem("notifyAsked", "1");
+  toast({ title: "🔔 작업이 끝나면 여기에 알려 드립니다", body: "다른 창을 보고 있을 때도 Windows 알림으로 받을까요?", timeout: 0,
+    actions: [{ label: "알림 켜기", fn: () => Notification.requestPermission() }, { label: "괜찮아요", fn: () => {} }] });
+}
+
+// 목록 갱신 겸 상태 확인: 처리 중인 작업이 있으면 4초, 없으면 10초마다. 검색·선택 중에는 목록이 걸러져
+// 있으므로 상태 확인용 전체 목록을 따로 받는다.
+async function pollList() {
+  try {
+    if (!selectMode) await loadList();
+    if (searchQ || searchTag || selectMode) { allNotes = await api("/api/notes"); watchJobs(allNotes); }
+  } catch { /* 서버가 잠깐 꺼져도 오류를 쌓지 않음 */ }
+  setTimeout(pollList, allNotes.some((n) => BUSY.includes(n.status)) ? 4000 : 10000);
+}
+
+// ---------- 답변 문장 → 원문 근거로 이동 ----------
+// 답변의 문단·목록 항목마다 '근거' 버튼을 단다. 누르면 그 문장과 낱말이 가장 많이 겹치는 원문 추출본 부분을
+// 찾아 펼치고 강조한다 (문장에 타임스탬프가 있으면 같은 시점을 우선). 노트 전체 채팅에서는 그 문장이 가리키는
+// [[노트]]를 열어서 찾는다. 낱말 비교는 서버와 같은 방식: 영문·숫자는 단어, 한글은 두 글자씩.
+const BLOCK_SEL = "p, li, h1, h2, h3, h4, h5, h6, tr, pre, blockquote";   // 표는 행 단위
+function termsOf(text) {
+  const out = [];
+  // "12분"·"4월"처럼 숫자에 붙은 단위 한 글자는 숫자와 한 낱말로 ("12분으로" → 12분 + 으로)
+  for (const w of text.toLowerCase().match(/[0-9]+(?:\.[0-9]+)?[가-힣]?|[a-z][0-9a-z]*|[가-힣]+/g) || []) {
+    if (w.length < 2) continue;
+    if (w[0] >= "가" && w[0] <= "힣") for (let i = 0; i < w.length - 1; i++) out.push(w.slice(i, i + 2));
+    else out.push(w);
+  }
+  return out;
+}
+const tsSecs = (text) => [...text.matchAll(/\[((?:\d{1,2}:)?\d{1,2}:\d{2})/g)]
+  .map((m) => m[1].split(":").map(Number).reduce((a, b) => a * 60 + b, 0));
+// 요소의 '자기' 글자만 (안에 든 하위 목록·문단·근거 버튼은 빼고)
+function ownText(el) {
+  let s = "";
+  for (const c of el.childNodes) {
+    if (c.nodeType === 1 && c.matches(`${BLOCK_SEL}, ul, ol, table, .why`)) continue;
+    s += c.nodeType === 1 && /^T[DH]$/.test(c.tagName) ? ` ${c.textContent} ` : c.textContent;   // 표 칸 사이는 띄어서
+  }
+  return s;
+}
+// 화면에 그려진 원문의 블록들. label = 머리글이나 "[12:17]~[12:55]:"처럼 내용 없는 항목 (근거로는 그 아래 내용을 고른다).
+// ctx = 이 블록이 속한 구간의 타임스탬프 (상위 목록 항목 → 없으면 바로 앞 머리글)
+function textBlocks(root) {
+  if (!root) return [];
+  const out = [];
+  let headTs = [];
+  for (const el of root.querySelectorAll(BLOCK_SEL)) {
+    const text = ownText(el), head = /^H\d$/.test(el.tagName);
+    if (head) headTs = tsSecs(text);
+    const li = el.parentElement?.closest("li");
+    const liTs = li && root.contains(li) ? tsSecs(ownText(li)) : [];
+    const plain = text.replace(/\[[\d:~–\-\s]+\]/g, "").replace(/[\s:·~–\-`"()]+/g, "");
+    if (text.trim().length > 1) out.push({ el, text, label: head || (el.tagName !== "TR" && plain.length < 8), ctx: liTs.length ? liTs : headTs });
+  }
+  return out;
+}
+
+// score = 겹치는 낱말의 무게(드문 낱말일수록 큼) 합 / 문장 낱말 무게 합 (+ 같은 타임스탬프 가산점).
+// 순위(rank)는 긴 문단일수록 조금 깎는다: 긴 문단은 흔한 낱말이 우연히 많이 겹쳐서 엉뚱한 곳이 1등이 되기 쉽다.
+function rankBlocks(query, blocks) {
+  const q = [...new Set(termsOf(query))], qts = tsSecs(query);
+  if (!blocks.length || (!q.length && !qts.length)) return [];
+  const sets = blocks.map((b) => new Set(termsOf(b.text)));
+  const n = blocks.length;
+  const avg = sets.reduce((a, s) => a + s.size, 0) / n || 1;
+  const idf = new Map(q.map((t) => [t, Math.log(1 + n / (sets.reduce((a, s) => a + s.has(t), 0) || 0.5))]));
+  const total = q.reduce((a, t) => a + idf.get(t), 0) || 1;
+  return blocks.map((b, i) => {
+    let hit = 0, words = 0;
+    for (const t of q) if (sets[i].has(t)) { hit += idf.get(t); words++; }
+    let score = hit / total;
+    if (qts.length) {
+      const bts = tsSecs(b.text);
+      if (bts.some((s) => qts.includes(s))) score += 0.35;
+      else if ((b.ctx || []).some((s) => qts.includes(s))) score += 0.25;   // 같은 구간 안의 내용
+      else if (bts.some((s) => qts.some((x) => Math.abs(x - s) <= 15))) score += 0.2;
+    }
+    return { ...b, score, words, rank: score / (0.5 + 0.5 * Math.max(1, sets[i].size / avg)) };
+  }).sort((a, b) => b.rank - a.rank);
+}
+// 근거로 보일 만큼 겹치는 곳만 (가장 높은 순위 점수의 60% 이상, 최대 5곳). 머리글·빈 항목은 내용에서 못 찾을 때만
+function pickHits(ranked) {
+  const pick = (list) => {
+    const top = list[0];
+    if (!top || top.score < 0.18 || (top.words < 2 && top.score < 0.35)) return [];
+    return list.filter((r) => r.rank >= top.rank * 0.6 && r.score >= 0.18).slice(0, 5);
+  };
+  const body = pick(ranked.filter((r) => !r.label));
+  return body.length ? body : pick(ranked);
+}
+
+// 답변(저장된 것만)의 문단·항목에 '근거' 버튼. '원문 밖 일반 지식' 소제목 아래는 원문 근거가 없으므로 달지 않는다.
+function addWhyButtons(msgEl) {
+  let general = false;
+  for (const el of msgEl.querySelectorAll(`${BLOCK_SEL}, td`)) {
+    if (el.closest(".msrc, details")) continue;
+    if (/^H\d$/.test(el.tagName)) { general = /원문 밖|일반 지식/.test(el.textContent); continue; }
+    if (general || !/^(P|LI|TD)$/.test(el.tagName)) continue;
+    if (el.tagName === "TD" ? el.cellIndex !== el.parentElement.cells.length - 1 || el.parentElement.textContent.trim().length < 4
+        : ownText(el).trim().length < 8) continue;   // 표는 행의 마지막 칸에만 (행 전체로 찾는다)
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "why"; b.textContent = "근거";
+    b.title = "이 문장의 근거를 원문 추출본에서 찾아 표시합니다";
+    const sub = [...el.children].find((c) => /^(UL|OL)$/.test(c.tagName));
+    el.insertBefore(b, sub || null);
+  }
+}
+
+let hitList = [], hitIdx = 0;
+function showHit(i) {
+  document.querySelectorAll(".hit").forEach((e) => e.classList.remove("hit"));
+  if (!hitList.length) return;
+  hitIdx = (i + hitList.length) % hitList.length;
+  const el = hitList[hitIdx].el;
+  if (!el.isConnected) return;
+  el.closest("details")?.setAttribute("open", "");
+  el.classList.add("hit");
+  el.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+// 지금 열린 노트의 추출본(없으면 요약)에서 찾아 표시
+function revealEvidence(query, fromGraph = false) {
+  let where = "원문 추출본", hits = pickHits(rankBlocks(query, textBlocks($("extractCard"))));
+  if (!hits.length) { where = "요약"; hits = pickHits(rankBlocks(query, textBlocks($("summaryCard")))); }
+  const back = fromGraph ? [{ label: "← 그래프로", fn: () => history.back() }] : [];
+  if (!hits.length) {
+    hitList = []; showHit(0);
+    toast({ kind: "warn", title: "원문에서 뚜렷한 근거를 찾지 못했습니다",
+      body: "다른 말로 풀어 쓴 문장이거나, 여러 부분을 종합했거나, 일반 지식에서 나온 내용일 수 있습니다.", actions: back });
+    return;
+  }
+  hitList = hits; showHit(0);
+  const label = () => hits.length > 1 ? `${where} · 후보 ${hitIdx + 1}/${hits.length} (낱말이 많이 겹치는 순)` : where;
+  toast({ title: "🔎 근거 위치", body: label(), timeout: 15000, actions: [
+    ...(hits.length > 1 ? [{ label: "다음 후보", keep: true, fn: (el) => { showHit(hitIdx + 1); el.querySelector(".tm").textContent = label(); } }] : []),
+    ...back] });
+}
+
+// 노트 전체 채팅의 문장: 그 문장의 [[노트]] → 없으면 앞 문단들의 [[노트]] → 그래도 없으면 '참고한 노트' 전체.
+// 후보가 여럿이면 각 노트의 원문을 받아 가장 잘 맞는 노트를 고른다.
+async function findEvidence(btn) {
+  const block = btn.parentElement.tagName === "TD" ? btn.parentElement.parentElement : btn.parentElement, msg = btn.closest(".msg");
+  const clean = block.cloneNode(true);
+  clean.querySelectorAll(".why, a.wl").forEach((x) => x.remove());   // 노트 제목은 비교에서 뺀다
+  const query = ownText(clean);
+  if (!inGraph) { if (noteData) revealEvidence(query); return; }
+  const linksIn = (el) => [...el.querySelectorAll("a.wl[data-open]")].filter((a) => !a.closest(".msrc")).map((a) => a.dataset.open);
+  let ids = linksIn(block);
+  if (!ids.length) {
+    const before = [...msg.querySelectorAll(BLOCK_SEL)].filter((el) => el.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING);
+    for (const el of before.reverse()) { ids = linksIn(el); if (ids.length) break; }
+  }
+  if (!ids.length) ids = [...msg.querySelectorAll(".msrc [data-src]")].map((a) => a.dataset.src);
+  ids = [...new Set(ids)];
+  if (!ids.length) return toast({ kind: "warn", title: "이 문장이 어느 노트에서 왔는지 알 수 없습니다" });
+  let best = ids[0];
+  if (ids.length > 1) {
+    btn.disabled = true;
+    try {
+      const dets = await Promise.all(ids.slice(0, 8).map((id) => api(`/api/notes/${id}`).catch(() => null)));
+      let bestScore = -1;
+      for (const d of dets) {
+        const text = d?.extract || d?.summary;
+        if (!text) continue;
+        const s = rankBlocks(query, text.split(/\n+/).map((t) => ({ text: t })))[0]?.score || 0;
+        if (s > bestScore) { bestScore = s; best = d.id; }
+      }
+    } finally { btn.disabled = false; }
+  }
+  await open(best);
+  if (current === best && noteData) revealEvidence(query, true);
+}
 
 // ---------- 진행률 ----------
 // 예상 진행률: 예상 시간까지 90%, 이후 99%까지 천천히 (실제 완료 전엔 100%가 되지 않음)
@@ -1706,7 +2189,7 @@ api("/api/presets").then((p) => { presets = p; if (noteData) { lastRender = ""; 
 api("/api/settings").then((s) => { uploadMaxMb = s.upload_max_mb || uploadMaxMb; }).catch(() => {});
 setNav(navMode, false);
 loadList().then(() => { if (location.hash.length > 1) route(); });
-setInterval(() => { if (!selectMode) loadList().catch(() => {}); }, 10000);   // 서버가 잠깐 꺼져도 오류를 쌓지 않음
+setTimeout(pollList, 10000);
 loadUsage();
 setInterval(loadUsage, 5 * 60 * 1000);
 </script>

@@ -22,7 +22,7 @@ def notes_dir(tmp_path, monkeypatch):
     P._pending.clear()
     P._running.update(nid=None, proc=None)
     P._abort.clear()
-    P._memo_rev.clear()
+    P._memo_last.clear()
     P._chats.clear()
     P.invalidate_graph()
     P._jobs = queue.Queue()
@@ -151,14 +151,46 @@ def test_write_atomic_concurrent(notes_dir):
     assert not list(notes_dir.glob("*.tmp"))          # 임시 파일이 남지 않음
 
 
-def test_save_memo_ignores_stale_revision(notes_dir):
+def test_save_memo_same_tab_ignores_older_request(notes_dir):
     nid = make_note()["id"]
-    P.save_memo(nid, "최신", rev=2)
-    r = P.save_memo(nid, "옛날", rev=1)                # 늦게 도착한 옛 요청
+    v0 = P.memo_version("")
+    P.save_memo(nid, "최신", base=v0, client="A", seq=2)
+    r = P.save_memo(nid, "옛날", base=v0, client="A", seq=1)    # 같은 탭의 늦게 도착한 옛 요청
     assert r.get("stale")
     assert P.read_text(nid, "memo.md").strip() == "최신"
-    P.save_memo(nid, "", rev=3)
+    # 탭을 닫을 때의 마지막 저장: 앞 저장의 응답을 받기 전에 보내 base가 옛 판이어도 같은 탭이면 이어 쓴다
+    P.save_memo(nid, "최신 + 더", base=v0, client="A", seq=3)
+    assert P.read_text(nid, "memo.md").strip() == "최신 + 더"
+    P.save_memo(nid, "", base=P.memo_version("최신 + 더"), client="A", seq=4)
     assert P.read_text(nid, "memo.md") is None
+
+
+def test_save_memo_conflict_between_tabs(notes_dir):
+    """먼저 연 탭(A)이 나중에 쓴 글이 '저장됨'으로 보이고 사라지던 문제: 이제는 충돌로 알린다."""
+    nid = make_note()["id"]
+    P.save_memo(nid, "처음", client="A", seq=1)
+    v1 = P.memo_version("처음")
+    P.save_memo(nid, "B 탭에서 고침", base=v1, client="B", seq=1)
+    with pytest.raises(P.MemoConflict) as e:
+        P.save_memo(nid, "A 탭에서 이어 씀", base=v1, client="A", seq=2)
+    assert e.value.text == "B 탭에서 고침" and e.value.version == P.memo_version("B 탭에서 고침")
+    assert P.read_text(nid, "memo.md").strip() == "B 탭에서 고침"
+    P.save_memo(nid, "A 탭에서 이어 씀", base=e.value.version, client="A", seq=3)   # '내 글로 덮어쓰기'
+    assert P.read_text(nid, "memo.md").strip() == "A 탭에서 이어 씀"
+    # 다른 프로그램(옵시디언 등)이 파일을 고친 경우도 같은 탭이라고 덮어쓰지 않는다
+    (notes_dir / nid / "memo.md").write_text("옵시디언에서 고침\n", encoding="utf-8")
+    with pytest.raises(P.MemoConflict):
+        P.save_memo(nid, "A 탭 다음 글", base=P.memo_version("A 탭에서 이어 씀"), client="A", seq=4)
+
+
+def test_memo_api_reports_conflict_and_version(notes_dir):
+    nid = make_note()["id"]
+    c = client()
+    v = c.get(f"/api/notes/{nid}").json()["memo_version"]
+    r = c.put(f"/api/notes/{nid}/memo", json={"text": "B", "base": v, "client": "B", "seq": 1})
+    assert r.status_code == 200 and r.json()["version"] == P.memo_version("B")
+    r = c.put(f"/api/notes/{nid}/memo", json={"text": "A", "base": v, "client": "A", "seq": 1})
+    assert r.status_code == 409 and r.json()["detail"]["conflict"]["text"] == "B"
 
 
 def test_read_chat_skips_corrupt_lines(notes_dir):
@@ -209,8 +241,66 @@ def test_reextract_keeps_memo_and_chat(notes_dir):
     (d / "chat.jsonl").write_text('{"role":"user","content":"q"}\n', encoding="utf-8")
     P.update_meta(nid, status="done")
     meta = P.reextract(nid)
-    assert meta["status"] == "queued" and meta["tags"] == []
-    assert sorted(p.name for p in d.iterdir()) == ["chat.jsonl", "memo.md", "meta.json"]
+    assert meta["status"] == "queued" and meta["reextracting"]
+    # 새 결과가 나올 때까지 이전 추출본·요약을 지우지 않는다 (구간 중간 결과만 지움)
+    assert sorted(p.name for p in d.iterdir()) == ["chat.jsonl", "extract.md", "memo.md", "meta.json", "summary.md"]
+    assert meta["steps"] == [P.WAIT, P.DOWNLOAD, P.EXTRAS, P.VIDEO, P.SUMMARIZE, P.DONE]
+
+
+def _reextract_setup(notes_dir, monkeypatch, fail_at=None):
+    nid = make_note(kind="article", url="https://e.com/a", status="done", tags=["옛태그"])["id"]
+    d = notes_dir / nid
+    (d / "extract.md").write_text("옛 추출본", encoding="utf-8")
+    (d / "summary.md").write_text("옛 요약", encoding="utf-8")
+
+    def fake_article(nid_, d_, meta):
+        if fail_at == "extract":
+            raise RuntimeError("HTTP 404: 페이지가 사라짐")
+        return "새 추출본"
+
+    def fake_claude(prompt, **kw):
+        if fail_at == "summary":
+            raise RuntimeError("claude 오류")
+        assert "새 추출본" in prompt
+        return "새 요약\n\nTAGS: 새태그"
+    monkeypatch.setitem(P._PROCESSORS, "article", fake_article)
+    monkeypatch.setattr(P, "run_claude", fake_claude)
+    P.reextract(nid)
+    return nid, d
+
+
+def test_reextract_swaps_results_only_after_success(notes_dir, monkeypatch):
+    nid, d = _reextract_setup(notes_dir, monkeypatch)
+    P.process(nid)
+    assert (d / "extract.md").read_text(encoding="utf-8") == "새 추출본"
+    assert (d / "summary.md").read_text(encoding="utf-8") == "새 요약"
+    meta = P.read_meta(nid)
+    assert not (d / P.EXTRACT_NEXT).exists() and not meta.get("reextracting") and meta["tags"] == ["새태그"]
+
+
+@pytest.mark.parametrize("fail_at", ["extract", "summary"])
+def test_reextract_failure_keeps_previous_results(notes_dir, monkeypatch, fail_at):
+    """화질을 올려 다시 추출하다 영상이 비공개로 바뀌는 등 실패해도 이전 결과가 남는다."""
+    nid, d = _reextract_setup(notes_dir, monkeypatch, fail_at)
+    with pytest.raises(RuntimeError) as e:
+        P.process(nid)
+    P._fail(nid, str(e.value))
+    meta = P.read_meta(nid)
+    assert meta["status"] == "done" and meta["error"] and not meta.get("reextracting")
+    assert (d / "extract.md").read_text(encoding="utf-8") == "옛 추출본"
+    assert (d / "summary.md").read_text(encoding="utf-8") == "옛 요약"
+    assert not (d / P.EXTRACT_NEXT).exists() and meta["tags"] == ["옛태그"]
+
+
+def test_reextract_resumes_with_new_extract_after_limit_wait(notes_dir, monkeypatch):
+    """요약 단계에서 한도에 걸려 기다렸다 다시 하면, 새로 만든 추출본으로 요약만 한다."""
+    nid, d = _reextract_setup(notes_dir, monkeypatch, "summary")
+    with pytest.raises(RuntimeError):
+        P.process(nid)
+    assert (d / P.EXTRACT_NEXT).read_text(encoding="utf-8") == "새 추출본"
+    meta = P.retry(nid)   # 스케줄러가 한도 초기화 뒤에 하는 것
+    assert meta["steps"] == [P.WAIT, P.SUMMARIZE, P.DONE]
+    assert P._needed_services(nid, meta) == {"claude"}
 
 
 def test_find_duplicate_ignores_failed_notes(notes_dir):
@@ -583,7 +673,32 @@ def test_graph_context_trims_extract_to_budget(notes_dir, monkeypatch):
     monkeypatch.setattr(config, "GRAPH_CHAT_MAX_CHARS", 5000)
     _done_note(notes_dir, "긴 노트", "벡터 " * 5000)
     text, sources = P._graph_context("벡터")
-    assert len(sources) == 1 and "…(이하 생략)" in text and len(text) < 6000
+    assert len(sources) == 1 and "벡터" in text and len(text) <= 5200
+
+
+def test_graph_context_keeps_matching_passage_at_the_end(notes_dir, monkeypatch):
+    """9만 자 원문의 끝에만 있는 근거도 들어가야 한다 (앞에서부터 자르면 빠졌다)."""
+    monkeypatch.setattr(config, "GRAPH_CHAT_MAX_CHARS", 20000)
+    filler = "\n\n".join(f"## [{i // 60}:{i % 60:02d}:00] 일반 구간\n" + "관계없는 설명 문장입니다. " * 6 for i in range(900))
+    nid = _done_note(notes_dir, "긴 강의", filler + "\n\n## [59:00] 마무리\n결론: 양자내성암호 도입 시점은 2027년이다")
+    text, sources = P._graph_context("양자내성암호 도입 시점")
+    assert sources[0]["id"] == nid and len(filler) > 90000
+    assert "양자내성암호 도입 시점은 2027년" in text and "[59:00] 마무리" in text   # 문단 + 그 머리글
+    assert "…(앞부분 생략)…" in text and len(text) <= 20000
+
+
+def test_graph_context_limits_summaries_memos_and_catalog(notes_dir, monkeypatch):
+    monkeypatch.setattr(config, "GRAPH_CHAT_MAX_CHARS", 10000)
+    for i in range(3):
+        nid = _done_note(notes_dir, f"요약 긴 노트 {i}", "본문 벡터")
+        (notes_dir / nid / "summary.md").write_text("벡터 요약 " * 3000, encoding="utf-8")
+        P.save_memo(nid, "벡터 메모 " * 3000)
+    for i in range(400):
+        nid = make_note(title=f"다른 노트 {i}", status="done")["id"]
+        (notes_dir / nid / "summary.md").write_text("무관", encoding="utf-8")
+    text, sources = P._graph_context("벡터")
+    assert len(sources) == 3 and len(text) <= 10000
+    assert "### 내 메모" in text and "…외 " in text   # 메모는 남기고, 노트 목록은 줄여서
 
 
 def test_graph_chat_without_notes_or_match(notes_dir, monkeypatch):
@@ -621,3 +736,305 @@ def test_stream_cleanup_runs_even_if_browser_leaves():
     it = main._in_background(gen())
     assert next(it) == 1
     assert done.wait(3)          # 나머지를 읽지 않았는데도 끝까지 실행됨
+
+
+# ---------- 영상 설명란·고정 댓글 ----------
+
+FAKE_EXTRAS = {
+    "description": "레포 정리 영상입니다.\n\n# 해시처럼 시작하는 줄\n1. 첫째\n---\n"
+                   "📢 (무료LIVE) AI 비서 총정리\nhttps://fastcampus.info/4kHNBAH\n"
+                   "Dify 저장소: https://github.com/langgenius/dify.\n중복 https://github.com/langgenius/dify",
+    "comments": [("고정 댓글", "@chan", "getdesign 링크: https://getdesign.md/r/X\n후속 영상 -> https://youtu.be/5tYKL9uInXg?si=a")],
+    "comment_note": None,
+}
+
+
+def test_plain_md_keeps_lines_and_literal_symbols():
+    out = P._plain_md("# 제목 아님\n1. 목록 아님\n---\n- 대시\n<b>태그</b>\n\n\n\n다음")
+    lines = out.split("\n")
+    assert lines[0] == "\\# 제목 아님  " and lines[1] == "1\\. 목록 아님  " and lines[2] == "\\---  "
+    assert lines[3] == "\\- 대시  " and "&lt;b>" in lines[4]
+    assert "\n\n\n" not in out and out.endswith("\n\n다음")
+
+
+def test_extract_links_labels_and_dedupes():
+    links = P._extract_links([("설명", FAKE_EXTRAS["description"]), ("고정 댓글", FAKE_EXTRAS["comments"][0][2])])
+    assert [l["url"] for l in links] == ["https://fastcampus.info/4kHNBAH", "https://github.com/langgenius/dify",
+                                         "https://getdesign.md/r/X", "https://youtu.be/5tYKL9uInXg?si=a"]
+    assert links[0]["text"] == "📢 (무료LIVE) AI 비서 총정리"     # 주소만 있는 줄은 윗줄을 이름으로
+    assert links[1]["text"] == "Dify 저장소"                    # 끝의 마침표는 주소에서 뺌
+    assert links[3]["text"] == "후속 영상" and links[3]["src"] == "고정 댓글"
+
+
+def test_extract_links_url_only_list_uses_mentions():
+    desc = ("▶ 챕터\n0:20 10위 android/skills\n▶ Top\n10위 android/skills — 공식 스킬 30개\n\n▶ 링크\n"
+            "https://github.com/android/skills\nhttps://github.com/x/unknown-repo\n\n강의 안내\nhttps://e.com/lecture")
+    links = P._extract_links([("설명", desc)])
+    assert [l["text"] for l in links] == ["10위 android/skills — 공식 스킬 30개",   # 머리글 '▶ 링크'가 아니라
+                                          "github.com/x/unknown-repo",              # 언급이 없으면 주소
+                                          "강의 안내"]                               # 목록이 아니면 윗줄
+
+
+def _video_pipeline(monkeypatch, notes_dir, extras=FAKE_EXTRAS):
+    def fake_download(url, d, nid, height):
+        (d / "video.mp4").write_bytes(b"v")
+        return {"title": "영상", "duration": 60, "channel": "채널"}, d / "video.mp4", None
+    seen = {}
+
+    def fake_claude(prompt, **kw):
+        seen["prompt"] = prompt
+        return "## 핵심 내용\n- a\n\nTAGS: x"
+
+    def fake_fetch(url):
+        if isinstance(extras, Exception):
+            raise extras
+        return extras
+    monkeypatch.setattr(P, "_download_video", fake_download)
+    monkeypatch.setattr(P, "_agy_video", lambda *a, **kw: "## [00:10] 본문")
+    monkeypatch.setattr(P, "_fetch_video_extras", fake_fetch)
+    monkeypatch.setattr(P, "run_claude", fake_claude)
+    return seen
+
+
+def test_new_video_note_appends_description_and_comments(notes_dir, monkeypatch):
+    seen = _video_pipeline(monkeypatch, notes_dir)
+    nid = make_note(kind="video", url="https://youtu.be/abc")["id"]
+    assert P.EXTRAS in P.read_meta(nid)["steps"]
+    P.process(nid)
+    extract = P.read_text(nid, "extract.md")
+    assert extract.index("[00:10] 본문") < extract.index(P.EXTRAS_MARK)
+    assert "### 영상 설명" in extract and "### 고정 댓글 (@chan)" in extract and "\\# 해시처럼" in extract
+    meta = P.read_meta(nid)
+    assert len(meta["extra_links"]) == 4 and meta["extras_at"] and meta["status"] == "done"
+    assert "## 설명·댓글의 자료와 링크" in seen["prompt"]            # 요약에 링크 정리 지시
+    assert seen["prompt"].index("설명·댓글의 자료와 링크") < seen["prompt"].index("## 확인 필요\n")
+
+
+def test_video_note_survives_extras_failure(notes_dir, monkeypatch):
+    seen = _video_pipeline(monkeypatch, notes_dir, extras=RuntimeError("HTTP Error 429"))
+    nid = make_note(kind="video", url="https://youtu.be/abc")["id"]
+    P.process(nid)
+    meta = P.read_meta(nid)
+    assert meta["status"] == "done" and "429" in meta["extras_error"]
+    assert P.EXTRAS_MARK not in P.read_text(nid, "extract.md")
+    assert "설명·댓글의 자료와 링크" not in seen["prompt"]
+
+
+def test_refresh_extras_replaces_section_without_redownload(notes_dir, monkeypatch):
+    seen = _video_pipeline(monkeypatch, notes_dir)
+    monkeypatch.setattr(P, "_download_video", lambda *a: pytest.fail("영상을 다시 받으면 안 됨"))
+    nid = make_note(kind="video", url="https://youtu.be/abc", status="done")["id"]
+    old = f"# 영상\n\n본문\n\n{P.EXTRAS_MARK}\n\n## 📌 영상 설명·고정 댓글\n\n옛 설명\n"
+    (notes_dir / nid / "extract.md").write_text(old, encoding="utf-8")
+    (notes_dir / nid / "summary.md").write_text("옛 요약", encoding="utf-8")
+    P.save_memo(nid, "메모")
+    meta = P.refresh_video_extras(nid)
+    assert meta["steps"][:2] == [P.WAIT, P.EXTRAS] and nid in P._pending
+    P.process(nid)
+    extract = P.read_text(nid, "extract.md")
+    assert extract.count(P.EXTRAS_MARK) == 1 and "옛 설명" not in extract and "getdesign" in extract
+    assert extract.startswith("# 영상\n\n본문")
+    meta = P.read_meta(nid)
+    assert not meta.get("refresh_extras") and meta["status"] == "done"
+    assert P.read_text(nid, "memo.md").strip() == "메모" and "getdesign" in seen["prompt"]
+
+
+def test_refresh_extras_failure_keeps_old_summary(notes_dir, monkeypatch):
+    _video_pipeline(monkeypatch, notes_dir, extras=RuntimeError("network down"))
+    nid = make_note(kind="video", url="https://youtu.be/abc", status="done")["id"]
+    (notes_dir / nid / "extract.md").write_text("# 영상\n\n본문", encoding="utf-8")
+    (notes_dir / nid / "summary.md").write_text("옛 요약", encoding="utf-8")
+    P.refresh_video_extras(nid)
+    with pytest.raises(RuntimeError, match="network down"):
+        P.process(nid)
+    P._fail(nid, "설명·댓글을 가져오지 못했습니다: network down")
+    meta = P.read_meta(nid)
+    assert meta["status"] == "done" and not meta.get("refresh_extras") and "network down" in meta["extras_error"]
+    assert P.read_text(nid, "summary.md") == "옛 요약"
+    assert P.retry(nid)["steps"] == [P.WAIT, P.SUMMARIZE, P.DONE]   # 다음 다시 시도는 요약만
+
+
+def test_refresh_extras_rejects_other_kinds(notes_dir):
+    nid = _done_note(notes_dir, "기사", "본문")
+    c = client()
+    assert c.post(f"/api/notes/{nid}/video-extras").status_code == 400
+    vid = make_note(kind="video", url="https://youtu.be/q", status="done")["id"]
+    assert c.post(f"/api/notes/{vid}/video-extras").status_code == 400    # 추출본 없음
+
+
+def test_extra_links_connect_notes_in_graph(notes_dir):
+    v = make_note(kind="video", url="https://youtu.be/abc", status="done",
+                  extra_links=[{"url": "https://github.com/langgenius/dify", "text": "Dify", "src": "설명"},
+                               {"url": "https://youtu.be/abc?si=x", "text": "자기 자신", "src": "설명"},
+                               {"url": "https://x.com/me", "text": "SNS", "src": "설명"}])["id"]
+    a = _done_note(notes_dir, "dify", "본문")
+    P.update_meta(a, url="https://www.github.com/langgenius/dify/?utm_source=yt")
+    P.invalidate_graph()
+    links = P.extra_links(P.read_meta(v))
+    assert links[0]["note"]["id"] == a and links[1]["note"] is None and links[2]["note"] is None
+    g = P.link_graph()
+    assert {"source": v, "target": a, "type": "ref"} in g["links"]
+    assert P.note_links(a)["back"][0]["via"] == "ref"
+    detail = client().get(f"/api/notes/{v}").json()
+    assert detail["extra_links"][0]["note"]["id"] == a
+
+
+def test_bundle_leaves_out_video_extras(notes_dir):
+    a = _done_note(notes_dir, "A", f"에이 본문\n\n{P.EXTRAS_MARK}\n\n## 📌 영상 설명·고정 댓글\n\n강의 광고")
+    b = _done_note(notes_dir, "B", "비 본문")
+    doc = (notes_dir / P.create_bundle([a, b])["id"] / "source.md").read_text(encoding="utf-8")
+    assert "에이 본문" in doc and "강의 광고" not in doc
+
+
+# ---------- 3차 진단 반영 ----------
+
+def _pdf_with_picture_page(text_pages=9) -> bytes:
+    """글자 쪽 여러 개 + 마지막에 도형만 있는 쪽 1개."""
+    fitz = pytest.importorskip("fitz")
+    doc = fitz.open()
+    for i in range(text_pages):
+        page = doc.new_page()
+        page.insert_text((72, 72), f"Page {i + 1} body text. " * 12, fontsize=9)
+    page = doc.new_page()
+    page.draw_rect(fitz.Rect(100, 100, 300, 300), color=(1, 0, 0), fill=(0, 0, 1))
+    return doc.tobytes()
+
+
+def _pdf_note(notes_dir):
+    data = _pdf_with_picture_page()
+    meta = P.create_file_note("deck.pdf", base64.b64encode(data).decode())
+    return meta["id"], notes_dir / meta["id"], meta
+
+
+def test_pdf_picture_page_is_analyzed_not_dropped(notes_dir, monkeypatch):
+    """글자 9쪽 + 도형만 있는 1쪽: 예전에는 그림 쪽 비율이 30% 미만이라 그 쪽이 흔적 없이 빠졌다."""
+    nid, d, meta = _pdf_note(notes_dir)
+    seen = {}
+
+    def fake_agy(prompt, cwd, **kw):
+        from pypdf import PdfReader
+        seen["prompt"], seen["pages"] = prompt, len(PdfReader(Path(cwd) / "pdfpages.pdf").pages)
+        return "## [p.10] 도형\n\n파란 사각형 그림"
+    monkeypatch.setattr(P, "run_agy", fake_agy)
+    out = P._process_pdf(nid, d, P.read_meta(nid))
+    assert seen["pages"] == 1 and "1쪽 = 원본 p.10" in seen["prompt"]   # 그림 쪽만 골라 보냄
+    assert all(f"## [p.{i}]" in out for i in range(1, 11)) and "파란 사각형 그림" in out
+    assert out.index("## [p.9]") < out.index("## [p.10]") and "그림 위주 1쪽(p.10)은 Gemini로 분석" in out
+    assert not (d / "pdfpages.pdf").exists() and P.PDF_OCR in P.read_meta(nid)["steps"]
+
+
+def test_pdf_picture_page_failure_is_marked(notes_dir, monkeypatch):
+    nid, d, meta = _pdf_note(notes_dir)
+
+    def broken_agy(*a, **kw):
+        raise RuntimeError("Gemini 한도")
+    monkeypatch.setattr(P, "run_agy", broken_agy)
+    out = P._process_pdf(nid, d, P.read_meta(nid))
+    assert "## [p.10]\n\n[판독 불가" in out and "Gemini 분석 실패: Gemini 한도" in out
+    assert "## [p.1]" in out and not (d / "pdfpages.pdf").exists()
+
+
+def test_second_server_on_same_notes_folder_is_refused(notes_dir, monkeypatch):
+    """run.bat을 두 번 실행해도 두 번째 서버가 시작 정리(임시 파일 삭제·작업 되돌리기)를 하지 않는다."""
+    monkeypatch.setattr(P, "_instance_lock", None)
+    P.acquire_instance_lock()
+    first = P._instance_lock
+    try:
+        nid = make_note(kind="video", url="https://youtu.be/z", status="running")["id"]
+        (notes_dir / nid / "video.mp4").write_bytes(b"downloading")
+        P._instance_lock = None   # 다른 서버 프로세스인 셈 (잠금 파일을 새로 연다)
+        with pytest.raises(P.AlreadyRunning):
+            P.start_worker()
+        assert (notes_dir / nid / "video.mp4").exists() and P.read_meta(nid)["status"] == "running"
+    finally:
+        first.close()
+        P._instance_lock = None
+
+
+def test_note_ids_never_collide(notes_dir, monkeypatch):
+    import uuid as _uuid
+    from datetime import timedelta
+    now = datetime.now()
+    for t in (now, now + timedelta(seconds=1)):   # 같은 초의 같은 뒷자리 노트가 이미 있음
+        (notes_dir / f"{t:%Y%m%d-%H%M%S}-aaaa").mkdir()
+    real, calls = _uuid.uuid4, []
+
+    def fake():
+        calls.append(1)
+        return type("U", (), {"hex": "aaaa" + "0" * 28})() if len(calls) == 1 else real()
+    monkeypatch.setattr(P.uuid, "uuid4", fake)
+    assert not make_note()["id"].endswith("-aaaa")
+
+# ---------- 휴지통 ----------
+
+def test_delete_moves_to_trash_and_restore_brings_everything_back(notes_dir):
+    a = _done_note(notes_dir, "지울글", "휴지통 본문 키워드", tags=["AI"])
+    b = _done_note(notes_dir, "남는글", "다른 본문")
+    P.save_memo(b, f"[[{a}|지울글]] 참고")
+    P.save_memo(a, "지울 노트의 메모")
+    (notes_dir / a / "chat.jsonl").write_text('{"role":"user","content":"q"}\n', encoding="utf-8")
+    (notes_dir / a / "video.mp4").write_bytes(b"temp")      # 임시 파일은 옮기지 않고 지움
+    r = P.delete_note(a)
+    assert r["trashed"] is True and not (notes_dir / a).exists()
+    t = notes_dir / "_trash" / a
+    assert sorted(p.name for p in t.iterdir()) == ["chat.jsonl", "extract.md", "memo.md", "meta.json", "summary.md"]
+    assert [m["id"] for m in P.list_notes()] == [b]
+    assert P.search_notes("키워드") == []
+    assert a not in {n["id"] for n in P.link_graph()["nodes"]}
+    trash = P.list_trash()
+    assert [m["id"] for m in trash] == [a] and trash[0]["deleted_at"]
+    c = client()
+    res = c.get(f"/api/notes/{a}")
+    assert res.status_code == 404 and res.json()["detail"]["trashed"] is True
+    assert c.get("/api/notes/20990101-000000-0000").json()["detail"] == "노트를 찾을 수 없습니다"
+
+    meta = c.post(f"/api/trash/{a}/restore").json()
+    assert meta["status"] == "done" and meta["deleted_at"] is None
+    assert P.read_text(a, "memo.md").strip() == "지울 노트의 메모" and P.read_chat(a)
+    assert {m["id"] for m in P.list_notes()} == {a, b} and P.list_trash() == []
+    assert any(l["target"] == a for l in P.link_graph()["links"])   # 메모 링크도 되살아남
+    assert c.post(f"/api/trash/{a}/restore").status_code == 404
+
+
+def test_restore_of_unfinished_note_can_be_retried(notes_dir):
+    nid = make_note(title="대기 중")["id"]
+    P.enqueue(nid)
+    P.delete_note(nid)
+    assert nid not in P._pending                    # 대기열에서도 빠짐
+    meta = P.restore_note(nid)
+    assert meta["status"] == "error" and "다시 시도" in meta["error"]
+    nid2 = _done_note(notes_dir, "다시요약중", "본문")
+    P.update_meta(nid2, status="queued", reextracting=True)
+    (notes_dir / nid2 / P.EXTRACT_NEXT).write_text("새 추출본", encoding="utf-8")
+    P.delete_note(nid2)
+    meta = P.restore_note(nid2)
+    assert meta["status"] == "done" and not meta["reextracting"] and not (notes_dir / nid2 / P.EXTRACT_NEXT).exists()
+
+
+def test_delete_refused_while_running_or_answering(notes_dir):
+    nid = _done_note(notes_dir, "답변중", "본문")
+    P._chats[nid] = None
+    with pytest.raises(P.NotCancellable, match="답변"):
+        P.delete_note(nid)
+    P._chats.clear()
+    P._running["nid"] = nid
+    with pytest.raises(P.NotCancellable, match="중단"):
+        P.delete_note(nid)
+    assert (notes_dir / nid).exists()
+
+
+def test_purge_empty_and_auto_cleanup(notes_dir, monkeypatch):
+    old, new, keep = (_done_note(notes_dir, t, "본문") for t in ("오래된", "최근", "남김"))
+    for nid in (old, new, keep):
+        P.delete_note(nid)
+    meta = notes_dir / "_trash" / old / "meta.json"
+    m = json.loads(meta.read_text(encoding="utf-8"))
+    m["deleted_at"] = "2020-01-01T00:00:00"
+    meta.write_text(json.dumps(m), encoding="utf-8")
+    assert P.empty_trash(30) == {"purged": 1}       # 30일 지난 것만
+    assert {m["id"] for m in P.list_trash()} == {new, keep}
+    c = client()
+    assert c.delete(f"/api/trash/{new}").json()["purged"] is True
+    assert c.delete(f"/api/trash/{new}").status_code == 404
+    assert c.get("/api/trash").json()["notes"][0]["id"] == keep
+    assert c.delete("/api/trash").json() == {"purged": 1} and P.list_trash() == []

@@ -42,6 +42,10 @@ CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "")
 # 영상 다운로드 해상도 상한 (화면 속 코드를 읽으려면 너무 낮으면 안 됨)
 VIDEO_MAX_HEIGHT = int(os.environ.get("VIDEO_MAX_HEIGHT", "480"))
 KEEP_VIDEO = os.environ.get("KEEP_VIDEO") == "1"
+# 유튜브 설명란·고정 댓글도 가져와 추출본 끝에 붙인다 (0이면 끔). 댓글은 인기순 위쪽 N개 중에서
+# 고정 댓글과 채널 주인이 쓴 댓글만 고른다
+VIDEO_EXTRAS = os.environ.get("VIDEO_EXTRAS", "1") != "0"
+VIDEO_COMMENTS = int(os.environ.get("VIDEO_COMMENTS", "20"))
 
 # 타임아웃(초)
 EXTRACT_TIMEOUT = int(os.environ.get("EXTRACT_TIMEOUT", "3600"))
@@ -67,6 +71,9 @@ GRAPH_CHAT_MAX_CHARS = int(os.environ.get("GRAPH_CHAT_MAX_CHARS", "80000"))
 
 # 묶음 노트(비교·리포트)에 넣을 원문 최대 글자 수. 넘으면 추출본 대신 요약본 사용
 BUNDLE_MAX_CHARS = int(os.environ.get("BUNDLE_MAX_CHARS", "400000"))
+
+# 삭제한 노트는 notes/_trash/로 옮겨 두었다가 이 일수가 지나면 서버를 켤 때 지운다 (0이면 자동으로 지우지 않음)
+TRASH_DAYS = int(os.environ.get("TRASH_DAYS", "30"))
 
 # 직접 올리는 파일 최대 크기(MB)
 UPLOAD_MAX_MB = int(os.environ.get("UPLOAD_MAX_MB", "30"))

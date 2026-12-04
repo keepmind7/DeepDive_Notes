@@ -1,6 +1,7 @@
 """노트 저장소 + 순차 작업 큐(수집 → 추출 → 정리) + 채팅·검색·묶음 노트."""
 import base64
 import binascii
+import hashlib
 import ipaddress
 import json
 import math
@@ -14,6 +15,7 @@ import time
 import traceback
 import urllib.request
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -43,12 +45,13 @@ TAG_INSTRUCTION = (
 # 단계 이름 (화면은 meta.steps / meta.stage를 그대로 그린다)
 WAIT, DONE, FAILED, LIMIT = "대기 중", "완료", "실패", "사용량 한도 대기"
 DOWNLOAD, VIDEO = "영상 다운로드 중", "영상 분석 중 (Gemini)"
+EXTRAS = "설명·댓글 가져오는 중"
 ARTICLE, IMAGE = "본문 추출 중", "이미지 분석 중 (Gemini)"
 PDF_TEXT, PDF_OCR = "PDF 텍스트 추출 중", "PDF 분석 중 (Gemini)"
 SUMMARIZE = "요약·정리 중 (Claude)"
-_EXTRACT_STEPS = {"video": [DOWNLOAD, VIDEO], "article": [ARTICLE], "pdf": [PDF_TEXT],
+_EXTRACT_STEPS = {"video": [DOWNLOAD, EXTRAS, VIDEO], "article": [ARTICLE], "pdf": [PDF_TEXT],
                   "image": [IMAGE], "text": [], "bundle": []}
-_TEMP_GLOBS = ("video.*", "part*.mp4", "image.*", "captions*.txt", "*.part", "*.ytdl")
+_TEMP_GLOBS = ("video.*", "part*.mp4", "image.*", "captions*.txt", "*.part", "*.ytdl", "pdfpages.pdf")
 # 쓰는 중인 임시 파일(*.tmp)은 다른 스레드가 곧 교체할 수 있으므로 서버 시작 때만 지운다
 
 _jobs: "queue.Queue[str]" = queue.Queue()
@@ -130,6 +133,28 @@ def update_meta(nid: str, **fields) -> dict:
         return meta
 
 
+_text_cache: dict[Path, tuple[int, int, str]] = {}
+
+
+def _read_cached(path: Path) -> str:
+    """목록·검색·노트 전체 채팅용 읽기: 파일이 바뀌지 않았으면(수정 시각·크기 같음) 전에 읽은 글을 쓴다.
+    원본은 계속 Markdown 파일이라, 다른 편집기로 고쳐도 다음 읽기 때 반영된다. 없으면 빈 글."""
+    try:
+        st = path.stat()
+    except OSError:
+        _text_cache.pop(path, None)
+        return ""
+    hit = _text_cache.get(path)
+    if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return hit[2]
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    _text_cache[path] = (st.st_mtime_ns, st.st_size, text)
+    return text
+
+
 def read_text(nid: str, name: str) -> str | None:
     p = note_dir(nid) / name
     return p.read_text(encoding="utf-8") if p.exists() else None
@@ -143,7 +168,7 @@ def list_notes() -> list[dict]:
         path = d / "meta.json"
         if NOTE_ID_RE.match(d.name) and path.exists():
             try:
-                out.append(_load(path))
+                out.append(json.loads(_read_cached(path)))   # 파일이 그대로면 다시 읽지 않음
             except (json.JSONDecodeError, OSError):
                 continue  # 손상되었거나 방금 삭제된 노트는 건너뜀
     return out
@@ -195,13 +220,22 @@ def find_duplicate(url: str) -> dict | None:
 # ---------- 노트 생성 ----------
 
 def _plan_steps(kind: str, has_extract: bool) -> list[str]:
-    return [WAIT] + ([] if has_extract else _EXTRACT_STEPS[kind]) + [SUMMARIZE, DONE]
+    extract = [] if has_extract else [s for s in _EXTRACT_STEPS[kind] if s != EXTRAS or config.VIDEO_EXTRAS]
+    return [WAIT] + extract + [SUMMARIZE, DONE]
 
 
 def _new_note(kind: str, **fields) -> dict:
-    nid = f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
-    d = config.NOTES_DIR / nid
-    d.mkdir(parents=True)
+    config.NOTES_DIR.mkdir(parents=True, exist_ok=True)
+    for _ in range(20):   # 같은 초에 여러 개를 만들면 뒤 4자리가 겹칠 수 있다 (URL 여러 개 한 번에 넣기)
+        nid = f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
+        d = config.NOTES_DIR / nid
+        try:
+            d.mkdir()
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise RuntimeError("노트 폴더를 만들지 못했습니다 (이름 충돌)")
     meta = {
         "id": nid, "kind": kind, "title": "",
         "status": "queued",      # queued | running | waiting | done | error
@@ -288,7 +322,9 @@ def create_bundle(note_ids: list[str], preset: str = "compare", title: str = "")
     use_extract = not p["use_summaries"] and sum(len(e) for _, e, _ in notes) <= config.BUNDLE_MAX_CHARS
     parts = []
     for i, (m, extract, summary) in enumerate(notes, 1):
-        body = re.sub(r"^# .*\n", "", extract if use_extract else (summary or extract), count=1).strip()
+        # 영상 설명란·댓글(강의 광고 등이 섞임)은 비교·리포트 원문에서 뺀다
+        body = re.sub(r"^# .*\n", "", strip_video_extras(extract) if use_extract else (summary or extract),
+                      count=1).strip()
         parts.append(f"## [{i}] {m['title']}\n\n- 출처: {m.get('url') or m.get('source') or ''}\n"
                      f"- 등록: {m['created_at'][:10]}\n\n{body}")
     first = notes[0][0]["title"]
@@ -331,12 +367,28 @@ def enqueue(nid: str) -> bool:
     return True
 
 
+EXTRACT_NEXT = "extract.next.md"   # '추출부터 다시' 중의 새 추출본 (요약까지 성공하면 extract.md로 바뀜)
+
+
+def _extract_file(nid: str, meta: dict) -> Path:
+    return note_dir(nid) / (EXTRACT_NEXT if meta.get("reextracting") else "extract.md")
+
+
+def _drop_reextract(nid: str) -> dict:
+    """끝내지 못한 '추출부터 다시'를 버린다 (이전 추출본·요약은 그대로)."""
+    (note_dir(nid) / EXTRACT_NEXT).unlink(missing_ok=True)
+    return {"reextracting": None}
+
+
 def retry(nid: str, **fields) -> dict:
     """다시 시도·다시 요약. 추출본이 있으면 요약 단계만 다시 한다."""
     meta = read_meta(nid)
-    has_extract = (note_dir(nid) / "extract.md").exists()
+    has_extract = _extract_file(nid, {**meta, **fields}).exists()
+    steps = _plan_steps(meta["kind"], has_extract)
+    if has_extract and fields.get("refresh_extras", meta.get("refresh_extras")):
+        steps.insert(1, EXTRAS)   # 설명·댓글 가져오기가 남아 있으면 (실패 후 다시 시도 포함)
     meta = update_meta(nid, status="queued", stage=WAIT, error=None, retry_at=None, progress=None,
-                       steps=_plan_steps(meta["kind"], has_extract), **fields)
+                       steps=steps, **fields)
     enqueue(nid)
     return meta
 
@@ -349,21 +401,37 @@ def resummarize(nid: str, preset: str) -> dict:
         raise UserError("이 요약 관점은 묶음 노트에서만 쓸 수 있습니다")
     if not read_text(nid, "extract.md"):
         raise UserError("추출본이 없어 다시 요약할 수 없습니다")
-    return retry(nid, preset=preset)
+    return retry(nid, preset=preset, refresh_extras=None, **_drop_reextract(nid))
+
+
+def refresh_video_extras(nid: str) -> dict:
+    """이미 만든 영상 노트에 설명란·고정 댓글을 붙인다: 영상은 다시 받지 않고 글만 가져와
+    추출본 끝의 해당 부분을 바꾼 뒤 다시 요약한다 (메모·채팅은 그대로)."""
+    meta = read_meta(nid)
+    if meta.get("kind") != "video":
+        raise UserError("유튜브 영상 노트에서만 쓸 수 있습니다")
+    if not read_text(nid, "extract.md"):
+        raise UserError("추출본이 아직 없습니다. 처리가 끝난 뒤에 해 주세요")
+    return retry(nid, refresh_extras=True, **_drop_reextract(nid))
 
 
 def reextract(nid: str, video_height: int | None = None) -> dict:
-    """추출부터 다시: 추출본·요약을 지우고 처음부터 처리한다 (메모·채팅은 유지).
+    """추출부터 다시: 원문 추출부터 새로 한다 (메모·채팅은 유지).
     추출이 잘못된 노트(예: Gemini가 파일을 못 읽은 채 저장된 경우, 저화질이라 화면 글자를 잘못 읽은 경우)를
-    고칠 때 쓴다. video_height를 주면 영상을 그 화질로 다시 내려받는다."""
+    고칠 때 쓴다. video_height를 주면 영상을 그 화질로 다시 내려받는다.
+    새 추출본은 extract.next.md에 만들고, 요약까지 성공했을 때 기존 추출본·요약과 바꾼다. 도중에 실패하면
+    (예: 그사이 영상이 비공개로 바뀜) 기존 결과가 그대로 남는다."""
     meta = read_meta(nid)
     if meta.get("kind") == "bundle":
         raise UserError("묶음 노트는 추출 단계가 없습니다. '다시 요약'을 쓰세요")
     extra = {"video_height": video_height} if video_height and meta.get("kind") == "video" else {}
     d = note_dir(nid)
-    for f in [d / "extract.md", d / "summary.md", *d.glob("chunk-*.md")]:
+    for f in [d / EXTRACT_NEXT, *d.glob("chunk-*.md")]:
         f.unlink(missing_ok=True)
-    return retry(nid, tags=[], reextracted_at=_now(), **extra)
+    has_old = (d / "extract.md").exists()
+    if not has_old:   # 이전 추출본이 없으면 바꿀 것도 없으니 바로 extract.md에 만든다
+        (d / "summary.md").unlink(missing_ok=True)
+    return retry(nid, reextracting=True if has_old else None, refresh_extras=None, **extra)
 
 
 def _unlink_quietly(path: Path) -> None:
@@ -402,7 +470,7 @@ def _sweep_stale_temp() -> None:
         busy = set(_pending) | {_running["nid"]}
     for meta in list_notes():
         if meta["id"] not in busy and meta.get("status") in ("done", "error"):
-            _cleanup_temp(note_dir(meta["id"]), wait=False)
+            _cleanup_temp(config.NOTES_DIR / meta["id"], wait=False)   # 그사이 휴지통으로 옮겨졌으면 할 일 없음
 
 
 def _ever_processed(nid: str, d: Path) -> bool:
@@ -417,8 +485,8 @@ def _remove_or_restore(nid: str, reason: str) -> dict:
     d = note_dir(nid)
     _cleanup_temp(d)
     if (d / "summary.md").exists():
-        return {**update_meta(nid, status="done", stage=DONE, error=None, retry_at=None, progress=None),
-                "deleted": False}
+        return {**update_meta(nid, status="done", stage=DONE, error=None, retry_at=None, progress=None,
+                              refresh_extras=None, **_drop_reextract(nid)), "deleted": False}
     if _ever_processed(nid, d):
         return {**update_meta(nid, status="error", stage=FAILED, error=reason, retry_at=None, progress=None),
                 "deleted": False}
@@ -468,16 +536,134 @@ def abort(nid: str) -> dict:
     return {"id": nid, "aborting": True}
 
 
+# ---------- 휴지통 ----------
+# 삭제한 노트는 notes/_trash/<id>로 옮긴다 (목록·검색·그래프·노트 전체 채팅에서는 빠짐).
+# 복구하면 그대로 돌아오고, TRASH_DAYS일이 지나면 서버를 켤 때 지운다.
+
+def _trash_dir() -> Path:
+    return config.NOTES_DIR / "_trash"
+
+
+def _trashed_dir(nid: str) -> Path:
+    if not NOTE_ID_RE.match(nid):
+        raise KeyError(nid)
+    d = _trash_dir() / nid
+    if not d.is_dir():
+        raise KeyError(nid)
+    return d
+
+
+def is_trashed(nid: str) -> bool:
+    try:
+        _trashed_dir(nid)
+        return True
+    except KeyError:
+        return False
+
+
+def _move_dir(src: Path, dst: Path) -> None:
+    """폴더 옮기기. Windows에서는 안의 파일을 다른 프로그램이 잠깐 열고 있으면 실패하므로 몇 번 다시 해 본다."""
+    for i in range(6):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == 5:
+                raise NotCancellable("노트 파일을 다른 프로그램이 쓰고 있어 옮기지 못했습니다. 잠시 뒤 다시 해 주세요") from None
+            time.sleep(0.3)
+
+
 def delete_note(nid: str) -> dict:
+    """노트를 휴지통으로 옮긴다 (되돌릴 수 있음)."""
     d = note_dir(nid)
     with _lock:
         if _running["nid"] == nid:
             raise NotCancellable("처리 중인 노트는 먼저 중단한 뒤 삭제하세요")
+        if nid in _chats:
+            raise NotCancellable("이 노트에서 답변을 작성하는 중입니다. 답변이 끝난 뒤(또는 중단한 뒤) 삭제하세요")
         if nid in _pending:
             _pending.remove(nid)
-        shutil.rmtree(d, ignore_errors=True)
+        _cleanup_temp(d, wait=False)   # 받아 둔 영상 같은 임시 파일은 옮기지 않고 지운다
+        meta = _load(d / "meta.json")
+        meta["deleted_at"] = _now()
+        _write_atomic(d / "meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
+        _trash_dir().mkdir(parents=True, exist_ok=True)
+        dst = _trash_dir() / nid
+        if dst.exists():   # 같은 id가 휴지통에 남아 있을 일은 없지만, 있으면 오래된 쪽을 지운다
+            shutil.rmtree(dst, ignore_errors=True)
+        try:
+            _move_dir(d, dst)
+        except NotCancellable:
+            meta.pop("deleted_at", None)
+            _write_atomic(d / "meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
+            raise
+    _memo_last.pop(nid, None)
     invalidate_graph()
-    return {"id": nid, "deleted": True}
+    return {"id": nid, "deleted": True, "trashed": True}
+
+
+def list_trash() -> list[dict]:
+    out = []
+    root = _trash_dir()
+    if not root.is_dir():
+        return out
+    for d in root.iterdir():
+        if not NOTE_ID_RE.match(d.name):
+            continue
+        try:
+            m = _load(d / "meta.json")
+        except (OSError, json.JSONDecodeError):
+            m = {"id": d.name, "title": d.name, "kind": "text"}
+        out.append({k: m.get(k) for k in ("id", "title", "kind", "preset", "tags", "url", "source",
+                                         "created_at", "deleted_at", "status")})
+    out.sort(key=lambda m: m.get("deleted_at") or "", reverse=True)
+    return out
+
+
+def restore_note(nid: str) -> dict:
+    """휴지통에서 되돌린다. 삭제할 때 대기·처리 중이던 노트는 (다시 시도할 수 있게) 실패 상태로 돌린다."""
+    src = _trashed_dir(nid)
+    dst = config.NOTES_DIR / nid
+    with _lock:
+        if dst.exists():
+            raise NotCancellable("같은 id의 노트가 이미 있어 되돌릴 수 없습니다")
+        _move_dir(src, dst)
+    meta = _load(dst / "meta.json")
+    fields: dict = {"deleted_at": None}
+    if meta.get("status") not in ("done", "error"):
+        done = (dst / "summary.md").exists()
+        fields.update(status="done" if done else "error", stage=DONE if done else FAILED, progress=None,
+                      retry_at=None, **({} if done else {"error": "삭제되기 전에 끝나지 않은 작업입니다. '다시 시도'를 누르세요."}))
+    if meta.get("reextracting"):
+        fields.update(_drop_reextract(nid))
+    meta = update_meta(nid, **fields)
+    invalidate_graph()
+    return meta
+
+
+def purge_note(nid: str) -> dict:
+    """휴지통에서 완전히 지운다 (되돌릴 수 없음)."""
+    d = _trashed_dir(nid)
+    shutil.rmtree(d, ignore_errors=True)
+    if d.exists():
+        raise NotCancellable("파일을 다른 프로그램이 쓰고 있어 일부를 지우지 못했습니다. 잠시 뒤 다시 해 주세요")
+    return {"id": nid, "purged": True}
+
+
+def empty_trash(older_than_days: float | None = None) -> dict:
+    """휴지통 비우기. older_than_days를 주면 그보다 오래전에 지운 노트만."""
+    cutoff = datetime.now() - timedelta(days=older_than_days) if older_than_days is not None else None
+    n = 0
+    for m in list_trash():
+        if cutoff is not None:
+            try:
+                if datetime.fromisoformat(m.get("deleted_at") or "") > cutoff:
+                    continue
+            except ValueError:
+                continue   # 지운 시각을 모르면 자동으로는 지우지 않는다
+        shutil.rmtree(_trash_dir() / m["id"], ignore_errors=True)
+        n += 1
+    return {"purged": n}
 
 
 def rename_note(nid: str, title: str) -> dict:
@@ -491,7 +677,7 @@ def rename_note(nid: str, title: str) -> dict:
 
 KEEP_ORIGINAL_FILE = "_keep_original.md"   # 명령어·코드 등을 번역하지 않게 하는 공통 규칙
 # 다른 프롬프트 뒤에 붙는 추가분이라 공통 규칙을 또 붙이지 않음
-_ADDON_PROMPTS = {"chat_bundle.md", "chat_mode_source.md", "chat_mode_general.md", "_verify.md"}
+_ADDON_PROMPTS = {"chat_bundle.md", "chat_mode_source.md", "chat_mode_general.md", "_verify.md", "_video_extras.md"}
 CHAT_SCOPES = {"source": "chat_mode_source.md", "general": "chat_mode_general.md"}   # 채팅 답변 범위
 
 
@@ -906,6 +1092,14 @@ def _process_video(nid: str, d: Path, meta: dict) -> str:
     duration = info.get("duration") or 0
     channel = info.get("channel") or info.get("uploader")
     update_meta(nid, title=title, channel=channel, duration=duration)
+    yt_text = ""   # 설명란·고정 댓글 (추출본 끝에 붙임)
+    if config.VIDEO_EXTRAS:
+        try:
+            yt_text = _video_extras_part(nid, meta["url"])
+        except (Aborted, KeyError):
+            raise
+        except Exception as e:   # noqa: BLE001 — 설명·댓글을 못 읽어도 영상 분석은 계속한다
+            update_meta(nid, extras_error=_brief_error(e))
     size_mb = video.stat().st_size / 1024 / 1024
     parts = _plan_parts(duration, size_mb)
     try:
@@ -921,7 +1115,147 @@ def _process_video(nid: str, d: Path, meta: dict) -> str:
     return (f"# {title}\n\n- 출처: {meta['url']}\n- 채널: {channel or '-'}\n"
             f"- 길이: {_fmt_ts(duration) if duration else '알 수 없음'}\n"
             + (f"- 추출 방식: {', '.join(extras)}\n" if extras else "")
-            + f"\n---\n\n{body}")
+            + f"\n---\n\n{body}" + (f"\n\n{yt_text}" if yt_text else ""))
+
+
+# ---------- 영상 설명란·고정 댓글 ----------
+# 요즘 영상은 설명란·고정 댓글에 자료 링크·정정·프롬프트 전문 등을 많이 둔다. 영상 분석(Gemini)과 따로
+# 유튜브에서 글을 그대로 가져와 추출본 끝에 붙인다 (모델을 거치지 않아 내용이 바뀌지 않고, 사용량도 들지 않는다).
+# 글 속 링크는 meta.extra_links에 모아 두고, 화면에서 골라 노트로 만들 수 있게 한다.
+
+EXTRAS_MARK = "<!-- deepdive:video-extras -->"   # 추출본에서 이 줄부터 끝까지가 설명·댓글 부분
+_URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&()*+,;=%]+")
+_URL_TRAIL = ".,;:!?)]}*"
+_LINK_LABEL_STRIP = " \t-–—:|·•>→▶►👉⬇️↓"
+MAX_EXTRA_LINKS = 40
+
+
+def _brief_error(e: Exception) -> str:
+    return re.sub(r"\x1b\[[0-9;]*m", "", f"{e}" or type(e).__name__).strip()[:300]
+
+
+def _plain_md(text: str) -> str:
+    """유튜브 글을 줄바꿈 그대로 보이게 Markdown으로 옮긴다. 줄 머리의 제목·목록·인용·구분선 기호는
+    서식이 아니라 글자로 보이게 하고, 줄마다 강제 줄바꿈(끝 공백 2개)을 넣는다."""
+    out = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        line = line.strip().replace("<", "&lt;")
+        num = re.match(r"^\d{1,9}(?=[.)](\s|$))", line)
+        if num:
+            line = f"{num.group(0)}\\{line[num.end():]}"
+        elif re.match(r"^(#|>|[-*+](\s|$)|[-=_*]{3,}|\||~~~|```)", line):
+            line = "\\" + line
+        out.append(f"{line}  " if line else "")
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+def _link_label(url: str, lines: list[str]) -> str:
+    """주소만 나열된 링크의 이름: 글 속에서 그 주소의 경로(예: owner/repo)를 언급한 줄, 없으면 주소 자체."""
+    u = urlparse(url)
+    path = u.path.strip("/")
+    if len(path) >= 4:
+        hits = [l for l in lines if path.lower() in l.lower() and not _URL_RE.search(l)]
+        # 챕터 줄(0:20 10위 android/skills)보다 설명이 붙은 줄을 먼저
+        hit = next((l for l in hits if not re.match(r"^\s*(?:\d+:)?\d{1,2}:\d{2}\s", l)), hits[0] if hits else None)
+        if hit:
+            return " ".join(hit.split()).strip(_LINK_LABEL_STRIP)
+    return (u.netloc.lower().removeprefix("www.") + ("/" + path if path else ""))
+
+
+def _extract_links(blocks: list[tuple[str, str]]) -> list[dict]:
+    """[(어디서, 글)] → [{url, text, src}] (같은 주소는 한 번만). text는 링크가 있는 줄에서 주소를 뺀 글.
+    주소만 있는 줄이면 바로 윗줄 (설명란은 '강의 제목' 다음 줄에 주소만 두는 경우가 많다).
+    단, 주소만 있는 줄이 이어지는 목록이면 윗줄은 '▶ 링크' 같은 머리글이라 쓰지 않는다."""
+    links, seen = [], set()
+    for src, text in blocks:
+        lines = text.splitlines()
+        parsed = []
+        for line in lines:
+            urls = [u.rstrip(_URL_TRAIL) for u in _URL_RE.findall(line)]
+            parsed.append((urls, " ".join(_URL_RE.sub(" ", line).split()).strip(_LINK_LABEL_STRIP)))
+        url_only = [bool(urls) and not label for urls, label in parsed]
+        prev = ""
+        for i, (urls, label) in enumerate(parsed):
+            in_list = url_only[i] and ((i > 0 and url_only[i - 1]) or (i + 1 < len(parsed) and url_only[i + 1]))
+            for u in urls:
+                key = canonical_key(u)
+                if len(u) > 12 and key not in seen:
+                    seen.add(key)
+                    name = label or (_link_label(u, lines) if in_list or not prev else prev)
+                    links.append({"url": u, "text": name[:100], "src": src})
+            if lines[i].strip() and not urls:
+                prev = " ".join(lines[i].split()).strip(_LINK_LABEL_STRIP)
+    return links[:MAX_EXTRA_LINKS]
+
+
+def _fetch_video_extras(url: str) -> dict:
+    """{description, comments: [(구분, 작성자, 글)], comment_note}. 댓글은 인기순 위쪽에서
+    고정 댓글과 채널 주인이 쓴 댓글(최대 3개)만 고른다. 댓글 읽기가 막혀도 설명은 가져온다."""
+    import yt_dlp
+
+    base = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True, "socket_timeout": 30}
+    n = str(max(1, config.VIDEO_COMMENTS))
+    comment_opts = {"getcomments": True,
+                    "extractor_args": {"youtube": {"comment_sort": ["top"], "max_comments": [n, n, "0", "0"]}}}
+    note = None
+    try:
+        with yt_dlp.YoutubeDL({**base, **comment_opts}) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as e:   # noqa: BLE001
+        note = _brief_error(e)
+        with yt_dlp.YoutubeDL(base) as ydl:
+            info = ydl.extract_info(url, download=False)
+    top = [c for c in info.get("comments") or []
+           if c.get("parent", "root") == "root" and (c.get("text") or "").strip()]
+    picked = [("고정 댓글", c) for c in top if c.get("is_pinned")]
+    picked += [("채널 주인 댓글", c) for c in top if c.get("author_is_uploader") and not c.get("is_pinned")][:3]
+    return {"description": (info.get("description") or "").strip(),
+            "comments": [(label, c.get("author") or "", c["text"].strip()) for label, c in picked],
+            "comment_note": note}
+
+
+def _extras_section(ex: dict, fetched_at: str) -> str:
+    lines = [EXTRAS_MARK, "", "---", "", "## 📌 영상 설명·고정 댓글", "",
+             "> 영상 화면·음성이 아니라 업로더가 유튜브 설명란·댓글에 적은 글을 그대로 옮긴 것이다 "
+             f"({fetched_at[:16].replace('T', ' ')} 기준).", ""]
+    if ex["description"]:
+        lines += ["### 영상 설명", "", _plain_md(ex["description"][:8000]), ""]
+    for label, author, text in ex["comments"]:
+        lines += [f"### {label} ({author.replace('<', '&lt;') or '작성자 미상'})", "", _plain_md(text[:4000]), ""]
+    if not ex["description"] and not ex["comments"]:
+        lines += ["설명란이 비어 있고, 고정 댓글·채널 주인 댓글도 없다.", ""]
+    if ex.get("comment_note"):
+        lines += [f"- 참고: 댓글은 읽지 못했다 ({ex['comment_note']})", ""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _video_extras_part(nid: str, url: str) -> str:
+    """설명·댓글을 가져와 추출본에 붙일 부분을 만들고, 그 안의 링크를 meta에 기록한다."""
+    _set_stage(nid, EXTRAS)
+    ex = _fetch_video_extras(url)
+    _check_abort(nid)
+    blocks = [("설명", ex["description"])] + [(label, text) for label, _, text in ex["comments"]]
+    at = _now()
+    update_meta(nid, extra_links=_extract_links(blocks), extras_at=at, extras_error=None)
+    invalidate_graph()   # 링크한 주소가 이미 노트로 있으면 그래프에 연결된다
+    return _extras_section(ex, at)
+
+
+def strip_video_extras(extract: str) -> str:
+    return extract.split(EXTRAS_MARK)[0].rstrip()
+
+
+def extra_links(meta: dict, metas: list[dict] | None = None) -> list[dict]:
+    """설명·댓글 속 링크 + 그 주소로 이미 만든 노트 (있으면 {id, title, status})."""
+    links = meta.get("extra_links") or []
+    if not links:
+        return []
+    by_key = {canonical_key(m["url"]): m for m in reversed(metas or list_notes()) if m.get("url")}
+    out = []
+    for l in links:
+        m = by_key.get(canonical_key(l["url"]))
+        out.append({**l, "note": {k: m.get(k) for k in ("id", "title", "status")} if m and m["id"] != meta["id"] else None})
+    return out
 
 
 # ---------- 기사·SNS ----------
@@ -1097,30 +1431,80 @@ def _process_image_file(nid: str, d: Path, meta: dict) -> str:
     return f"# {meta['title']}\n\n- 출처: 직접 올린 이미지 ({meta['source']})\n\n---\n\n{body}\n"
 
 
+PDF_SPARSE_CHARS = 80   # 글자 층이 이보다 적은 쪽은 그림·스캔 위주로 보고 이미지로 다시 읽는다
+_PAGE_HEAD_RE = re.compile(r"^##\s*\[p\.(\d+)\][^\n]*\n?", re.M)
+
+
+def _split_pages(text: str) -> dict[int, str]:
+    """Gemini 결과를 `## [p.N]` 머리글 기준으로 쪽별로 나눈다."""
+    heads = list(_PAGE_HEAD_RE.finditer(text))
+    return {int(m.group(1)): text[m.start():heads[i + 1].start() if i + 1 < len(heads) else len(text)].strip()
+            for i, m in enumerate(heads)}
+
+
 def _process_pdf(nid: str, d: Path, meta: dict) -> str:
-    from pypdf import PdfReader
+    from pypdf import PdfReader, PdfWriter
 
     _set_stage(nid, PDF_TEXT)
     src = d / meta["source_file"]
     reader = PdfReader(src)
     pages = [(i + 1, (p.extract_text() or "").strip()) for i, p in enumerate(reader.pages)]
-    text = "\n\n".join(f"## [p.{i}]\n\n{t}" for i, t in pages if t)
     title = meta["title"]
     pdf_title = reader.metadata.title if reader.metadata and reader.metadata.title else ""
     if pdf_title and title == Path(meta["source"]).stem:  # 파일 이름 대신 문서 제목 사용
         title = update_meta(nid, title=pdf_title)["title"]
-    method = "PDF 텍스트 추출"
-    # 글자가 거의 없는 쪽(80자 미만)이 30% 이상이면 Gemini로 다시 읽는다.
-    # 평균만 보면 글 많은 1쪽 + 그림 슬라이드 20쪽 같은 문서에서 그림 쪽 내용을 통째로 놓친다.
-    sparse = sum(1 for _, t in pages if len(t) < 80)
-    if len(text) < 80 * max(1, len(pages)) or sparse >= max(1, 0.3 * len(pages)):
+    head = f"# {title}\n\n- 출처: 직접 올린 PDF ({meta['source']}, {len(pages)}쪽)\n"
+    sparse = [i for i, t in pages if len(t) < PDF_SPARSE_CHARS]
+
+    def run_pdf(file: str, page_map: str, size: int) -> str:
+        prompt = _prompt("extract_pdf.md").replace("{pdf_file}", file).replace("{page_map}", page_map)
+        return _checked(_timed(nid, PDF_OCR, "pdf", size,
+                               partial(run_agy, prompt, cwd=d, timeout=config.EXTRACT_TIMEOUT)), "PDF", file)
+
+    # 글자가 거의 없는 쪽이 30% 이상(스캔본·그림 슬라이드)이면 문서 전체를 Gemini로 읽는다
+    if sparse and len(sparse) >= max(1, 0.3 * len(pages)):
         _add_step(nid, PDF_OCR, after=PDF_TEXT)
-        text = _checked(_timed(nid, PDF_OCR, "pdf", len(pages),
-                               partial(run_agy, _prompt("extract_pdf.md").replace("{pdf_file}", src.name),
-                                       cwd=d, timeout=config.EXTRACT_TIMEOUT)), "PDF", src.name)
-        method = "Gemini 문서 분석 (텍스트 층이 없거나 그림 위주인 쪽이 많은 PDF)"
-    return (f"# {title}\n\n- 출처: 직접 올린 PDF ({meta['source']}, {len(pages)}쪽)\n"
-            f"- 추출 방식: {method}\n\n---\n\n{text}\n")
+        text = run_pdf(src.name, "", len(pages))
+        return f"{head}- 추출 방식: Gemini 문서 분석 (텍스트 층이 없거나 그림 위주인 쪽이 많은 PDF)\n\n---\n\n{text}\n"
+
+    # 그 밖에는 글자 층으로 읽고, 그림 위주인 쪽만 골라 Gemini로 읽는다.
+    # (예전에는 이런 쪽이 30% 미만이면 그냥 건너뛰어, 도형·그림만 있는 쪽이 흔적 없이 빠졌다)
+    ocr: dict[int, str] = {}
+    note = ""
+    if sparse:
+        _add_step(nid, PDF_OCR, after=PDF_TEXT)
+        part = d / "pdfpages.pdf"
+        writer = PdfWriter()
+        for i in sparse:
+            writer.add_page(reader.pages[i - 1])
+        with open(part, "wb") as f:
+            writer.write(f)
+        page_map = ("이 PDF는 원본 문서에서 글자 층이 없거나 거의 없는 쪽만 뽑은 것이다. 이 파일의 쪽과 원본 쪽 번호는 "
+                    + ", ".join(f"{k}쪽 = 원본 p.{i}" for k, i in enumerate(sparse, 1))
+                    + "이다. 쪽 머리글은 반드시 **원본 쪽 번호**로 `## [p.원본쪽번호]`처럼 적어라. "
+                    "빈 쪽이면 머리글 아래에 `(빈 쪽)`이라고만 적는다.\n")
+        pages_txt = ", ".join(f"p.{i}" for i in sparse)
+        try:
+            ocr = _split_pages(run_pdf(part.name, page_map, len(sparse)))
+            missing = [i for i in sparse if i not in ocr]
+            note = f", 그림 위주 {len(sparse)}쪽({pages_txt})은 Gemini로 분석" + \
+                (f" — {', '.join(f'p.{i}' for i in missing)}는 결과에 없음" if missing else "")
+        except (Aborted, KeyError):
+            raise
+        except Exception as e:   # noqa: BLE001 — 그림 쪽을 못 읽어도 글자 쪽은 남기고, 못 읽은 쪽을 표시한다
+            note = f", 그림 위주 {len(sparse)}쪽({pages_txt})은 Gemini 분석 실패: {_brief_error(e)[:150]}"
+        finally:
+            _unlink_quietly(part)
+    body = []
+    for i, t in pages:
+        if i in ocr:
+            body.append(ocr[i])
+        elif i in sparse:
+            body.append(f"## [p.{i}]\n\n[판독 불가: 글자 층이 거의 없는 쪽이고 이미지 분석 결과도 없음]"
+                        + (f"\n\n{t}" if t else ""))
+        else:
+            body.append(f"## [p.{i}]\n\n{t}")
+    return f"{head}- 추출 방식: PDF 텍스트 추출{note}\n\n---\n\n" + "\n\n".join(body) + "\n"
 
 
 # ---------- 정리 ----------
@@ -1154,10 +1538,21 @@ _PROCESSORS = {
 def process(nid: str) -> None:
     d = note_dir(nid)
     meta = update_meta(nid, status="running", error=None, retry_at=None)
-    extract_path = d / "extract.md"
+    extract_path = _extract_file(nid, meta)   # '추출부터 다시' 중이면 extract.next.md
     # 재시도·다시 요약 시 이미 추출본이 있으면 추출을 건너뛴다
     if extract_path.exists():
         extract = extract_path.read_text(encoding="utf-8")
+        if meta.get("refresh_extras") and meta["kind"] == "video":   # 기존 노트에 설명·댓글 붙이기
+            try:
+                part = _video_extras_part(nid, meta["url"])
+            except (Aborted, KeyError):
+                raise
+            except Exception as e:   # noqa: BLE001
+                update_meta(nid, refresh_extras=None, extras_error=_brief_error(e))
+                raise RuntimeError(f"설명·댓글을 가져오지 못했습니다: {_brief_error(e)}") from e
+            extract = f"{strip_video_extras(extract)}\n\n{part}"
+            _write_atomic(extract_path, extract)
+            update_meta(nid, refresh_extras=None)
     else:
         extract = _PROCESSORS[meta["kind"]](nid, d, meta)
         _check_abort(nid)
@@ -1166,12 +1561,18 @@ def process(nid: str) -> None:
             _unlink_quietly(f)
     preset = meta.get("preset") or ("compare" if meta["kind"] == "bundle" else "default")
     # 요약 관점 지시 + 확인 필요(원문 안 모순·판독 의심 값) + 태그
-    prompt = (f"{_prompt(PRESETS[preset]['file'])}\n\n{_prompt('_verify.md')}{TAG_INSTRUCTION}"
+    addon = f"{_prompt('_video_extras.md')}\n\n" if meta["kind"] == "video" and EXTRAS_MARK in extract else ""
+    prompt = (f"{_prompt(PRESETS[preset]['file'])}\n\n{addon}{_prompt('_verify.md')}{TAG_INSTRUCTION}"
               f"\n\n{_inside('source', extract)}\n")
     summary, tags = _split_tags(_timed(nid, SUMMARIZE, "summarize", len(extract),
                                        partial(run_claude, prompt, cwd=d, timeout=config.CLAUDE_TIMEOUT)))
+    _check_abort(nid)
     _write_atomic(d / "summary.md", summary)
-    _set_stage(nid, DONE, status="done", tags=tags, preset=preset, summarized_at=_now())
+    done = {}
+    if extract_path.name == EXTRACT_NEXT:   # 새 추출본·요약이 모두 나왔으니 이제 바꾼다
+        os.replace(extract_path, d / "extract.md")
+        done = {"reextracting": None, "reextracted_at": _now()}
+    _set_stage(nid, DONE, status="done", tags=tags, preset=preset, summarized_at=_now(), **done)
     invalidate_graph()
     _cleanup_temp(d)   # 추출 중에 못 지운 영상·이미지 임시 파일 정리
 
@@ -1186,7 +1587,7 @@ def _ts(iso: str) -> float:
 
 
 def _needed_services(nid: str, meta: dict) -> set[str]:
-    has_extract = (config.NOTES_DIR / nid / "extract.md").exists()
+    has_extract = (config.NOTES_DIR / nid / (EXTRACT_NEXT if meta.get("reextracting") else "extract.md")).exists()
     if not has_extract and meta.get("kind") in ("video", "image", "pdf"):
         return {"claude", "gemini"}
     return {"claude"}
@@ -1287,15 +1688,50 @@ def _fail(nid: str, msg: str) -> None:
             _wait_for_reset(nid, reset_at, error=msg[:2000])
             return
         # 다시 요약하다 실패한 경우 기존 요약이 있으면 완료 상태로 두고 오류만 알린다
+        # ('추출부터 다시'가 실패한 경우도 이전 추출본·요약을 그대로 보여 준다)
         done = (note_dir(nid) / "summary.md").exists()
         update_meta(nid, status="done" if done else "error", stage=DONE if done else FAILED,
-                    error=msg[:2000], progress=None, stage_detail=None)
+                    error=msg[:2000], progress=None, stage_detail=None, **(_drop_reextract(nid) if done else {}))
     except KeyError:
         pass
 
 
-def start_worker() -> None:
+class AlreadyRunning(RuntimeError):
+    pass
+
+
+_instance_lock = None   # 열어 둔 잠금 파일 (프로세스가 끝나면 운영체제가 잠금을 푼다)
+
+
+def acquire_instance_lock() -> None:
+    """노트 폴더 하나에는 서버 하나만. run.bat을 두 번 실행하면 두 번째 서버가 포트 충돌로 꺼지기 전에
+    시작 정리(영상 임시 파일 삭제·진행 중 작업을 대기로 되돌림)를 해서 첫 서버의 작업을 망가뜨렸다.
+    uvicorn은 포트를 잡기 전에 시작 처리를 하므로, 시작 처리의 맨 앞에서 폴더 잠금부터 잡는다."""
+    global _instance_lock
     config.NOTES_DIR.mkdir(parents=True, exist_ok=True)
+    f = open(config.NOTES_DIR / "_server.lock", "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        raise AlreadyRunning(f"이미 다른 DeepDive Notes 서버가 이 노트 폴더를 쓰고 있습니다 ({config.NOTES_DIR}). "
+                             "열려 있는 서버 창을 쓰거나, 그 창을 닫은 뒤 다시 실행하세요.") from None
+    _instance_lock = f
+
+
+def start_worker() -> None:
+    acquire_instance_lock()
+    if config.TRASH_DAYS > 0:
+        try:
+            empty_trash(config.TRASH_DAYS)   # 오래전에 지운 노트는 휴지통에서도 지운다
+        except OSError:
+            traceback.print_exc()
     for d in config.NOTES_DIR.iterdir():
         if not NOTE_ID_RE.match(d.name):
             continue
@@ -1313,6 +1749,16 @@ def start_worker() -> None:
             retry(meta["id"])
     threading.Thread(target=_worker, daemon=True, name="deepdive-worker").start()
     threading.Thread(target=_scheduler, daemon=True, name="deepdive-scheduler").start()
+    threading.Thread(target=_warm_caches, daemon=True, name="deepdive-warm").start()
+
+
+def _warm_caches() -> None:
+    """서버를 켠 뒤 첫 검색·첫 노트 전체 질문이 느리지 않도록 노트 글과 낱말 수를 미리 읽어 둔다."""
+    try:
+        _rank_notes("미리 읽기", _graph_docs(), link_graph())
+        search_notes("미리 읽기")
+    except Exception:   # noqa: BLE001 — 미리 읽기 실패는 무시 (필요할 때 다시 읽는다)
+        traceback.print_exc()
 
 
 # ---------- 검색 ----------
@@ -1326,6 +1772,19 @@ def _snippet(text: str, term: str, width: int = 50) -> str | None:
     return ("…" if s > 0 else "") + snip + ("…" if e < len(text) else "")
 
 
+_low_cache: dict[str, str] = {}
+
+
+def _lowered(text: str) -> str:
+    """검색할 때마다 모든 본문을 소문자로 바꾸지 않도록 결과를 재사용한다 (글이 바뀌면 새로 만든다)."""
+    low = _low_cache.get(text)
+    if low is None:
+        if len(_low_cache) > 3000:
+            _low_cache.clear()
+        low = _low_cache[text] = text.lower()
+    return low
+
+
 def search_notes(q: str = "", tag: str = "") -> list[dict]:
     terms = [t for t in q.lower().split() if t]
     out = []
@@ -1333,9 +1792,11 @@ def search_notes(q: str = "", tag: str = "") -> list[dict]:
         if tag and tag.lower() not in [t.lower() for t in meta.get("tags") or []]:
             continue
         if terms:
-            texts = [read_text(meta["id"], n) or "" for n in ("memo.md", "summary.md", "extract.md")]
-            hay = "\n".join([meta.get("title") or "", " ".join(meta.get("tags") or []), *texts]).lower()
-            if not all(t in hay for t in terms):
+            d = config.NOTES_DIR / meta["id"]
+            texts = [_read_cached(d / n) for n in ("memo.md", "summary.md", "extract.md")]
+            head = f"{meta.get('title') or ''}\n{' '.join(meta.get('tags') or [])}".lower()
+            lows = [_lowered(t) for t in texts]
+            if not all(t in head or any(t in low for low in lows) for t in terms):
                 continue
             meta = {**meta, "snippet": next(filter(None, (_snippet(t, terms[0]) for t in texts)), None)}
         out.append(meta)
@@ -1349,25 +1810,48 @@ def search_notes(q: str = "", tag: str = "") -> list[dict]:
 WIKILINK_RE = re.compile(r"\[\[([^\[\]|\n]+?)(?:\|[^\[\]\n]*)?\]\]")
 
 
-_memo_rev: dict[str, float] = {}   # 노트별 마지막으로 저장한 메모 판 번호 (서버 실행 중에만 유지)
+class MemoConflict(Exception):
+    """다른 탭·다른 프로그램이 먼저 메모를 바꿔서 저장하지 않음 (HTTP 409). 지금 저장된 글과 판을 알려 준다."""
+    def __init__(self, text: str, version: str):
+        super().__init__("이 메모가 다른 곳에서 먼저 바뀌었습니다")
+        self.text, self.version = text, version
 
 
-def save_memo(nid: str, text: str, rev: float | None = None) -> dict:
-    """rev: 화면이 매기는 판 번호(커지기만 함). 늦게 도착한 옛 판이 최신 메모를 덮어쓰지 않도록,
-    이미 저장한 판보다 작은 번호는 무시한다. 쓰기는 잠금 안에서 한다."""
+def memo_version(text: str | None) -> str:
+    """메모 판 = 내용의 해시. 서버를 다시 켜도, 다른 편집기로 memo.md를 고쳐도 그대로 맞는다."""
+    return hashlib.sha1((text or "").rstrip().encode("utf-8")).hexdigest()[:12]
+
+
+# 노트별로 마지막에 저장한 (탭 id, 순번, 저장한 판). 서버 실행 중에만 유지한다.
+_memo_last: dict[str, tuple[str, int, str]] = {}
+
+
+def save_memo(nid: str, text: str, base: str | None = None, client: str | None = None,
+              seq: int | None = None) -> dict:
+    """base: 이 화면이 마지막으로 본(또는 저장한) 메모의 판. 지금 판과 다르면 다른 탭·다른 곳에서 먼저
+    바뀐 것이므로 덮어쓰지 않고 MemoConflict를 낸다 (작성 중인 글은 화면에 남아 있다).
+    client·seq: 같은 탭의 저장 순서. 탭을 닫을 때 보내는 마지막 저장이 자동 저장과 겹쳐 늦게 도착해도,
+    같은 탭의 옛 요청은 무시하고(stale) 같은 탭이 방금 쓴 판 위에 이어 쓰는 것은 충돌로 보지 않는다."""
     path = note_dir(nid) / "memo.md"
     text = text.rstrip()
     with _lock:
-        if rev is not None:
-            if rev < _memo_rev.get(nid, float("-inf")):
-                return {"id": nid, "stale": True, "saved_at": _now()}
-            _memo_rev[nid] = rev
+        cur = path.read_text(encoding="utf-8").rstrip() if path.exists() else ""
+        cur_ver = memo_version(cur)
+        last = _memo_last.get(nid)
+        same_tab = bool(client) and last is not None and last[0] == client
+        if same_tab and seq is not None and seq <= last[1]:
+            return {"id": nid, "stale": True, "version": cur_ver, "saved_at": _now()}
+        own_write = same_tab and last[2] == cur_ver   # 파일이 이 탭이 마지막으로 쓴 그대로
+        if base is not None and base != cur_ver and not own_write and cur != text:
+            raise MemoConflict(cur, cur_ver)
         if text:
             _write_atomic(path, text + "\n")
         else:
             path.unlink(missing_ok=True)
+        if client and seq is not None:
+            _memo_last[nid] = (client, seq, memo_version(text))
     invalidate_graph()
-    return {"id": nid, "memo": text or None, "saved_at": _now()}
+    return {"id": nid, "memo": text or None, "version": memo_version(text), "saved_at": _now()}
 
 
 # 링크 그래프는 모든 노트의 meta.json·memo.md를 읽어 만든다. 진행 중인 노트 화면은 1.5~3초마다
@@ -1392,7 +1876,8 @@ def link_graph() -> dict:
 
 
 def _build_link_graph() -> dict:
-    """노드 = 노트, 링크 = 메모의 위키링크(memo) + 묶음 노트의 원래 노트(bundle)."""
+    """노드 = 노트, 링크 = 메모의 위키링크(memo) + 묶음 노트의 원래 노트(bundle)
+    + 영상 설명·댓글 속 링크로 만든 노트(ref)."""
     metas = list_notes()
     ids = {m["id"] for m in metas}
     by_title: dict[str, str] = {}
@@ -1410,12 +1895,15 @@ def _build_link_graph() -> dict:
             seen.add((src, dst, kind))
             links.append({"source": src, "target": dst, "type": kind})
 
+    by_url = {canonical_key(m["url"]): m["id"] for m in reversed(metas) if m.get("url")}
     for m in metas:
         for nid in m.get("note_ids") or []:
             add(m["id"], nid if nid in ids else None, "bundle")
         memo = read_text(m["id"], "memo.md") or ""
         for target in WIKILINK_RE.findall(memo):
             add(m["id"], resolve(target), "memo")
+        for l in m.get("extra_links") or []:   # 영상 설명·댓글 속 링크를 노트로 만든 경우
+            add(m["id"], by_url.get(canonical_key(l["url"])), "ref")
     nodes = [{k: m.get(k) for k in ("id", "title", "kind", "status", "tags", "preset", "created_at")}
              for m in metas]
     return {"nodes": nodes, "links": links}
@@ -1611,17 +2099,29 @@ def _terms(text: str) -> list[str]:
     return out
 
 
+# 질문마다 모든 노트 본문을 다시 낱말로 나누면 노트 300개에서 몇 초가 걸린다. 같은 글이면 결과를 재사용한다
+# (글이 바뀌면 다른 문자열이라 자동으로 새로 센다).
+_tf_cache: dict[str, tuple[Counter, int]] = {}
+
+
+def _term_stats(text: str) -> tuple[Counter, int]:
+    hit = _tf_cache.get(text)
+    if hit is None:
+        terms = _terms(text)
+        hit = (Counter(terms), len(terms))
+        if len(_tf_cache) > 3000:
+            _tf_cache.clear()
+        _tf_cache[text] = hit
+    return hit
+
+
 def _bm25(q: set[str], texts: list[str]) -> list[float]:
     """BM25. 모든 노트에 나오는 말(예: AI 노트만 모았을 때의 'AI')도 조금은 점수가 되도록 idf 하한을 둔다."""
     tfs, lens = [], []
     for text in texts:
-        terms = _terms(text)
-        tf: dict[str, int] = {}
-        for t in terms:
-            if t in q:
-                tf[t] = tf.get(t, 0) + 1
-        tfs.append(tf)
-        lens.append(len(terms))
+        counts, length = _term_stats(text)
+        tfs.append({t: counts[t] for t in q if t in counts})
+        lens.append(length)
     n, avg = len(texts), (sum(lens) / len(lens)) or 1.0
     df = {t: sum(1 for tf in tfs if t in tf) for t in q}
     k1, b = 1.2, 0.75
@@ -1658,11 +2158,68 @@ def _graph_docs() -> list[dict]:
     """질문에 쓸 수 있는 노트 (요약이나 추출본이 있는 것)."""
     docs = []
     for m in list_notes():
-        summary, extract = read_text(m["id"], "summary.md") or "", read_text(m["id"], "extract.md") or ""
+        d = config.NOTES_DIR / m["id"]
+        summary, extract = _read_cached(d / "summary.md"), _read_cached(d / "extract.md")
         if summary or extract:
-            docs.append({"meta": m, "summary": summary, "extract": extract,
-                         "memo": read_text(m["id"], "memo.md") or ""})
+            docs.append({"meta": m, "summary": summary, "extract": extract, "memo": _read_cached(d / "memo.md")})
     return docs
+
+
+_PASSAGE_MAX = 2500   # 문단 하나에서 넣는 최대 글자 수 (문단 구분 없이 긴 글 대비)
+
+
+def _passages(text: str, q: set[str], limit: int) -> str:
+    """긴 원문에서 질문 낱말이 나오는 문단과 그 앞뒤 문단(+ 그 문단이 속한 머리글)을 골라 원문 순서대로
+    limit자 안에서 돌려준다. 앞에서부터 자르면 원문 끝에만 있는 근거가 빠지기 때문. 맞는 문단이 없으면 앞부분."""
+    if len(text) <= limit:
+        return text
+    paras = [p for p in re.split(r"\n\s*\n", text) if p.strip()]
+    heading, cur = [], None
+    for i, p in enumerate(paras):
+        if p.lstrip().startswith("#"):
+            cur = i
+        heading.append(cur)
+    scores = [sum(1 for t in _terms(p) if t in q) for p in paras]   # 고른 노트 몇 개에만 하므로 캐시하지 않음
+
+    def clip(p: str) -> str:   # 너무 긴 문단은 질문 낱말이 처음 나오는 곳 주변만
+        if len(p) <= _PASSAGE_MAX:
+            return p
+        low = p.lower()
+        pos = min((low.find(t) for t in q if low.find(t) >= 0), default=0)
+        s = max(0, pos - _PASSAGE_MAX // 3)
+        return ("…" if s else "") + p[s:s + _PASSAGE_MAX] + ("…" if s + _PASSAGE_MAX < len(p) else "")
+
+    picked: set[int] = set()
+    used = 0
+
+    def add(i: int | None) -> None:
+        nonlocal used
+        if i is None or i in picked or not 0 <= i < len(paras):
+            return
+        size = min(len(paras[i]), _PASSAGE_MAX) + 12   # 문단 사이 구분 표시 몫
+        if used + size <= limit:
+            picked.add(i)
+            used += size
+
+    for i in sorted((i for i, s in enumerate(scores) if s > 0), key=lambda i: (-scores[i], i)):
+        add(i)
+        if i in picked:
+            add(heading[i]); add(i - 1); add(i + 1)
+    if not picked:
+        return text[:limit] + "\n…(이하 생략)"
+    out, last = [], -1
+    for i in sorted(picked):
+        if i != last + 1:
+            out.append("…(중략)…" if last >= 0 else "…(앞부분 생략)…")
+        out.append(clip(paras[i]))
+        last = i
+    if last < len(paras) - 1:
+        out.append("…(이하 생략)…")
+    return "\n\n".join(out)[:limit]
+
+
+def _fit(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:max(0, limit - 12)].rstrip() + "\n…(이하 생략)"
 
 
 def _graph_context(query: str) -> tuple[str, list[dict]]:
@@ -1673,32 +2230,63 @@ def _graph_context(query: str) -> tuple[str, list[dict]]:
     ranked = _rank_notes(query, docs, graph)
     chosen = [d for s, d in ranked if s >= ranked[0][0] * 0.3][:config.GRAPH_CHAT_NOTES] if ranked else []
     titles = {n["id"]: n["title"] for n in graph["nodes"]}
-    budget = config.GRAPH_CHAT_MAX_CHARS - sum(len(d["summary"]) + len(d["memo"]) for d in chosen)
-    sections = []
+    # 글자 수 제한은 보내는 글 전체(목록 + 머리 정보 + 요약·메모 + 원문)에 건다
+    budget = config.GRAPH_CHAT_MAX_CHARS
+    lines = [f"- [[{d['meta']['id']}|{d['meta']['title']}]]" + "".join(f" #{t}" for t in d["meta"].get("tags") or [])
+             for d in docs]
+    catalog, cap = [], budget // 10   # 전체 노트 목록은 최대 1/10
+    for line in lines:
+        if sum(len(x) + 1 for x in catalog) + len(line) > cap:
+            catalog.append(f"- …외 {len(lines) - len(catalog)}개")
+            break
+        catalog.append(line)
+    catalog_text = "\n".join(catalog)
+    budget -= len(catalog_text) + 100
+
+    heads = {}
     for d in chosen:
         m = d["meta"]
         links = note_links(m["id"], graph)
         linked = ", ".join(f"[[{x['id']}|{titles.get(x['id'], '')}]]" for x in links["out"] + links["back"])
         tags = " ".join("#" + t for t in m.get("tags") or [])
         origin = m.get("url") or m.get("source")
-        head = [f"## [[{m['id']}|{m['title']}]]",
-                f"- 종류: {m.get('kind')} · 등록: {m['created_at'][:10]}" + (f" · 출처: {origin}" if origin else ""),
-                *([f"- 태그: {tags}"] if tags else []),
-                *([f"- 연결된 노트: {linked}"] if linked else [])]
-        body = [f"### 요약\n{d['summary'].strip()}" if d["summary"] else "",
-                f"### 내 메모\n{d['memo'].strip()}" if d["memo"].strip() else ""]
-        # 남는 글자 수만큼 순위 높은 노트부터 원문 추출본도 넣는다 (1위 노트는 잘라서라도 넣음)
-        extract = d["extract"].strip()
-        if extract and (len(extract) <= budget or (d is chosen[0] and budget > 3000)):
-            cut = extract[:max(budget, 0)]
-            budget -= len(cut)
-            body.append(f"### 원문 추출본\n{cut}" + ("\n…(이하 생략)" if len(cut) < len(extract) else ""))
-        sections.append("\n".join(head) + "\n\n" + "\n\n".join(p for p in body if p))
-    catalog = "\n".join(
-        f"- [[{d['meta']['id']}|{d['meta']['title']}]]"
-        + "".join(f" #{t}" for t in d["meta"].get("tags") or []) for d in docs[:300])
+        heads[m["id"]] = "\n".join([
+            f"## [[{m['id']}|{m['title']}]]",
+            f"- 종류: {m.get('kind')} · 등록: {m['created_at'][:10]}" + (f" · 출처: {origin}" if origin else ""),
+            *([f"- 태그: {tags}"] if tags else []), *([f"- 연결된 노트: {_fit(linked, 600)}"] if linked else [])])
+        budget -= len(heads[m["id"]]) + 40
+
+    # 요약·메모: 합이 남은 양의 60%를 넘으면 노트마다 같은 몫으로 자른다 (내 메모를 먼저 살림)
+    memos = {d["meta"]["id"]: d["memo"].strip() for d in chosen}
+    summaries = {d["meta"]["id"]: d["summary"].strip() for d in chosen}
+    cap = int(max(budget, 0) * 0.6)
+    if chosen and sum(len(memos[i]) + len(summaries[i]) for i in memos) > cap:
+        per = cap // len(chosen)
+        for i in memos:
+            memos[i] = _fit(memos[i], per)
+            summaries[i] = _fit(summaries[i], max(0, per - len(memos[i])))
+    budget -= sum(len(memos[i]) + len(summaries[i]) + 30 for i in memos)
+
+    # 원문 추출본: 짧은 것부터 남은 양을 고르게 나눠 넣고(남으면 다음 노트로), 넘치는 노트는
+    # 질문 낱말이 나오는 문단과 그 앞뒤만 넣는다
+    q = set(_terms(query))
+    extracts: dict[str, str] = {}
+    pending = sorted((d for d in chosen if d["extract"].strip()), key=lambda d: len(d["extract"]))
+    for k, d in enumerate(pending):
+        share = max(budget, 0) // (len(pending) - k)
+        if share >= 300:
+            extracts[d["meta"]["id"]] = _passages(d["extract"].strip(), q, share)
+            budget -= len(extracts[d["meta"]["id"]]) + 20
+
+    sections = []
+    for d in chosen:
+        i = d["meta"]["id"]
+        body = [f"### 요약\n{summaries[i]}" if summaries[i] else "",
+                f"### 내 메모\n{memos[i]}" if memos[i] else "",
+                f"### 원문 추출본\n{extracts[i]}" if i in extracts else ""]
+        sections.append(heads[i] + "\n\n" + "\n\n".join(p for p in body if p))
     notes = "\n\n---\n\n".join(sections) or "(질문과 관련된 노트를 찾지 못했다)"
-    text = _inside("catalog", catalog) + "\n\n" + _inside("notes", notes)
+    text = _inside("catalog", catalog_text) + "\n\n" + _inside("notes", notes)
     return text, [{"id": d["meta"]["id"], "title": d["meta"]["title"]} for d in chosen]
 
 

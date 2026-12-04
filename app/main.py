@@ -61,6 +61,12 @@ async def _user_error(_req: Request, e: pipeline.UserError):
     return JSONResponse({"detail": str(e)}, status_code=400)
 
 
+@app.exception_handler(pipeline.MemoConflict)
+async def _memo_conflict(_req: Request, e: pipeline.MemoConflict):
+    return JSONResponse({"detail": {"message": str(e), "conflict": {"text": e.text, "version": e.version}}},
+                        status_code=409)
+
+
 @app.exception_handler(pipeline.NotCancellable)
 async def _conflict(_req: Request, e: pipeline.NotCancellable):
     return JSONResponse({"detail": str(e)}, status_code=409)
@@ -107,13 +113,17 @@ class ChatIn(BaseModel):
 
 class MemoIn(BaseModel):
     text: str
-    rev: float | None = None   # 화면이 매기는 판 번호 (늦게 도착한 옛 저장 요청 무시용)
+    base: str | None = None     # 화면이 마지막으로 본 메모의 판 (다른 탭에서 먼저 바뀌었는지 확인용)
+    client: str | None = None   # 탭 id
+    seq: int | None = None      # 그 탭의 저장 순번 (늦게 도착한 옛 저장 요청 무시용)
 
 
 def _get(nid: str) -> dict:
     try:
         return pipeline.read_meta(nid)
     except (KeyError, FileNotFoundError):
+        if pipeline.is_trashed(nid):   # 화면이 '휴지통에 있음 · 복구'를 보여 줄 수 있게
+            raise HTTPException(404, {"message": "휴지통에 있는 노트입니다", "trashed": True})
         raise HTTPException(404, "노트를 찾을 수 없습니다")
 
 
@@ -190,6 +200,7 @@ def weekly_report(body: ReportIn):
 @app.get("/api/notes/{nid}")
 def detail(nid: str):
     meta = _get(nid)
+    memo = (pipeline.read_text(nid, "memo.md") or "").rstrip()
     return {
         **meta,
         "video_id": pipeline.youtube_id(meta["url"]) if meta.get("kind") == "video" else None,
@@ -197,15 +208,17 @@ def detail(nid: str):
         "summary": pipeline.read_text(nid, "summary.md"),
         "extract": pipeline.read_text(nid, "extract.md"),
         "chat": pipeline.read_chat(nid),
-        "memo": (pipeline.read_text(nid, "memo.md") or "").rstrip() or None,
+        "memo": memo or None,
+        "memo_version": pipeline.memo_version(memo),
         "links": pipeline.note_links(nid),
+        "extra_links": pipeline.extra_links(meta),   # 영상 설명·댓글 속 링크 (+ 이미 만든 노트)
     }
 
 
 @app.put("/api/notes/{nid}/memo")
 def save_memo(nid: str, body: MemoIn):
     _get(nid)
-    return pipeline.save_memo(nid, body.text, body.rev)
+    return pipeline.save_memo(nid, body.text, body.base, body.client, body.seq)
 
 
 @app.get("/api/graph")
@@ -290,8 +303,37 @@ def rename(nid: str, body: TitleIn):
 
 @app.delete("/api/notes/{nid}")
 def delete(nid: str):
+    """휴지통으로 옮긴다 (복구 가능)."""
     _get(nid)
     return pipeline.delete_note(nid)
+
+
+# ---------- 휴지통 ----------
+
+@app.get("/api/trash")
+def trash():
+    return {"notes": pipeline.list_trash(), "days": config.TRASH_DAYS}
+
+
+@app.post("/api/trash/{nid}/restore")
+def trash_restore(nid: str):
+    try:
+        return pipeline.restore_note(nid)
+    except KeyError:
+        raise HTTPException(404, "휴지통에 없는 노트입니다")
+
+
+@app.delete("/api/trash/{nid}")
+def trash_purge(nid: str):
+    try:
+        return pipeline.purge_note(nid)
+    except KeyError:
+        raise HTTPException(404, "휴지통에 없는 노트입니다")
+
+
+@app.delete("/api/trash")
+def trash_empty():
+    return pipeline.empty_trash()
 
 
 @app.post("/api/notes/{nid}/retry")
@@ -314,6 +356,13 @@ class ReextractIn(BaseModel):
 def reextract(nid: str, body: ReextractIn | None = None):
     _get_idle(nid)
     return pipeline.reextract(nid, body.video_height if body else None)
+
+
+@app.post("/api/notes/{nid}/video-extras")
+def video_extras(nid: str):
+    """영상은 다시 받지 않고 설명란·고정 댓글만 가져와 추출본에 붙인 뒤 다시 요약한다."""
+    _get_idle(nid)
+    return pipeline.refresh_video_extras(nid)
 
 
 @app.post("/api/notes/{nid}/cancel")
