@@ -41,6 +41,13 @@ TAG_INSTRUCTION = (
     "\n\n## 태그\n출력의 맨 마지막 줄에 이 콘텐츠의 주제 태그 3~5개를 `TAGS: 태그1, 태그2, 태그3` 형식으로 "
     "한 줄만 덧붙여라. 태그는 짧은 고유명사·기술 키워드 위주로(예: RAG, MCP, NotebookLM, 에이전트, 기획)."
 )
+TAG_REUSE_MAX = 120   # 요약할 때 함께 보낼 기존 태그 수 (많이 쓰인 것부터)
+TAG_REUSE_INSTRUCTION = (
+    "\n\n<existing_tags>는 다른 노트에 이미 붙어 있는 태그다(많이 쓰인 순). 이 콘텐츠의 주제에 맞는 태그가 있으면 "
+    "표기(대소문자·띄어쓰기)를 그대로 재사용하고, 맞는 것이 없을 때만 새 태그를 만든다. 뜻이 같은데 표기만 다른 태그"
+    "(예: `AI 에이전트`와 `에이전트`, `프롬프트 엔지니어링`과 `프롬프트`)를 새로 만들지 않는다. "
+    "맞추려고 내용과 관계없는 태그를 고르지는 않는다."
+)
 
 # 단계 이름 (화면은 meta.steps / meta.stage를 그대로 그린다)
 WAIT, DONE, FAILED, LIMIT = "대기 중", "완료", "실패", "사용량 한도 대기"
@@ -128,6 +135,8 @@ def update_meta(nid: str, **fields) -> dict:
         meta = _load(path)
         if meta.get("title_locked") and "title_locked" not in fields:
             fields.pop("title", None)  # 사용자가 바꾼 제목은 처리 과정에서 덮어쓰지 않음
+        if meta.get("tags_locked") and "tags_locked" not in fields:
+            fields.pop("tags", None)   # 사용자가 고친 태그도 다시 요약할 때 덮어쓰지 않음
         meta.update(fields, updated_at=_now())
         _write_atomic(path, json.dumps(meta, ensure_ascii=False, indent=2))
         return meta
@@ -673,6 +682,90 @@ def rename_note(nid: str, title: str) -> dict:
     meta = update_meta(nid, title=title[:200], title_locked=True)
     invalidate_graph()
     return meta
+
+
+
+# ---------- 태그 직접 수정 ----------
+TAG_MAX_LEN, TAG_MAX_COUNT = 30, 10
+
+
+def _clean_tags(tags: list[str]) -> list[str]:
+    """앞뒤 공백·#을 떼고, 대소문자만 다른 중복은 처음 것만 남긴다. 쉼표는 태그를 나누는 기호라 쓸 수 없다."""
+    out: list[str] = []
+    for t in tags:
+        t = re.sub(r"\s+", " ", str(t).replace(",", " ").replace("，", " ")).strip().lstrip("#").strip()
+        t = re.sub(r"\s*/\s*", "/", t).strip("/")
+        if t and t.lower() not in {x.lower() for x in out}:
+            out.append(t[:TAG_MAX_LEN])
+    return out
+
+
+def set_tags(nid: str, tags: list[str]) -> dict:
+    """노트 하나의 태그를 사용자가 정한 대로 바꾼다. 이후 다시 요약해도 이 태그를 유지한다."""
+    tags = _clean_tags(tags)
+    if len(tags) > TAG_MAX_COUNT:
+        raise UserError(f"태그는 {TAG_MAX_COUNT}개까지 붙일 수 있습니다")
+    meta = update_meta(nid, tags=tags, tags_locked=True)
+    invalidate_graph()
+    return meta
+
+
+def rename_tag(old: str, new: str) -> dict:
+    """모든 노트에서 태그 이름을 바꾼다. 이미 있는 태그 이름이면 합쳐지고, new가 비면 태그를 뺀다.
+    "AI"를 바꾸면 하위 태그 "AI/RAG"도 함께 바뀐다. 대소문자는 구분하지 않는다."""
+    old = (_clean_tags([old]) or [""])[0]
+    if not old:
+        raise UserError("바꿀 태그를 고르세요")
+    new_clean = _clean_tags([new])
+    new = new_clean[0] if new_clean else ""
+    low = old.lower()
+    changed = 0
+    for m in list_notes():
+        tags = m.get("tags") or []
+        out = []
+        for t in tags:
+            if t.lower() == low:
+                t = new
+            elif t.lower().startswith(low + "/"):
+                t = f"{new}{t[len(old):]}" if new else ""
+            if t:
+                out.append(t)
+        out = _clean_tags(out)
+        if out != tags:
+            try:   # 잠금 여부는 그대로 두고 태그만 바꾼다
+                update_meta(m["id"], tags=out, tags_locked=bool(m.get("tags_locked")))
+            except (OSError, KeyError, json.JSONDecodeError):
+                continue   # 그 사이 삭제된 노트
+            changed += 1
+    invalidate_graph()
+    return {"old": old, "new": new, "changed": changed}
+
+
+def known_tags(exclude: str | None = None) -> list[str]:
+    """다른 노트에 붙은 태그를 많이 쓰인 순으로. 대소문자만 다른 표기는 더 많이 쓰인 쪽 하나로 센다."""
+    counts: Counter = Counter()
+    spell: dict[str, Counter] = {}
+    for m in list_notes():
+        if m["id"] == exclude:
+            continue
+        for t in m.get("tags") or []:
+            counts[t.lower()] += 1
+            spell.setdefault(t.lower(), Counter())[t] += 1
+    order = sorted(counts, key=lambda k: (-counts[k], k))
+    return [spell[k].most_common(1)[0][0] for k in order]
+
+
+def _tag_instruction(known: list[str]) -> str:
+    if not known:
+        return TAG_INSTRUCTION
+    return (f"{TAG_INSTRUCTION}{TAG_REUSE_INSTRUCTION}\n"
+            f"{_inside('existing_tags', ', '.join(known[:TAG_REUSE_MAX]))}")
+
+
+def _match_known_tags(tags: list[str], known: list[str]) -> list[str]:
+    """Claude가 기존 태그를 대소문자·띄어쓰기만 다르게 적었으면 기존 표기로 맞춘다 (mcp → MCP, 업무자동화 → 업무 자동화)."""
+    norm = {re.sub(r"\s+", "", k).lower(): k for k in reversed(known)}   # 같은 키면 많이 쓰인 쪽이 남는다
+    return _clean_tags([norm.get(re.sub(r"\s+", "", t).lower(), t) for t in tags])
 
 
 KEEP_ORIGINAL_FILE = "_keep_original.md"   # 명령어·코드 등을 번역하지 않게 하는 공통 규칙
@@ -1562,10 +1655,12 @@ def process(nid: str) -> None:
     preset = meta.get("preset") or ("compare" if meta["kind"] == "bundle" else "default")
     # 요약 관점 지시 + 확인 필요(원문 안 모순·판독 의심 값) + 태그
     addon = f"{_prompt('_video_extras.md')}\n\n" if meta["kind"] == "video" and EXTRAS_MARK in extract else ""
-    prompt = (f"{_prompt(PRESETS[preset]['file'])}\n\n{addon}{_prompt('_verify.md')}{TAG_INSTRUCTION}"
+    known = known_tags(exclude=nid)
+    prompt = (f"{_prompt(PRESETS[preset]['file'])}\n\n{addon}{_prompt('_verify.md')}{_tag_instruction(known)}"
               f"\n\n{_inside('source', extract)}\n")
     summary, tags = _split_tags(_timed(nid, SUMMARIZE, "summarize", len(extract),
                                        partial(run_claude, prompt, cwd=d, timeout=config.CLAUDE_TIMEOUT)))
+    tags = _match_known_tags(tags, known)
     _check_abort(nid)
     _write_atomic(d / "summary.md", summary)
     done = {}

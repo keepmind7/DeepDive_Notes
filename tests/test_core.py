@@ -1038,3 +1038,49 @@ def test_purge_empty_and_auto_cleanup(notes_dir, monkeypatch):
     assert c.delete(f"/api/trash/{new}").status_code == 404
     assert c.get("/api/trash").json()["notes"][0]["id"] == keep
     assert c.delete("/api/trash").json() == {"purged": 1} and P.list_trash() == []
+
+
+
+def test_edited_tags_survive_resummarize(notes_dir):
+    nid = _done_note(notes_dir, "태그글", "본문", tags=["AI 에이전트", "RAG"])
+    c = client()
+    meta = c.put(f"/api/notes/{nid}/tags", json={"tags": [" #에이전트 ", "rag", "RAG", "MCP / 서버", ""]}).json()
+    assert meta["tags"] == ["에이전트", "rag", "MCP/서버"] and meta["tags_locked"] is True
+    P.update_meta(nid, tags=["Claude가", "새로", "정한 태그"])        # 다시 요약해도 직접 고친 태그는 유지
+    assert P.read_meta(nid)["tags"] == ["에이전트", "rag", "MCP/서버"]
+    assert c.put(f"/api/notes/{nid}/tags", json={"tags": [f"t{i}" for i in range(11)]}).status_code == 400
+    assert c.put(f"/api/notes/{nid}/tags", json={"tags": []}).json()["tags"] == []
+
+
+def test_rename_tag_merges_across_notes(notes_dir):
+    a = _done_note(notes_dir, "A", "본문", tags=["AI 에이전트", "Claude Code"])
+    b = _done_note(notes_dir, "B", "본문", tags=["에이전트", "ai 에이전트/보안"])
+    d = _done_note(notes_dir, "D", "본문", tags=["MCP"])
+    P.set_tags(d, ["MCP", "AI 에이전트"])          # 잠긴 노트도 전체 이름 바꾸기는 적용하고 잠금은 유지
+    c = client()
+    r = c.post("/api/tags/rename", json={"old": "#ai 에이전트", "new": "에이전트"}).json()
+    assert r == {"old": "ai 에이전트", "new": "에이전트", "changed": 3}
+    assert P.read_meta(a)["tags"] == ["에이전트", "Claude Code"]
+    assert P.read_meta(b)["tags"] == ["에이전트", "에이전트/보안"]      # 이미 있던 태그와 합쳐 중복 없음
+    assert P.read_meta(d)["tags"] == ["MCP", "에이전트"] and P.read_meta(d)["tags_locked"] is True
+    assert not P.read_meta(a).get("tags_locked")
+    assert c.post("/api/tags/rename", json={"old": "에이전트", "new": ""}).json()["changed"] == 3
+    assert P.read_meta(b)["tags"] == [] and P.read_meta(a)["tags"] == ["Claude Code"]
+    assert c.post("/api/tags/rename", json={"old": " ", "new": "x"}).status_code == 400
+
+def test_summary_reuses_existing_tags(notes_dir, monkeypatch):
+    _done_note(notes_dir, "A", "본문", tags=["MCP", "업무 자동화", "에이전트"])
+    _done_note(notes_dir, "B", "본문", tags=["MCP", "에이전트"])
+    _done_note(notes_dir, "C", "본문", tags=["mcp"])          # 대소문자만 다르면 많이 쓰인 표기로 센다
+    nid = make_note(kind="text", title="새 글", status="queued")["id"]
+    (notes_dir / nid / "extract.md").write_text("새 본문", encoding="utf-8")
+    sent = {}
+
+    def fake_claude(prompt, **kw):
+        sent["prompt"] = prompt
+        return "요약 본문\nTAGS: mcp, 업무자동화, 새태그, 에이전트"
+    monkeypatch.setattr(P, "run_claude", fake_claude)
+    P.process(nid)
+    assert "<existing_tags>\nMCP, 에이전트, 업무 자동화\n</existing_tags>" in sent["prompt"]
+    assert P.read_meta(nid)["tags"] == ["MCP", "업무 자동화", "새태그", "에이전트"]   # 기존 표기로 맞춤
+    assert "<existing_tags>" not in P._tag_instruction([])

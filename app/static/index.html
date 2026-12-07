@@ -187,6 +187,8 @@
   .tnode > summary::before { content: "▸"; width: 10px; color: var(--muted); font-size: 11px; }
   .tnode[open] > summary::before { content: "▾"; }
   .tnode > summary:hover { background: var(--bg); }
+  .tnode > summary .tren { visibility: hidden; padding: 0 4px; font-size: 11px; }
+  .tnode > summary:hover .tren, .tnode > summary .tren:focus-visible { visibility: visible; }
   .tnode .tcount { margin-left: auto; font-weight: 500; font-size: 11px; color: var(--muted); background: var(--bg); border-radius: 99px; padding: 0 7px; }
   .tnode .tnode, .tnode > .item { margin-left: 12px; width: calc(100% - 12px); }
   .tnode > .item { padding: 6px 10px; }
@@ -600,7 +602,7 @@ function renderTagTree() {
       let node = root;
       parts.forEach((p, i) => {
         const key = parts.slice(0, i + 1).join("/").toLowerCase();
-        if (!node.children.has(key)) node.children.set(key, { key, name: p, children: new Map(), notes: new Set(), all: new Set() });
+        if (!node.children.has(key)) node.children.set(key, { key, name: p, full: parts.slice(0, i + 1).join("/"), children: new Map(), notes: new Set(), all: new Set() });
         node = node.children.get(key);
         node.all.add(n);
       });
@@ -610,7 +612,7 @@ function renderTagTree() {
   const branch = (node) => [...node.children.values()]
     .sort((a, b) => b.all.size - a.all.size || a.name.localeCompare(b.name))
     .map((c) => `<details class="tnode" data-key="${esc(c.key)}" ${openTags.has(c.key) ? "open" : ""}>
-      <summary><span>#${esc(c.name)}</span><span class="tcount">${c.all.size}</span></summary>
+      <summary><span>#${esc(c.name)}</span><span class="tcount">${c.all.size}</span><button class="btn ghost xs tren" data-tagren="${esc(c.full)}" title="이 태그 이름 바꾸기·합치기 (모든 노트)" aria-label="태그 이름 바꾸기">✏️</button></summary>
       ${branch(c)}${[...c.notes].map(noteItem).join("")}</details>`).join("");
   const none = untagged.length ? `<details class="tnode" data-key="__none" ${openTags.has("__none") ? "open" : ""}>
     <summary><span style="color:var(--muted)">태그 없음</span><span class="tcount">${untagged.length}</span></summary>
@@ -620,6 +622,28 @@ function renderTagTree() {
     ? `<div class="lgroup">🏷 태그<span>${root.children.size}</span></div>${body}`
     : `<div class="empty">아직 태그가 붙은 완료 노트가 없습니다.</div>`);
 }
+// 모든 노트에서 태그 이름 바꾸기. 이미 있는 태그 이름을 넣으면 그 태그로 합쳐진다
+async function renameTag(old) {
+  const others = [...new Set(allNotes.flatMap((n) => n.tags || []))].filter((t) => t.toLowerCase() !== old.toLowerCase());
+  const t = prompt(`태그 #${old} 의 새 이름 (모든 노트에 적용)\n\n이미 있는 태그 이름을 넣으면 그 태그로 합쳐집니다. 하위 태그(${old}/…)도 함께 바뀝니다.\n비우면 모든 노트에서 이 태그를 뺍니다.`, old);
+  if (t === null) return;
+  const name = t.trim().replace(/^#+/, "").trim();
+  if (name === old) return;
+  if (/[,，]/.test(name)) return alert("태그 이름에는 쉼표를 쓸 수 없습니다");
+  const target = others.find((x) => x.toLowerCase() === name.toLowerCase());
+  if (!name && !confirm(`모든 노트에서 #${old} 태그를 뺄까요?`)) return;
+  if (target && !confirm(`#${old} 를 이미 있는 #${target} 태그로 합칠까요?`)) return;
+  try {
+    const r = await api("/api/tags/rename", { method: "POST", body: JSON.stringify({ old, new: target || name }) });
+    if (searchTag && searchTag.toLowerCase() === old.toLowerCase()) searchTag = "";
+    toast({ kind: "ok", title: name ? `🏷 #${old} → #${r.new}` : `🏷 #${old} 태그를 뺐습니다`, body: `노트 ${r.changed}개를 고쳤습니다`, timeout: 5000 });
+    await loadList();
+    if (current && noteData && (noteData.tags || []).some((x) => x.toLowerCase() === old.toLowerCase() || x.toLowerCase().startsWith(old.toLowerCase() + "/"))) {
+      lastRender = ""; clearTimeout(pollTimer); refresh();
+    }
+  } catch (err) { alert(err.message); }
+}
+
 // 펼침 상태 기억 (toggle 이벤트는 버블링되지 않으므로 캡처 단계에서 받는다)
 $("list").addEventListener("toggle", (e) => {
   const d = e.target;
@@ -707,6 +731,8 @@ document.addEventListener("keydown", (e) => {
 });
 
 $("list").addEventListener("click", (e) => {
+  const r = e.target.closest("[data-tagren]");
+  if (r) { e.preventDefault(); e.stopPropagation(); renameTag(r.dataset.tagren); return; }
   const x = e.target.closest("[data-cancel]");
   if (x) { e.stopPropagation(); cancelJob(x.dataset.cancel); return; }
   const btn = e.target.closest(".item");
@@ -920,6 +946,7 @@ function renderNote(n) {
     n.summarized_at && presetLabel(n.preset) && `요약 관점: ${esc(presetLabel(n.preset))}`,
     `등록 ${n.created_at.replace("T", " ")}`,
     ...(n.tags || []).map((t) => `<span class="chip">#${esc(t)}</span>`),
+    `<button class="btn ghost xs" data-act="tags" title="태그 직접 고치기 (다시 요약해도 유지됩니다)">🏷 ${n.tags?.length ? "태그 수정" : "태그 추가"}</button>`,
   ].filter(Boolean).map((b) => `<span>${b}</span>`).join("");
   const srcNotes = n.note_ids?.length
     ? `<div class="srcnotes">묶은 노트: ${n.note_ids.map((id, i) => {
@@ -1054,6 +1081,16 @@ $("content").addEventListener("click", async (e) => {
         const t = prompt("새 제목", n.title);
         if (!t || t === n.title) return;
         await api(`/api/notes/${id}`, { method: "PATCH", body: JSON.stringify({ title: t }) });
+        break;
+      }
+      case "tags": {
+        const t = prompt("태그 (쉼표로 구분, 비우면 태그 없음)\n직접 고친 태그는 다시 요약해도 바뀌지 않습니다.\n여러 노트의 태그를 한꺼번에 바꾸거나 합치려면 🏷 태그 트리에서 태그 옆 ✏️를 누르세요.",
+          (n.tags || []).join(", "));
+        if (t === null) return;
+        const tags = t.split(/[,，]/).map((x) => x.trim().replace(/^#+/, "").trim()).filter(Boolean);
+        if (JSON.stringify(tags) === JSON.stringify(n.tags || [])) return;
+        await api(`/api/notes/${id}/tags`, { method: "PUT", body: JSON.stringify({ tags }) });
+        loadList();
         break;
       }
       case "delete":   // 휴지통으로 옮긴다 (되돌리기 가능하므로 확인창 대신 알림의 '되돌리기')

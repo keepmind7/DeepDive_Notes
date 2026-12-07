@@ -102,6 +102,15 @@ class TitleIn(BaseModel):
     title: str
 
 
+class TagsIn(BaseModel):
+    tags: list[str]
+
+
+class TagRenameIn(BaseModel):
+    old: str
+    new: str = ""
+
+
 class PresetIn(BaseModel):
     preset: str
 
@@ -299,6 +308,18 @@ def graph_chat_stream(body: ChatIn):
 def rename(nid: str, body: TitleIn):
     _get(nid)
     return pipeline.rename_note(nid, body.title)
+
+
+@app.put("/api/notes/{nid}/tags")
+def save_tags(nid: str, body: TagsIn):
+    _get(nid)
+    return pipeline.set_tags(nid, body.tags)
+
+
+@app.post("/api/tags/rename")
+def tag_rename(body: TagRenameIn):
+    """모든 노트에서 태그 이름 바꾸기 (이미 있는 이름이면 합치기, 빈 이름이면 빼기)."""
+    return pipeline.rename_tag(body.old, body.new)
 
 
 @app.delete("/api/notes/{nid}")
