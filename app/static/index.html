@@ -300,6 +300,17 @@
   .trow .tti b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .trow small { color: var(--muted); font-size: 12px; }
   .trow .btn { flex: none; }
+  .export { padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; font-size: 14px; }
+  .export p { margin: 0; }
+  .export .xdir { display: flex; flex-direction: column; gap: 4px; }
+  .export input[type=text] { padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 13px;
+    background: var(--bg); color: var(--ink); }
+  .export .xopts { display: flex; flex-direction: column; gap: 6px; }
+  .export .xopts small, .export .xdir small { color: var(--muted); }
+  .export .xres { padding: 10px 12px; border-radius: 8px; background: var(--bg); font-size: 13px; line-height: 1.6; }
+  .export .xres.err { color: var(--err); }
+  .export .xres code { word-break: break-all; }
+  .export .xhelp { margin: 0; padding-left: 18px; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
   .muted { color: var(--muted); font-size: 13px; }
 
   /* 답변 문장 → 원문 근거 */
@@ -657,6 +668,7 @@ $("list").addEventListener("toggle", (e) => {
 let qo = null;
 const QUICK_COMMANDS = [
   { cmd: true, title: "🕸 그래프 보기", run: () => showGraph() },
+  { cmd: true, title: "📤 Obsidian으로 내보내기", run: () => showExport() },
   { cmd: true, title: "🏷 태그 트리 보기", run: () => setNav("tags") },
   { cmd: true, title: "📊 주간 리포트 만들기", run: () => $("weeklyBtn").click() },
 ];
@@ -890,6 +902,7 @@ function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   if (h === "graph") showGraph(null);
   else if (h === "trash") showTrash();
+  else if (h === "export") showExport();
   else if (h) open(h);
   else showWelcome();
 }
@@ -1192,6 +1205,66 @@ async function renderTrash() {
 }
 
 // 휴지통에 있는 노트의 주소(#id)를 열었을 때 (그래프 채팅의 출처 링크·이전 기록 등)
+// ---------- Obsidian 내보내기 ----------
+// 완료 노트를 Obsidian 보관함 폴더에 Markdown 파일로 쓴다 (한 방향). 폴더·선택은 서버가 기억한다
+function exportResultHtml(r, previous) {
+  const bits = [`노트 ${r.notes}개`, r.extracts && `원문 ${r.extracts}개`, r.chats && `채팅이 있는 노트 ${r.chats}개`,
+    r.graph_chat && "노트 전체 채팅"].filter(Boolean).join(" · ");
+  return `${previous ? `마지막 내보내기 (${fmtWhen(r.at)})` : "✅ 내보냈습니다"}: ${bits}<br>
+    새로 쓰거나 고친 파일 ${r.written}개 · 지운 파일 ${r.removed}개<br><code>${esc(r.folder)}</code>`;
+}
+
+async function showExport() {
+  leaveGraph(); endMemoEdit();
+  current = null; noteData = null; lastRender = ""; clearTimeout(pollTimer); setSwitching(false);
+  setHash("export");
+  $("chat").hidden = true;
+  $("content").innerHTML = `<div class="ghead"><h1>📤 Obsidian으로 내보내기</h1></div>
+    <section class="card export" id="exportBody"><div class="empty">불러오는 중…</div></section>`;
+  loadList();   // 목록의 선택 표시 해제
+  let s;
+  try { s = await api("/api/export/obsidian"); }
+  catch (err) { if ($("exportBody")) $("exportBody").innerHTML = `<div class="xres err">${esc(err.message)}</div>`; return; }
+  if (location.hash !== "#export" || !$("exportBody")) return;
+  $("exportBody").innerHTML = `
+    <p>요약이 있는 노트마다 Markdown 파일 하나를 만듭니다. 태그·메모 링크·묶음 연결이 함께 들어가서 Obsidian의 그래프·백링크·태그 검색으로 볼 수 있습니다.</p>
+    <label class="xdir"><b>보관함 폴더</b><input id="xDir" type="text" value="${esc(s.dir)}" spellcheck="false" autocomplete="off">
+      <small>이 폴더 안의 <code>DeepDive</code> 폴더에 씁니다. Obsidian에서 <b>폴더를 보관함으로 열기</b>로 이 폴더를 고르세요. 이미 쓰는 보관함 폴더를 넣어도 됩니다.</small></label>
+    <div class="xopts">
+      <label><input type="checkbox" id="xExtract" ${s.extract ? "checked" : ""}> 원문 추출본 포함 <small>— <code>DeepDive/원문/</code>에 따로 저장, 노트에서 링크</small></label>
+      <label><input type="checkbox" id="xNoteChat" ${s.note_chat ? "checked" : ""}> 노트별 채팅 포함 <small>— 각 노트 맨 아래에 접힌 상태로</small></label>
+      <label><input type="checkbox" id="xGraphChat" ${s.graph_chat ? "checked" : ""}> 노트 전체(그래프) 채팅 포함 <small>— <code>DeepDive/노트 전체 채팅.md</code></small></label>
+    </div>
+    <div><button class="btn" id="xRun">📤 내보내기</button></div>
+    <div class="xres" id="xResult" ${s.last ? "" : "hidden"}>${s.last ? exportResultHtml(s.last, true) : ""}</div>
+    <ul class="xhelp">
+      <li>한 방향입니다. Obsidian에서 고친 내용은 앱으로 돌아오지 않고, 다음에 내보낼 때 덮어써집니다. 메모는 앱에서 쓰세요.</li>
+      <li>다시 내보내면 바뀐 파일만 고쳐 쓰고, 앱에서 지운 노트·체크를 끈 항목의 파일은 지웁니다. 보관함에 직접 만든 파일은 건드리지 않습니다.</li>
+      <li>Obsidian 태그에는 띄어쓰기를 쓸 수 없어 <code>Claude Code</code>는 <code>#Claude_Code</code>가 됩니다.</li>
+      <li>그래프에서 원문 파일을 숨기려면 Obsidian 그래프 필터에 <code>-path:원문</code>을 넣으세요.</li>
+      <li>내보낸 파일에는 노트 내용이 그대로 들어 있습니다. 공개 저장소·공유 폴더에 올리지 마세요.</li>
+    </ul>`;
+  $("xRun").addEventListener("click", runExport);
+}
+
+async function runExport() {
+  const b = $("xRun"), out = $("xResult");
+  b.disabled = true; b.textContent = "내보내는 중…";
+  try {
+    const r = await api("/api/export/obsidian", { method: "POST", body: JSON.stringify({
+      dir: $("xDir").value, extract: $("xExtract").checked, note_chat: $("xNoteChat").checked, graph_chat: $("xGraphChat").checked }) });
+    if (!$("xResult")) return;
+    out.className = "xres"; out.innerHTML = exportResultHtml(r, false);
+    $("xDir").value = r.dir;
+  } catch (err) {
+    if (!$("xResult")) return;
+    out.className = "xres err"; out.textContent = err.message;
+  } finally {
+    out.hidden = false;
+    b.disabled = false; b.textContent = "📤 내보내기";
+  }
+}
+
 function showTrashedNote(id) {
   noteData = null; setSwitching(false); clearTimeout(pollTimer); endMemoEdit();
   $("chat").hidden = true;
@@ -1566,10 +1639,12 @@ async function showGraph(focusId = current) {
         <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" class="lg-ref"/></svg>설명·댓글 링크</span>
       </div>
       <div class="gopts"><span id="gStats"></span>
-        <label><input type="checkbox" id="gTags" ${showTags ? "checked" : ""}> 태그 표시</label></div></div>
+        <label><input type="checkbox" id="gTags" ${showTags ? "checked" : ""}> 태그 표시</label>
+        <button class="btn ghost xs" id="gExport" title="노트를 Obsidian 보관함(Markdown 파일)으로 내보내 다른 곳에서 보기">📤 Obsidian으로 내보내기</button></div></div>
     <div class="gwrap" id="gwrap"><div class="empty">불러오는 중…</div></div>
     <div class="ghint">노드를 누르면 노트가 열리고, 태그를 누르면 왼쪽 목록이 그 태그로 걸러집니다 · 끌어서 옮기기 · 휠로 확대·축소 · 오른쪽 채팅에 물으면 관련 노트를 찾아 <b style="color:var(--warn)">테두리</b>로 표시합니다</div>`;
   graphRO.observe($("gwrap"));
+  $("gExport").addEventListener("click", () => showExport());
   $("gTags").addEventListener("change", (e) => { localStorage.setItem("graphTags", e.target.checked ? "1" : "0"); drawGraph(); });
   loadList();   // 목록의 선택 표시 해제
   try {

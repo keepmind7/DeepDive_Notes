@@ -1084,3 +1084,68 @@ def test_summary_reuses_existing_tags(notes_dir, monkeypatch):
     assert "<existing_tags>\nMCP, 에이전트, 업무 자동화\n</existing_tags>" in sent["prompt"]
     assert P.read_meta(nid)["tags"] == ["MCP", "업무 자동화", "새태그", "에이전트"]   # 기존 표기로 맞춤
     assert "<existing_tags>" not in P._tag_instruction([])
+
+
+
+def test_obsidian_export(notes_dir, tmp_path_factory):
+    from app import export_obsidian as X
+    v = make_note(kind="video", url="https://www.youtube.com/watch?v=abcdefghijk", title="영상: 에이전트 #1 [정리]",
+                  status="done", tags=["Claude Code", "AI/RAG", "CLAUDE.md", "2026"], duration=788)["id"]
+    a = _done_note(notes_dir, "기사 글", "기사 본문 [00:10]", tags=["에이전트"])
+    (notes_dir / v / "summary.md").write_text("## 핵심\n- 준비가 중요 [04:12]\n- 이미 링크 [01:00](https://x.y)\n```\n[00:05]\n```", encoding="utf-8")
+    (notes_dir / v / "extract.md").write_text("# 원문\n[00:01] 시작", encoding="utf-8")
+    P.save_memo(v, f"[[{a}|기사]] 참고, [[없는노트]]도\n| 표 | [[{a}|기사]] |")
+    (notes_dir / v / "chat.jsonl").write_text(
+        '{"role":"user","content":"질문?","at":"2026-12-07T10:00:00"}\n{"role":"assistant","content":"답 [02:00]"}\n', encoding="utf-8")
+    (notes_dir / "_graph_chat.jsonl").write_text(
+        f'{{"role":"user","content":"전체 질문"}}\n{{"role":"assistant","content":"[[{v}|영상]] 참고"}}\n', encoding="utf-8")
+    run = make_note(kind="article", url="https://e.com/run", title="처리 중", status="running")["id"]
+    bun = make_note(kind="bundle", title="비교", status="done", note_ids=[v, a])["id"]
+    (notes_dir / bun / "summary.md").write_text(f"[[{a}|기사 | 부제]] 비교", encoding="utf-8")
+
+    vault = tmp_path_factory.mktemp("vault")   # notes 폴더(=tmp_path) 밖
+    root = vault / "DeepDive"
+    root.mkdir(parents=True)
+    (root / "내 파일.md").write_text("사용자가 만든 파일", encoding="utf-8")
+    r = X.export(str(vault), extract=True, note_chat=True, graph_chat=True)
+    assert (r["notes"], r["extracts"], r["chats"], r["graph_chat"]) == (3, 2, 1, True)
+    vname = "영상 에이전트 1 정리"
+    vt = (root / f"{vname}.md").read_text(encoding="utf-8")
+    assert 'deepdive_id: "' + v + '"' in vt and 'aliases:\n  - "영상: 에이전트 #1 [정리]"' in vt
+    assert '  - "Claude_Code"\n  - "AI/RAG"\n  - "CLAUDE-md"\n  - "_2026"' in vt
+    assert 'duration: "13:08"' in vt
+    assert "[04:12](https://www.youtube.com/watch?v=abcdefghijk&t=252s)" in vt
+    assert "[01:00](https://x.y)" in vt and "```\n[00:05]\n```" in vt       # 이미 링크·코드는 그대로
+    assert "> [!note] ✍️ 내 메모\n> [[기사 글|기사]] 참고, 없는노트도" in vt
+    assert "> | 표 | [[기사 글\\|기사]] |" in vt                                # 표 안의 | 이스케이프
+    assert "> [!quote]- 💬 채팅 기록 (질문 1개)" in vt and "[02:00](https://www.youtube.com/watch?v=abcdefghijk&t=120s)" in vt
+    assert f"[[{vname} (원문)|원문 추출본]]" in vt
+    et = (root / "원문" / f"{vname} (원문).md").read_text(encoding="utf-8")
+    assert f"[[{vname}]]" in et and "[00:01](https://www.youtube.com/watch?v=abcdefghijk&t=1s)" in et
+    at = (root / "기사 글.md").read_text(encoding="utf-8")
+    assert "[00:10]" not in at or "youtube" not in at                         # 영상이 아니면 시각 링크 없음
+    gt = (root / "노트 전체 채팅.md").read_text(encoding="utf-8")
+    assert "> [!question] 질문" in gt and f"[[{vname}|영상]] 참고" in gt
+    assert not (root / "처리 중.md").exists()
+    bt = (root / "비교.md").read_text(encoding="utf-8")
+    assert f"- 묶은 노트: [[{vname}]] · [[기사 글]]" in bt and "[[기사 글|기사 ｜ 부제]] 비교" in bt
+
+    # 다시 내보내기: 바뀐 것만 쓰고, 지운 노트·끈 항목은 지우고, 사용자 파일은 그대로
+    r2 = X.export(str(vault), extract=True, note_chat=True, graph_chat=True)
+    assert r2["written"] == 0 and r2["removed"] == 0
+    P.delete_note(a)
+    P.rename_note(v, "새 제목")
+    r3 = X.export(str(vault), extract=False, note_chat=False, graph_chat=False)
+    names = sorted(str(p.relative_to(root)) for p in root.rglob("*.md"))
+    assert names == ["내 파일.md", "비교.md", "새 제목.md"] and r3["removed"] == 5
+    assert "기사" in (root / "새 제목.md").read_text(encoding="utf-8")         # 지운 노트 링크는 글자만
+    assert "[[기사 글" not in (root / "새 제목.md").read_text(encoding="utf-8")
+    assert X.settings()["dir"] == str(vault.resolve()) and X.settings()["extract"] is False
+    _ = run
+
+
+def test_obsidian_export_refuses_app_folders(notes_dir):
+    from app import config
+    c = client()
+    for bad in [str(config.ROOT), str(config.ROOT / "export"), str(notes_dir / "x"), "relative/path", ""]:
+        assert c.post("/api/export/obsidian", json={"dir": bad}).status_code == 400, bad

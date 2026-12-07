@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, pipeline, usage
+from . import config, export_obsidian, pipeline, usage
 
 STATIC = Path(__file__).parent / "static"
 
@@ -100,6 +100,13 @@ class ReportIn(BaseModel):
 
 class TitleIn(BaseModel):
     title: str
+
+
+class ExportIn(BaseModel):
+    dir: str
+    extract: bool = True
+    note_chat: bool = False
+    graph_chat: bool = False
 
 
 class TagsIn(BaseModel):
@@ -308,6 +315,17 @@ def graph_chat_stream(body: ChatIn):
 def rename(nid: str, body: TitleIn):
     _get(nid)
     return pipeline.rename_note(nid, body.title)
+
+
+@app.get("/api/export/obsidian")
+def export_settings():
+    """마지막으로 쓴 폴더·선택과 결과."""
+    return export_obsidian.settings()
+
+
+@app.post("/api/export/obsidian")
+def export_run(body: ExportIn):
+    return export_obsidian.export(body.dir, extract=body.extract, note_chat=body.note_chat, graph_chat=body.graph_chat)
 
 
 @app.put("/api/notes/{nid}/tags")
