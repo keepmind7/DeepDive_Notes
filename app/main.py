@@ -104,6 +104,8 @@ class TitleIn(BaseModel):
 
 class ExportIn(BaseModel):
     dir: str
+    sub: str = "DeepDive"
+    index: bool = True
     extract: bool = True
     note_chat: bool = False
     graph_chat: bool = False
@@ -325,7 +327,18 @@ def export_settings():
 
 @app.post("/api/export/obsidian")
 def export_run(body: ExportIn):
-    return export_obsidian.export(body.dir, extract=body.extract, note_chat=body.note_chat, graph_chat=body.graph_chat)
+    return export_obsidian.export(body.dir, sub=body.sub, extract=body.extract, note_chat=body.note_chat,
+                                  graph_chat=body.graph_chat, index=body.index)
+
+
+class PickIn(BaseModel):
+    dir: str = ""
+
+
+@app.post("/api/export/pick-folder")
+def export_pick_folder(body: PickIn):
+    """이 컴퓨터에 Windows 폴더 선택 창을 띄운다 (localhost 전용 앱이라 가능). 취소하면 dir = null."""
+    return {"dir": export_obsidian.pick_folder(body.dir)}
 
 
 @app.put("/api/notes/{nid}/tags")

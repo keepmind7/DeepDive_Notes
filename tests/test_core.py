@@ -1129,15 +1129,26 @@ def test_obsidian_export(notes_dir, tmp_path_factory):
     assert not (root / "처리 중.md").exists()
     bt = (root / "비교.md").read_text(encoding="utf-8")
     assert f"- 묶은 노트: [[{vname}]] · [[기사 글]]" in bt and "[[기사 글|기사 ｜ 부제]] 비교" in bt
+    # 총괄 문서: 관계도·직접 연결·태그·전체 목록
+    it = (root / "00 DeepDive 총괄.md").read_text(encoding="utf-8")
+    assert it.startswith('---\ndeepdive_id: "index"\n---') and "노트 3개 · 직접 연결 3개" in it
+    assert "```mermaid\ngraph LR" in it and "internal-link;" in it and f'["{vname}"]' in it
+    assert "-->|묶음|" in it and "-->|메모|" in it
+    assert f"- [[비교]] → 묶은 노트: [[{vname}]] · [[기사 글]]" in it
+    assert f"- [[{vname}]] → 메모에서 링크: [[기사 글]]" in it
+    assert "한 노트에만 있는 태그:" in it and "#Claude_Code" in it and "#AI/RAG" in it
+    assert "| [[비교]] | 묶음 |" in it and "[[노트 전체 채팅]]" in it
+    assert f"- [[{vname}]]\n  - 연결: → [[기사 글]] (메모) · ← [[비교]] (묶음)" in it
+    assert r["index"] is True
 
     # 다시 내보내기: 바뀐 것만 쓰고, 지운 노트·끈 항목은 지우고, 사용자 파일은 그대로
     r2 = X.export(str(vault), extract=True, note_chat=True, graph_chat=True)
     assert r2["written"] == 0 and r2["removed"] == 0
     P.delete_note(a)
     P.rename_note(v, "새 제목")
-    r3 = X.export(str(vault), extract=False, note_chat=False, graph_chat=False)
+    r3 = X.export(str(vault), extract=False, note_chat=False, graph_chat=False, index=False)
     names = sorted(str(p.relative_to(root)) for p in root.rglob("*.md"))
-    assert names == ["내 파일.md", "비교.md", "새 제목.md"] and r3["removed"] == 5
+    assert names == ["내 파일.md", "비교.md", "새 제목.md"] and r3["removed"] == 6
     assert "기사" in (root / "새 제목.md").read_text(encoding="utf-8")         # 지운 노트 링크는 글자만
     assert "[[기사 글" not in (root / "새 제목.md").read_text(encoding="utf-8")
     assert X.settings()["dir"] == str(vault.resolve()) and X.settings()["extract"] is False
@@ -1149,3 +1160,44 @@ def test_obsidian_export_refuses_app_folders(notes_dir):
     c = client()
     for bad in [str(config.ROOT), str(config.ROOT / "export"), str(notes_dir / "x"), "relative/path", ""]:
         assert c.post("/api/export/obsidian", json={"dir": bad}).status_code == 400, bad
+
+
+
+def test_obsidian_export_location(notes_dir, tmp_path_factory, monkeypatch):
+    """하위 폴더를 바꾸거나 비울 수 있고, 위치가 바뀌면 예전 위치를 알려 준다. 폴더 선택 창 결과를 돌려준다."""
+    from app import export_obsidian as X
+    a = _done_note(notes_dir, "글 하나", "본문", tags=["공통"])
+    b = _done_note(notes_dir, "글 둘", "본문", tags=["공통"])
+    _done_note(notes_dir, "외톨이", "본문")
+    vault = tmp_path_factory.mktemp("vault2")
+    c = client()
+
+    r = c.post("/api/export/obsidian", json={"dir": str(vault), "sub": "자료\\딥다이브"}).json()
+    assert r["sub"] == "자료/딥다이브" and r["folder"] == str(vault.resolve() / "자료" / "딥다이브")
+    it = (vault / "자료" / "딥다이브" / "00 DeepDive 총괄.md").read_text(encoding="utf-8")
+    assert "#공통 (2) — " in it and "[[글 하나]]" in it and "아직 직접 연결된 노트가 없습니다" in it
+    assert "## 🧩 아직 다른 노트와 이어지지 않은 노트\n\n[[외톨이]]" in it
+    assert "- [[글 하나]]\n  - 비슷한 노트: [[글 둘]] (#공통)" in it
+    assert X.settings()["sub"] == "자료/딥다이브" and "prev_folder" not in r
+
+    # 하위 폴더를 비우면 고른 폴더에 바로 쓰고, 예전 위치를 알려 준다 (예전 파일은 그대로)
+    (vault / "깊은" / "곳").mkdir(parents=True)
+    (vault / "깊은" / "곳" / "x.md").write_text('---\ndeepdive_id: "zz"\n---\n', encoding="utf-8")
+    r2 = c.post("/api/export/obsidian", json={"dir": str(vault), "sub": ""}).json()
+    assert (vault / "글 하나.md").exists() and r2["prev_folder"] == r["folder"]
+    assert (vault / "자료" / "딥다이브" / "글 하나.md").exists()
+    assert (vault / "깊은" / "곳" / "x.md").exists()          # 더 깊은 폴더는 살피지도 지우지도 않음
+
+    for bad in ["../위", "a/..", "a:b", "con", "끝."]:
+        assert c.post("/api/export/obsidian", json={"dir": str(vault), "sub": bad}).status_code == 400, bad
+    assert c.post("/api/export/obsidian", json={"dir": "C:\\", "sub": ""}).status_code == 400
+
+    class R:
+        returncode, stdout = 0, '"C:/폴더/고른 곳"\n'
+    monkeypatch.setattr(X.subprocess, "run", lambda *a, **k: R())
+    assert c.post("/api/export/pick-folder", json={"dir": str(vault)}).json() == {"dir": "C:\\폴더\\고른 곳"}
+    R.stdout = '""\n'
+    assert c.post("/api/export/pick-folder", json={}).json() == {"dir": None}   # 취소
+    R.returncode = 1
+    assert c.post("/api/export/pick-folder", json={}).status_code == 400
+    _ = (a, b)

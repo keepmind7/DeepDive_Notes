@@ -306,6 +306,10 @@
   .export input[type=text] { padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 13px;
     background: var(--bg); color: var(--ink); }
   .export .xopts { display: flex; flex-direction: column; gap: 6px; }
+  .export .xpick { display: flex; gap: 6px; }
+  .export .xpick input { flex: 1; min-width: 0; }
+  .export .xsub { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .export .xsub input { width: 200px; }
   .export .xopts small, .export .xdir small { color: var(--muted); }
   .export .xres { padding: 10px 12px; border-radius: 8px; background: var(--bg); font-size: 13px; line-height: 1.6; }
   .export .xres.err { color: var(--err); }
@@ -1205,14 +1209,31 @@ async function renderTrash() {
     : `<div class="empty">휴지통이 비어 있습니다.</div>`;
 }
 
-// 휴지통에 있는 노트의 주소(#id)를 열었을 때 (그래프 채팅의 출처 링크·이전 기록 등)
 // ---------- Obsidian 내보내기 ----------
 // 완료 노트를 Obsidian 보관함 폴더에 Markdown 파일로 쓴다 (한 방향). 폴더·선택은 서버가 기억한다
 function exportResultHtml(r, previous) {
-  const bits = [`노트 ${r.notes}개`, r.extracts && `원문 ${r.extracts}개`, r.chats && `채팅이 있는 노트 ${r.chats}개`,
-    r.graph_chat && "노트 전체 채팅"].filter(Boolean).join(" · ");
+  const bits = [`노트 ${r.notes}개`, r.index && "총괄 문서", r.extracts && `원문 ${r.extracts}개`,
+    r.chats && `채팅이 있는 노트 ${r.chats}개`, r.graph_chat && "노트 전체 채팅"].filter(Boolean).join(" · ");
   return `${previous ? `마지막 내보내기 (${fmtWhen(r.at)})` : "✅ 내보냈습니다"}: ${bits}<br>
-    새로 쓰거나 고친 파일 ${r.written}개 · 지운 파일 ${r.removed}개<br><code>${esc(r.folder)}</code>`;
+    새로 쓰거나 고친 파일 ${r.written}개 · 지운 파일 ${r.removed}개<br><code>${esc(r.folder)}</code>
+    ${!previous && r.prev_folder ? `<br>⚠️ 위치가 바뀌었습니다. 예전 위치 <code>${esc(r.prev_folder)}</code>에 내보낸 파일은 지우지 않았습니다. 필요 없으면 직접 지우세요.` : ""}`;
+}
+
+// 고른 폴더 + 하위 폴더 = 실제로 쓰는 곳 (서버와 같은 규칙으로 미리 보여 주기만 한다)
+function exportWhere() {
+  const dir = $("xDir").value.trim().replace(/^"|"$/g, "").replace(/[\\/]+$/, "");
+  const sub = $("xSub").value.split(/[\\/]/).map((x) => x.trim()).filter(Boolean).join("\\");
+  $("xWhere").textContent = dir ? (sub ? `${dir}\\${sub}` : dir) : "(폴더를 고르세요)";
+}
+
+async function pickExportFolder() {
+  const b = $("xPick");
+  b.disabled = true; b.textContent = "선택 창을 열었습니다…";
+  try {
+    const r = await api("/api/export/pick-folder", { method: "POST", body: JSON.stringify({ dir: $("xDir").value }) });
+    if (r.dir && $("xDir")) { $("xDir").value = r.dir; exportWhere(); }
+  } catch (err) { toast({ kind: "err", title: "폴더 선택 창", body: err.message }); }
+  finally { if ($("xPick")) { b.disabled = false; b.textContent = "📁 찾아보기"; } }
 }
 
 async function showExport() {
@@ -1229,12 +1250,17 @@ async function showExport() {
   if (location.hash !== "#export" || !$("exportBody")) return;
   $("exportBody").innerHTML = `
     <p>요약이 있는 노트마다 Markdown 파일 하나를 만듭니다. 태그·메모 링크·묶음 연결이 함께 들어가서 Obsidian의 그래프·백링크·태그 검색으로 볼 수 있습니다.</p>
-    <label class="xdir"><b>보관함 폴더</b><input id="xDir" type="text" value="${esc(s.dir)}" spellcheck="false" autocomplete="off">
-      <small>이 폴더 안의 <code>DeepDive</code> 폴더에 씁니다. Obsidian에서 <b>폴더를 보관함으로 열기</b>로 이 폴더를 고르세요. 이미 쓰는 보관함 폴더를 넣어도 됩니다.</small></label>
+    <div class="xdir"><b>내보낼 위치</b>
+      <div class="xpick"><input id="xDir" type="text" value="${esc(s.dir)}" spellcheck="false" autocomplete="off" aria-label="내보낼 폴더">
+        <button class="btn ghost sm" id="xPick" type="button" title="이 컴퓨터에 폴더 선택 창을 띄웁니다">📁 찾아보기</button></div>
+      <label class="xsub">하위 폴더 <input id="xSub" type="text" value="${esc(s.sub ?? "DeepDive")}" placeholder="비우면 위 폴더에 바로" spellcheck="false" autocomplete="off"></label>
+      <small>실제로 쓰는 곳: <code id="xWhere"></code></small>
+      <small>Obsidian에서 <b>폴더를 보관함으로 열기</b>로 위 폴더를 고르세요. 이미 쓰는 보관함 폴더를 골라도 됩니다 (하위 폴더에만 씁니다).</small></div>
     <div class="xopts">
-      <label><input type="checkbox" id="xExtract" ${s.extract ? "checked" : ""}> 원문 추출본 포함 <small>— <code>DeepDive/원문/</code>에 따로 저장, 노트에서 링크</small></label>
+      <label><input type="checkbox" id="xIndex" ${s.index !== false ? "checked" : ""}> 총괄 문서 포함 <small>— <code>00 DeepDive 총괄.md</code>: 관계도·직접 연결·태그로 이어진 노트·전체 목록</small></label>
+      <label><input type="checkbox" id="xExtract" ${s.extract ? "checked" : ""}> 원문 추출본 포함 <small>— <code>원문/</code> 폴더에 따로 저장, 노트에서 링크</small></label>
       <label><input type="checkbox" id="xNoteChat" ${s.note_chat ? "checked" : ""}> 노트별 채팅 포함 <small>— 각 노트 맨 아래에 접힌 상태로</small></label>
-      <label><input type="checkbox" id="xGraphChat" ${s.graph_chat ? "checked" : ""}> 노트 전체(그래프) 채팅 포함 <small>— <code>DeepDive/노트 전체 채팅.md</code></small></label>
+      <label><input type="checkbox" id="xGraphChat" ${s.graph_chat ? "checked" : ""}> 노트 전체(그래프) 채팅 포함 <small>— <code>노트 전체 채팅.md</code></small></label>
     </div>
     <div><button class="btn" id="xRun">📤 내보내기</button></div>
     <div class="xres" id="xResult" ${s.last ? "" : "hidden"}>${s.last ? exportResultHtml(s.last, true) : ""}</div>
@@ -1242,10 +1268,15 @@ async function showExport() {
       <li>한 방향입니다. Obsidian에서 고친 내용은 앱으로 돌아오지 않고, 다음에 내보낼 때 덮어써집니다. 메모는 앱에서 쓰세요.</li>
       <li>다시 내보내면 바뀐 파일만 고쳐 쓰고, 앱에서 지운 노트·체크를 끈 항목의 파일은 지웁니다. 보관함에 직접 만든 파일은 건드리지 않습니다.</li>
       <li>Obsidian 태그에는 띄어쓰기를 쓸 수 없어 <code>Claude Code</code>는 <code>#Claude_Code</code>가 됩니다.</li>
-      <li>그래프에서 원문 파일을 숨기려면 Obsidian 그래프 필터에 <code>-path:원문</code>을 넣으세요.</li>
+      <li>그래프에서 원문 파일·총괄 문서를 숨기려면 Obsidian 그래프 필터에 <code>-path:원문 -file:총괄</code>을 넣으세요.</li>
+      <li>위치를 바꿔 내보내면 예전 위치의 파일은 그대로 남습니다.</li>
       <li>내보낸 파일에는 노트 내용이 그대로 들어 있습니다. 공개 저장소·공유 폴더에 올리지 마세요.</li>
     </ul>`;
   $("xRun").addEventListener("click", runExport);
+  $("xPick").addEventListener("click", pickExportFolder);
+  $("xDir").addEventListener("input", exportWhere);
+  $("xSub").addEventListener("input", exportWhere);
+  exportWhere();
 }
 
 async function runExport() {
@@ -1253,10 +1284,11 @@ async function runExport() {
   b.disabled = true; b.textContent = "내보내는 중…";
   try {
     const r = await api("/api/export/obsidian", { method: "POST", body: JSON.stringify({
-      dir: $("xDir").value, extract: $("xExtract").checked, note_chat: $("xNoteChat").checked, graph_chat: $("xGraphChat").checked }) });
+      dir: $("xDir").value, sub: $("xSub").value, index: $("xIndex").checked, extract: $("xExtract").checked,
+      note_chat: $("xNoteChat").checked, graph_chat: $("xGraphChat").checked }) });
     if (!$("xResult")) return;
     out.className = "xres"; out.innerHTML = exportResultHtml(r, false);
-    $("xDir").value = r.dir;
+    $("xDir").value = r.dir; $("xSub").value = r.sub; exportWhere();
   } catch (err) {
     if (!$("xResult")) return;
     out.className = "xres err"; out.textContent = err.message;
@@ -1266,6 +1298,7 @@ async function runExport() {
   }
 }
 
+// 휴지통에 있는 노트의 주소(#id)를 열었을 때 (그래프 채팅의 출처 링크·이전 기록 등)
 function showTrashedNote(id) {
   noteData = null; setSwitching(false); clearTimeout(pollTimer); endMemoEdit();
   $("chat").hidden = true;
