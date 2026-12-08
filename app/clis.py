@@ -30,6 +30,11 @@ def _env() -> dict:
     for key in _REMOVE_ENV:
         env.pop(key, None)
     env["PYTHONUTF8"] = "1"
+    # agy는 실행될 때 마지막 업데이트 확인 후 15분이 지났으면 업데이트 확인 프로세스를 따로 띄우는데,
+    # 이 프로세스가 새 콘솔을 만들어 검은 창이 잠깐 떴다 사라진다 (CREATE_NO_WINDOW로도 못 막음).
+    # 앱이 띄우는 agy에서는 끈다. 값은 소문자 "true"여야 한다 ("1"·"TRUE"는 무시됨, agy 1.5.26에서 확인).
+    # agy 업데이트는 터미널에서 agy를 직접 실행하면 평소대로 된다.
+    env.setdefault("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
     return env
 
 
