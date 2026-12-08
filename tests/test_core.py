@@ -456,6 +456,36 @@ def test_chat_scope_selects_rules(notes_dir, monkeypatch, scope, has, lacks):
     assert seen["system"].count("[표기 규칙") == 1
 
 
+def test_long_note_chat_sends_relevant_passages(notes_dir, monkeypatch):
+    """추출본이 NOTE_CHAT_MAX_CHARS보다 길면 질문과 관련된 문단만 보내고 요약을 함께 보낸다. 짧으면 전체."""
+    monkeypatch.setattr(config, "NOTE_CHAT_MAX_CHARS", 3000)
+    nid = make_note()["id"]
+    filler = "\n\n".join(f"## 구간 {i}\n\n" + "관계없는 이야기 " * 40 for i in range(30))
+    extract = f"{filler}\n\n## 결론\n\n벡터 검색은 임베딩으로 비슷한 문서를 찾는다.\n\n{filler}"
+    (notes_dir / nid / "extract.md").write_text(extract, encoding="utf-8")
+    (notes_dir / nid / "summary.md").write_text("요약: 검색 이야기", encoding="utf-8")
+    seen = []
+
+    def fake_stream(prompt, *, cwd, system, timeout, on_start):
+        seen.append(prompt)
+        yield {"result": "답"}
+    monkeypatch.setattr(P, "stream_claude", fake_stream)
+    list(P.chat_stream(nid, "벡터 검색은 어떻게 동작해?"))
+    sent = seen[-1]
+    assert len(extract) > 20000 and len(sent) < 5000
+    assert "벡터 검색은 임베딩으로" in sent and "## 결론" in sent and "<summary>" in sent and "요약: 검색 이야기" in sent
+    assert "질문과 관련된 부분만" in sent and "…(앞부분 생략)…" in sent and "관계없는 이야기 " * 40 not in sent[sent.index("<source>"):][:200]
+
+    # 이어지는 질문("더 자세히")은 앞 질문의 낱말로 찾는다
+    list(P.chat_stream(nid, "더 자세히 알려줘"))
+    assert "벡터 검색은 임베딩으로" in seen[-1]
+
+    # 짧은 추출본은 전체를 그대로 (요약 없이)
+    monkeypatch.setattr(config, "NOTE_CHAT_MAX_CHARS", 10 ** 6)
+    list(P.chat_stream(nid, "질문"))
+    assert extract in seen[-1] and "<summary>" not in seen[-1]
+
+
 def test_chat_api_rejects_unknown_scope(notes_dir):
     nid = make_note()["id"]
     r = client().post(f"/api/notes/{nid}/chat/stream", json={"message": "q", "scope": "web"})
@@ -934,6 +964,56 @@ def test_pdf_picture_page_failure_is_marked(notes_dir, monkeypatch):
     assert "## [p.1]" in out and not (d / "pdfpages.pdf").exists()
 
 
+def _scanned_pdf_note(notes_dir, n=3):
+    """글자 층이 없는(그림만 있는) n쪽 PDF → 문서 전체를 Gemini로 읽는 경로."""
+    fitz = pytest.importorskip("fitz")
+    doc = fitz.open()
+    for _ in range(n):
+        doc.new_page().draw_rect(fitz.Rect(100, 100, 300, 300), color=(1, 0, 0), fill=(0, 0, 1))
+    meta = P.create_file_note("scan.pdf", base64.b64encode(doc.tobytes()).decode())
+    return meta["id"], notes_dir / meta["id"]
+
+
+def test_scanned_pdf_rereads_only_missing_pages(notes_dir, monkeypatch):
+    """전체 분석 결과에서 빠진 쪽(p.2)은 그 쪽만 다시 읽는다. 예전에는 3쪽 중 2쪽만 와도 성공 처리됐다."""
+    nid, d = _scanned_pdf_note(notes_dir)
+    calls = []
+
+    def fake_agy(prompt, cwd, **kw):
+        from pypdf import PdfReader
+        if "빠진 쪽만" in prompt:
+            calls.append(("retry", len(PdfReader(Path(cwd) / "pdfpages.pdf").pages), "1쪽 = 원본 p.2" in prompt))
+            return "## [p.2] 둘째\n\n둘째 쪽 글"
+        calls.append(("full",))
+        return "서두\n\n## [p.1] 첫째\n\n첫째 쪽 글\n\n## [p.3] 셋째\n\n셋째 쪽 글\n\n## [p.9] 없는 쪽\n\n환각"
+    monkeypatch.setattr(P, "run_agy", fake_agy)
+    out = P._process_pdf(nid, d, P.read_meta(nid))
+    assert calls == [("full",), ("retry", 1, True)]
+    assert "총 3쪽 중 3쪽 판독 · p.2 다시 읽기" in out and "판독 못 함" not in out
+    assert out.index("## [p.1]") < out.index("## [p.2]") < out.index("## [p.3]") and "둘째 쪽 글" in out
+    assert "[p.9]" not in out and "서두" in out and not (d / "pdfpages.pdf").exists()
+
+
+def test_scanned_pdf_marks_pages_still_missing(notes_dir, monkeypatch):
+    nid, d = _scanned_pdf_note(notes_dir)
+
+    def fake_agy(prompt, cwd, **kw):
+        if "빠진 쪽만" in prompt:
+            raise RuntimeError("Gemini 한도")
+        return "## [p.1]\n\n첫째\n\n## [p.3]\n\n셋째"
+    monkeypatch.setattr(P, "run_agy", fake_agy)
+    out = P._process_pdf(nid, d, P.read_meta(nid))
+    assert "총 3쪽 중 2쪽 판독 · p.2 다시 읽기 · p.2 판독 못 함 (다시 읽기 실패: Gemini 한도)" in out
+    assert "## [p.2]\n\n[판독 불가: 문서 분석 결과에 이 쪽이 없음]" in out
+
+
+def test_scanned_pdf_without_page_heads_is_flagged(notes_dir, monkeypatch):
+    nid, d = _scanned_pdf_note(notes_dir)
+    monkeypatch.setattr(P, "run_agy", lambda prompt, cwd, **kw: "쪽 구분 없는 결과")
+    out = P._process_pdf(nid, d, P.read_meta(nid))
+    assert "빠진 쪽을 확인하지 못함" in out and "쪽 구분 없는 결과" in out
+
+
 def test_second_server_on_same_notes_folder_is_refused(notes_dir, monkeypatch):
     """run.bat을 두 번 실행해도 두 번째 서버가 시작 정리(임시 파일 삭제·작업 되돌리기)를 하지 않는다."""
     monkeypatch.setattr(P, "_instance_lock", None)
@@ -1009,6 +1089,24 @@ def test_restore_of_unfinished_note_can_be_retried(notes_dir):
     P.delete_note(nid2)
     meta = P.restore_note(nid2)
     assert meta["status"] == "done" and not meta["reextracting"] and not (notes_dir / nid2 / P.EXTRACT_NEXT).exists()
+
+
+def test_delete_failure_keeps_note_in_queue(notes_dir, monkeypatch):
+    """파일 잠금으로 휴지통 이동이 실패하면 대기열에 그대로 남는다 (예전에는 '대기'로 보이는데 큐에서는 빠져 영영 멈춤)."""
+    nid = make_note(kind="article", url="https://e.com/q", title="대기 노트")["id"]
+    P._pending.append(nid)
+    real_move = P._move_dir
+
+    def locked(src, dst):
+        raise P.NotCancellable("노트 파일을 다른 프로그램이 쓰고 있어 옮기지 못했습니다")
+    monkeypatch.setattr(P, "_move_dir", locked)
+    with pytest.raises(P.NotCancellable):
+        P.delete_note(nid)
+    assert nid in P._pending and P.queue_position(nid) == 1
+    assert "deleted_at" not in P.read_meta(nid)
+    monkeypatch.setattr(P, "_move_dir", real_move)
+    P.delete_note(nid)
+    assert nid not in P._pending and P.is_trashed(nid)
 
 
 def test_delete_refused_while_running_or_answering(notes_dir):
@@ -1201,3 +1299,77 @@ def test_obsidian_export_location(notes_dir, tmp_path_factory, monkeypatch):
     R.returncode = 1
     assert c.post("/api/export/pick-folder", json={}).status_code == 400
     _ = (a, b)
+
+
+
+def test_obsidian_export_never_touches_files_it_did_not_write(notes_dir, tmp_path_factory, monkeypatch):
+    """사용자가 만든 같은 이름 파일, 다른 notes 폴더가 같은 보관함에 내보낸 파일, 읽지 못한 파일은 덮어쓰지도 지우지도 않는다."""
+    from app import export_obsidian as X
+    a = _done_note(notes_dir, "글 하나", "본문")
+    (notes_dir / "_graph_chat.jsonl").write_text('{"role":"user","content":"질문"}\n', encoding="utf-8")
+    vault = tmp_path_factory.mktemp("vault3")
+    root = vault / "DeepDive"
+    root.mkdir()
+    mine = {"00 DeepDive 총괄.md": "내 총괄", "노트 전체 채팅.md": "내 채팅 메모",
+            "글 하나.md": '---\ndeepdive_id: "index"\n---\n남의 파일'}   # id가 있어도 이 앱 목록에 없으면 남의 것
+    for n, t in mine.items():
+        (root / n).write_text(t, encoding="utf-8")
+    r = X.export(str(vault), graph_chat=True)
+    for n, t in mine.items():
+        assert (root / n).read_text(encoding="utf-8") == t, n
+    assert (root / "00 DeepDive 총괄 (2).md").exists() and (root / "노트 전체 채팅 (2).md").exists()
+    assert (root / "글 하나 (2).md").exists() and r["notes"] == 1
+    assert "[[노트 전체 채팅 (2)]]" in (root / "00 DeepDive 총괄 (2).md").read_text(encoding="utf-8")
+
+    # 다른 notes 폴더(B)가 같은 곳에 내보내도 A의 파일은 그대로 (B는 A의 파일을 모른다)
+    a_files = sorted(x.name for x in root.glob("*.md"))
+    notes_b = tmp_path_factory.mktemp("notes_b")
+    monkeypatch.setattr(config, "NOTES_DIR", notes_b)
+    P.invalidate_graph()
+    _done_note(notes_b, "B 노트", "본문")
+    rb = X.export(str(vault))
+    assert rb["removed"] == 0 and set(a_files) <= {x.name for x in root.glob("*.md")}
+    assert (root / "B 노트.md").exists() and (root / "00 DeepDive 총괄 (3).md").exists()
+
+    # A로 돌아와 다시 내보내면 A 것만 고치고 B 것은 그대로. A에서 노트를 지우면 A 파일만 지운다
+    monkeypatch.setattr(config, "NOTES_DIR", notes_dir)
+    P.invalidate_graph()
+    P.delete_note(a)
+    ra = X.export(str(vault), graph_chat=True)
+    assert not (root / "글 하나 (2).md").exists() and (root / "B 노트.md").exists()
+    assert (root / "00 DeepDive 총괄 (3).md").exists() and ra["removed"] == 3   # A의 노트·원문·총괄(노트가 없으면 안 만듦)
+
+    # 읽지 못한 파일은 건너뛰고 지우지 않는다
+    real_open = Path.open
+    locked = root / "노트 전체 채팅 (2).md"
+
+    def fake_open(self, *a, **k):
+        if self == locked:
+            raise PermissionError("잠김")
+        return real_open(self, *a, **k)
+    monkeypatch.setattr(Path, "open", fake_open)
+    rl = X.export(str(vault), graph_chat=False)
+    assert locked.exists() and rl["skipped"] == 1
+    assert "files" not in client().get("/api/export/obsidian").json()
+
+
+def test_obsidian_export_sub_cannot_land_in_app_folder(notes_dir):
+    from app import config
+    c = client()
+    r = c.post("/api/export/obsidian", json={"dir": str(config.ROOT.parent), "sub": config.ROOT.name})
+    assert r.status_code == 400 and "앱 폴더" in r.json()["detail"]
+
+
+def test_obsidian_export_adopts_files_from_before_file_list(notes_dir, tmp_path_factory):
+    """파일 목록을 두기 전 버전으로 내보낸 폴더: 이 notes 폴더의 노트 id를 가진 파일만 이어받는다."""
+    from app import export_obsidian as X
+    a = _done_note(notes_dir, "새 제목", "본문")
+    vault = tmp_path_factory.mktemp("vault4")
+    root = vault / "DeepDive"
+    root.mkdir()
+    (root / "옛 제목.md").write_text(f'---\ndeepdive_id: "{a}"\n---\n', encoding="utf-8")
+    (root / "00 DeepDive 총괄.md").write_text('---\ndeepdive_id: "index"\n---\n', encoding="utf-8")
+    (root / "남의 노트.md").write_text('---\ndeepdive_id: "20990101-000000-zzzz"\n---\n', encoding="utf-8")
+    r = X.export(str(vault))
+    names = sorted(x.name for x in root.glob("*.md"))
+    assert names == ["00 DeepDive 총괄.md", "남의 노트.md", "새 제목.md"] and r["removed"] == 1

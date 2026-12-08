@@ -53,6 +53,9 @@ CLAUDE_TIMEOUT = int(os.environ.get("CLAUDE_TIMEOUT", "900"))
 
 # 채팅 시 함께 보낼 이전 대화 수
 CHAT_HISTORY_TURNS = int(os.environ.get("CHAT_HISTORY_TURNS", "10"))
+# 노트 채팅: 추출본이 이 글자 수보다 길면 질문과 관련된 문단(+ 앞뒤 문단·머리글)만 골라 보낸다 (0 = 항상 전체).
+# 질문마다 긴 추출본 전체를 다시 보내면 구독 사용량이 빨리 준다. 요약은 늘 함께 보낸다
+NOTE_CHAT_MAX_CHARS = int(os.environ.get("NOTE_CHAT_MAX_CHARS", "40000"))
 
 # 긴 영상 분할: SPLIT_MIN분보다 길면 CHUNK_MIN분 단위로 나눠 추출
 SPLIT_MIN = float(os.environ.get("SPLIT_MIN", "40"))

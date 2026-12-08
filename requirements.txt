@@ -3,7 +3,12 @@ fastapi>=0.137,<1
 uvicorn[standard]>=0.49,<1
 imageio-ffmpeg>=0.8,<1
 trafilatura>=2.4,<3
-pypdf>=6.14,<7
+# 6.21.4: 망가진 PDF를 읽다 끝나지 않는 문제 수정 (GHSA-5849-834g-hvw5)
+pypdf>=6.21.4,<7
+# 다른 패키지를 따라 설치되지만, 보안 수정이 들어간 버전 이상을 받도록 최소 버전만 적는다
+certifi>=2026.10.19   # 신뢰가 철회된 인증서 제거 (GHSA-6q48-6c7w-9gw2)
+anyio>=4.14.2         # GHSA-82r6-8w77-94w6
+idna>=3.15            # 긴 도메인 이름 처리 자원 과다 사용 (GHSA-65pc-fj4g-8rjx)
 # yt-dlp는 유튜브 변경을 따라가려면 자주 올려야 하므로 상한을 두지 않는다
 # (다운로드가 갑자기 실패하면: py -m pip install --user -U yt-dlp)
 yt-dlp>=2026.11.23

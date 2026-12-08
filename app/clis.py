@@ -33,12 +33,18 @@ def _env() -> dict:
     return env
 
 
+# Windows: 콘솔 프로그램(agy.exe·claude·taskkill)을 띄울 때 검은 콘솔 창을 만들지 않는다.
+# 서버를 콘솔 없이 띄웠으면(작업 스케줄러·바로 가기·pythonw 등) 자식마다 새 콘솔 창이 잠깐 떴다 사라진다.
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
 def kill_tree(proc: subprocess.Popen) -> None:
     """프로세스와 그 자식들까지 종료 (agy·claude는 하위 프로세스를 띄울 수 있음)."""
     if proc.poll() is not None:
         return
     if os.name == "nt":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True,
+                       creationflags=NO_WINDOW)
     else:
         proc.kill()
 
@@ -55,6 +61,7 @@ def _popen(args: list[str], *, cwd: Path, stdin: bool) -> subprocess.Popen:
             encoding="utf-8",
             errors="replace",
             env=_env(),
+            creationflags=NO_WINDOW,
         )
     except FileNotFoundError:
         name = Path(args[0]).stem.upper()

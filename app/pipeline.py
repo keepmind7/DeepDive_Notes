@@ -4,6 +4,7 @@ import binascii
 import hashlib
 import ipaddress
 import json
+import logging
 import math
 import os
 import queue
@@ -590,8 +591,8 @@ def delete_note(nid: str) -> dict:
             raise NotCancellable("처리 중인 노트는 먼저 중단한 뒤 삭제하세요")
         if nid in _chats:
             raise NotCancellable("이 노트에서 답변을 작성하는 중입니다. 답변이 끝난 뒤(또는 중단한 뒤) 삭제하세요")
-        if nid in _pending:
-            _pending.remove(nid)
+        # 대기열에서는 폴더를 옮긴 뒤에 뺀다. 먼저 빼면 옮기기가 실패했을 때(파일 잠금) 화면에는 '대기'로
+        # 남는데 워커는 건너뛰어 영영 처리되지 않는다. _lock을 쥐고 있어 그사이 워커가 꺼내 가지도 못한다.
         _cleanup_temp(d, wait=False)   # 받아 둔 영상 같은 임시 파일은 옮기지 않고 지운다
         meta = _load(d / "meta.json")
         meta["deleted_at"] = _now()
@@ -606,6 +607,8 @@ def delete_note(nid: str) -> dict:
             meta.pop("deleted_at", None)
             _write_atomic(d / "meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
             raise
+        if nid in _pending:
+            _pending.remove(nid)
     _memo_last.pop(nid, None)
     invalidate_graph()
     return {"id": nid, "deleted": True, "trashed": True}
@@ -1398,11 +1401,49 @@ _HTTP_REASONS = {
 }
 
 
+_TRAFILATURA_CONFIG = None
+
+
+def _trafilatura_config():
+    """trafilatura 기본값은 HTTPS 인증서 검증에 실패하면 검증을 끄고 다시 받는다(INSECURE_SSL_FALLBACK).
+    그러면 출처를 확인할 수 없는 응답이 정상 기사처럼 요약될 수 있어 끈다."""
+    global _TRAFILATURA_CONFIG
+    if _TRAFILATURA_CONFIG is None:
+        from trafilatura.settings import use_config
+        cfg = use_config()
+        cfg.set("DEFAULT", "INSECURE_SSL_FALLBACK", "false")
+        _TRAFILATURA_CONFIG = cfg
+    return _TRAFILATURA_CONFIG
+
+
+class _SSLFailure(logging.Handler):
+    """trafilatura는 인증서 오류를 로그로만 남기고 None을 돌려준다. 그 로그를 보고 원인을 알아낸다."""
+
+    def __init__(self, url: str):
+        super().__init__(logging.ERROR)
+        self.url, self.error = url, None
+
+    def emit(self, record):
+        if "INSECURE_SSL_FALLBACK" in str(record.msg) and record.args and record.args[0] == self.url:
+            self.error = str(record.args[1]) if len(record.args) > 1 else "SSL"
+
+
 def _fetch_page(url: str) -> str:
-    """페이지 HTML을 가져온다. 실패하면 원인(주소 없음·차단·404·연결 실패 등)을 구분해 알려 준다."""
+    """페이지 HTML을 가져온다. 실패하면 원인(주소 없음·차단·404·인증서 오류·연결 실패 등)을 구분해 알려 준다."""
     from trafilatura.downloads import fetch_response
 
-    r = fetch_response(url, decode=True)
+    log = logging.getLogger("trafilatura.downloads")
+    ssl_fail = _SSLFailure(url)
+    log.addHandler(ssl_fail)
+    try:
+        r = fetch_response(url, decode=True, config=_trafilatura_config())
+    finally:
+        log.removeHandler(ssl_fail)
+    if r is None and ssl_fail.error:
+        raise RuntimeError("페이지를 가져오지 못함: 사이트의 보안 인증서를 확인할 수 없습니다 (HTTPS 인증서 오류). "
+                           "가짜 사이트이거나 회사 네트워크가 연결을 가로채는 중일 수 있어, 확인되지 않은 내용은 요약하지 않습니다. "
+                           "브라우저에서 열어 경고가 없는지 확인하고, 믿을 수 있는 내용이면 본문을 복사해 [직접 넣기]로 넣으세요."
+                           f" ({ssl_fail.error[:160]})")
     if r is None:
         host = urlparse(url).hostname or ""
         try:
@@ -1535,6 +1576,10 @@ def _split_pages(text: str) -> dict[int, str]:
             for i, m in enumerate(heads)}
 
 
+def _pages_txt(nums) -> str:
+    return ", ".join(f"p.{i}" for i in nums)
+
+
 def _process_pdf(nid: str, d: Path, meta: dict) -> str:
     from pypdf import PdfReader, PdfWriter
 
@@ -1554,11 +1599,65 @@ def _process_pdf(nid: str, d: Path, meta: dict) -> str:
         return _checked(_timed(nid, PDF_OCR, "pdf", size,
                                partial(run_agy, prompt, cwd=d, timeout=config.EXTRACT_TIMEOUT)), "PDF", file)
 
-    # 글자가 거의 없는 쪽이 30% 이상(스캔본·그림 슬라이드)이면 문서 전체를 Gemini로 읽는다
+    def read_subset(nums: list[int], what: str) -> dict[int, str]:
+        """원본에서 nums 쪽만 뽑아 Gemini로 읽는다. 결과는 원본 쪽 번호 기준."""
+        part = d / "pdfpages.pdf"
+        writer = PdfWriter()
+        for i in nums:
+            writer.add_page(reader.pages[i - 1])
+        with open(part, "wb") as f:
+            writer.write(f)
+        page_map = (f"이 PDF는 원본 문서에서 {what} 쪽만 뽑은 것이다. 이 파일의 쪽과 원본 쪽 번호는 "
+                    + ", ".join(f"{k}쪽 = 원본 p.{i}" for k, i in enumerate(nums, 1))
+                    + "이다. 쪽 머리글은 반드시 **원본 쪽 번호**로 `## [p.원본쪽번호]`처럼 적어라. "
+                    "빈 쪽이면 머리글 아래에 `(빈 쪽)`이라고만 적는다.\n")
+        try:
+            got = _split_pages(run_pdf(part.name, page_map, len(nums)))
+        finally:
+            _unlink_quietly(part)
+        return {i: t for i, t in got.items() if i in nums}
+
+    def fill_missing(got: dict[int, str], want: list[int]) -> tuple[list[int], list[int], str]:
+        """결과에 없는 쪽만 한 번 더 읽는다 (문서 전체를 다시 읽지 않음). (다시 읽은 쪽, 끝내 없는 쪽, 실패 사유)."""
+        missing = [i for i in want if i not in got]
+        why = ""
+        if missing:
+            try:
+                got.update(read_subset(missing, "앞선 분석 결과에서 빠진"))
+            except (Aborted, KeyError):
+                raise
+            except Exception as e:   # noqa: BLE001 — 다시 읽기에 실패해도 읽은 쪽은 남기고 빠진 쪽을 표시한다
+                why = _brief_error(e)[:120]
+        return missing, [i for i in missing if i not in got], why
+
+    def read_note(total: int, retried: list[int], still: list[int], why: str) -> str:
+        """`총 30쪽 중 29쪽 판독 · p.17 다시 읽기` — 요약의 근거가 어디까지인지 알 수 있게 추출본에 남긴다."""
+        out = f"총 {total}쪽 중 {total - len(still)}쪽 판독"
+        if retried:
+            out += f" · {_pages_txt(retried)} 다시 읽기"
+        if still:
+            out += f" · {_pages_txt(still)} 판독 못 함" + (f" (다시 읽기 실패: {why})" if why else "")
+        return out
+
+    def missing_page(i: int, t: str, why: str) -> str:
+        return f"## [p.{i}]\n\n[판독 불가: {why}]" + (f"\n\n{t}" if t else "")
+
+    # 글자가 거의 없는 쪽이 30% 이상(스캔본·그림 슬라이드)이면 문서 전체를 Gemini로 읽는다.
+    # 결과의 쪽 머리글을 원본 쪽 번호와 대조해, 빠진 쪽은 그 쪽만 다시 읽는다 (예전에는 빠져도 성공 처리됐다)
     if sparse and len(sparse) >= max(1, 0.3 * len(pages)):
         _add_step(nid, PDF_OCR, after=PDF_TEXT)
         text = run_pdf(src.name, "", len(pages))
-        return f"{head}- 추출 방식: Gemini 문서 분석 (텍스트 층이 없거나 그림 위주인 쪽이 많은 PDF)\n\n---\n\n{text}\n"
+        heads = list(_PAGE_HEAD_RE.finditer(text))
+        method = "- 추출 방식: Gemini 문서 분석 (텍스트 층이 없거나 그림 위주인 쪽이 많은 PDF)"
+        if not heads:   # 쪽 머리글이 없으면 대조할 수 없다 → 그대로 두되 알린다
+            return f"{head}{method} · 쪽 구분 없이 나와 빠진 쪽을 확인하지 못함\n\n---\n\n{text}\n"
+        preamble = text[:heads[0].start()].strip()
+        nums = [i for i, _ in pages]
+        got = {i: t for i, t in _split_pages(text).items() if i in nums}
+        retried, still, why = fill_missing(got, nums)
+        body = [got[i] if i in got else missing_page(i, t, "문서 분석 결과에 이 쪽이 없음") for i, t in pages]
+        return (f"{head}{method} · {read_note(len(pages), retried, still, why)}\n\n---\n\n"
+                + (f"{preamble}\n\n" if preamble else "") + "\n\n".join(body) + "\n")
 
     # 그 밖에는 글자 층으로 읽고, 그림 위주인 쪽만 골라 Gemini로 읽는다.
     # (예전에는 이런 쪽이 30% 미만이면 그냥 건너뛰어, 도형·그림만 있는 쪽이 흔적 없이 빠졌다)
@@ -1566,35 +1665,21 @@ def _process_pdf(nid: str, d: Path, meta: dict) -> str:
     note = ""
     if sparse:
         _add_step(nid, PDF_OCR, after=PDF_TEXT)
-        part = d / "pdfpages.pdf"
-        writer = PdfWriter()
-        for i in sparse:
-            writer.add_page(reader.pages[i - 1])
-        with open(part, "wb") as f:
-            writer.write(f)
-        page_map = ("이 PDF는 원본 문서에서 글자 층이 없거나 거의 없는 쪽만 뽑은 것이다. 이 파일의 쪽과 원본 쪽 번호는 "
-                    + ", ".join(f"{k}쪽 = 원본 p.{i}" for k, i in enumerate(sparse, 1))
-                    + "이다. 쪽 머리글은 반드시 **원본 쪽 번호**로 `## [p.원본쪽번호]`처럼 적어라. "
-                    "빈 쪽이면 머리글 아래에 `(빈 쪽)`이라고만 적는다.\n")
-        pages_txt = ", ".join(f"p.{i}" for i in sparse)
         try:
-            ocr = _split_pages(run_pdf(part.name, page_map, len(sparse)))
-            missing = [i for i in sparse if i not in ocr]
-            note = f", 그림 위주 {len(sparse)}쪽({pages_txt})은 Gemini로 분석" + \
-                (f" — {', '.join(f'p.{i}' for i in missing)}는 결과에 없음" if missing else "")
+            ocr = read_subset(sparse, "글자 층이 없거나 거의 없는")
+            retried, still, why = fill_missing(ocr, sparse)
+            note = f", 그림 위주 {len(sparse)}쪽({_pages_txt(sparse)})은 Gemini로 분석" + \
+                (f" — {read_note(len(sparse), retried, still, why)}" if retried else "")
         except (Aborted, KeyError):
             raise
         except Exception as e:   # noqa: BLE001 — 그림 쪽을 못 읽어도 글자 쪽은 남기고, 못 읽은 쪽을 표시한다
-            note = f", 그림 위주 {len(sparse)}쪽({pages_txt})은 Gemini 분석 실패: {_brief_error(e)[:150]}"
-        finally:
-            _unlink_quietly(part)
+            note = f", 그림 위주 {len(sparse)}쪽({_pages_txt(sparse)})은 Gemini 분석 실패: {_brief_error(e)[:150]}"
     body = []
     for i, t in pages:
         if i in ocr:
             body.append(ocr[i])
         elif i in sparse:
-            body.append(f"## [p.{i}]\n\n[판독 불가: 글자 층이 거의 없는 쪽이고 이미지 분석 결과도 없음]"
-                        + (f"\n\n{t}" if t else ""))
+            body.append(missing_page(i, t, "글자 층이 거의 없는 쪽이고 이미지 분석 결과도 없음"))
         else:
             body.append(f"## [p.{i}]\n\n{t}")
     return f"{head}- 추출 방식: PDF 텍스트 추출{note}\n\n---\n\n" + "\n\n".join(body) + "\n"
@@ -2094,9 +2179,10 @@ def chat_stream(nid: str, message: str, scope: str = "general"):
     extract = read_text(nid, "extract.md")
     if not extract:
         raise RuntimeError("아직 추출본이 없습니다. 분석이 끝난 뒤 질문해 주세요.")
+    chat = read_chat(nid)
     prompt = (
-        _inside("source", extract) + "\n\n"
-        + _history_block(read_chat(nid))
+        _note_chat_source(nid, extract, message, chat) + "\n\n"
+        + _history_block(chat)
         + _inside("question", message) + "\n"
     )
     system = _prompt("chat_system.md") + "\n\n" + _prompt(CHAT_SCOPES[scope])
@@ -2105,6 +2191,22 @@ def chat_stream(nid: str, message: str, scope: str = "general"):
     answer = yield from _stream_answer(nid, d, prompt, system, "이 노트에서 이미 답변을 작성하고 있습니다.")
     _append_chat(d / "chat.jsonl", message, answer)
     yield {"done": True, "content": answer}
+
+
+def _note_chat_source(nid: str, extract: str, message: str, chat: list[dict]) -> str:
+    """노트 채팅에 보낼 근거. 추출본이 NOTE_CHAT_MAX_CHARS보다 길면 질문(과 바로 앞 질문 2개 — "더 자세히" 같은
+    이어지는 질문 대비)의 낱말이 나오는 문단과 그 앞뒤·머리글만 원문 순서대로 넣고, 전체 흐름을 위해 요약을 함께 넣는다.
+    그래프 채팅의 문단 고르기(_passages)를 그대로 쓴다."""
+    limit = config.NOTE_CHAT_MAX_CHARS
+    if limit <= 0 or len(extract) <= limit:
+        return _inside("source", extract)
+    recent = [m["content"] for m in chat if m["role"] == "user"][-2:]
+    q = set(_terms(" ".join([message, *recent])))
+    summary = (read_text(nid, "summary.md") or "").strip()
+    note = (f"(원문 추출본이 길어({len(extract):,}자) 질문과 관련된 부분만 골라 넣었다. '…(중략)…'은 생략된 곳이다. "
+            "답에 필요한 내용이 생략된 부분에 있을 수 있으면 그렇다고 말하고, 생략된 부분을 짐작해 채우지 않는다.)")
+    return ((_inside("summary", _fit(summary, limit // 5)) + "\n\n" if summary else "")
+            + _inside("source", f"{note}\n\n{_passages(extract, q, limit)}"))
 
 
 def _history_block(chat: list[dict]) -> str:

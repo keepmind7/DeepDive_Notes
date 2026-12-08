@@ -233,6 +233,29 @@ def detail(nid: str):
     }
 
 
+@app.get("/api/notes/{nid}/status")
+def note_status(nid: str):
+    """처리 중 진행 상황만 (요약·추출본·채팅 본문 없이). 화면이 1.5~3초마다 묻는다.
+    has_summary·has_extract·memo_version이 바뀌면 화면이 전체(/api/notes/{id})를 다시 받는다."""
+    meta = _get(nid)
+    d = pipeline.note_dir(nid)
+    memo = (pipeline.read_text(nid, "memo.md") or "").rstrip()
+
+    def has(name: str) -> bool:   # 상세 응답의 !!summary·!!extract와 같은 뜻 (빈 파일 = 없음)
+        try:
+            return (d / name).stat().st_size > 0
+        except OSError:
+            return False
+    return {
+        **meta,
+        "video_id": pipeline.youtube_id(meta["url"]) if meta.get("kind") == "video" else None,
+        "queue_position": pipeline.queue_position(nid),
+        "memo_version": pipeline.memo_version(memo),
+        "has_summary": has("summary.md"),
+        "has_extract": has("extract.md"),
+    }
+
+
 @app.put("/api/notes/{nid}/memo")
 def save_memo(nid: str, body: MemoIn):
     _get(nid)
@@ -322,7 +345,9 @@ def rename(nid: str, body: TitleIn):
 @app.get("/api/export/obsidian")
 def export_settings():
     """마지막으로 쓴 폴더·선택과 결과."""
-    return export_obsidian.settings()
+    s = export_obsidian.settings()
+    s.pop("files", None)   # 이 앱이 쓴 파일 목록은 화면에 필요 없다
+    return s
 
 
 @app.post("/api/export/obsidian")

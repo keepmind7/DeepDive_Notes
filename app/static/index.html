@@ -226,6 +226,7 @@
   .lrow:hover { background: var(--bg); }
   .lrow span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #content.switching #nMain, #content.switching #nExtras, #content.switching #nExtract { opacity: .45; pointer-events: none; }
+  #chatForm.switching #sendBtn { opacity: .45; }
   .xlinks .cnt { background: var(--bg); border-radius: 99px; padding: 0 7px; font-size: 12px; color: var(--muted); font-weight: 600; }
   .xlinks .notice { margin: 10px 0 0; }
   .xrow { display: flex; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 7px; }
@@ -874,7 +875,8 @@ $("directForm").addEventListener("submit", async (e) => {
 // ---------- 노트 보기 ----------
 // 다른 노트로 옮기는 중(새 노트를 받기 전)에는 화면에 남은 이전 노트의 버튼을 잠근다.
 // 잠그지 않으면 A 노트 화면에서 '삭제'를 눌렀는데 요청은 막 연 B 노트로 갈 수 있다.
-const setSwitching = (on) => $("content").classList.toggle("switching", on);
+// 채팅 보내기도 같은 이유로 막는다 (불러오는 동안 보낸 질문이 사라지지 않도록, 전송 처리에서도 한 번 더 확인)
+const setSwitching = (on) => { $("content").classList.toggle("switching", on); $("chatForm").classList.toggle("switching", on); };
 
 async function open(id) {
   leaveGraph();
@@ -921,11 +923,26 @@ function showLoadError(err) {
   $("content").insertAdjacentHTML("afterbegin", `<div class="notice" id="loadErr" style="margin:0 0 12px">${msg}</div>`);
 }
 
-async function refresh() {
+// 처리 중에는 진행 상황(/status, 1~2KB)만 묻고, 요약·추출본·채팅까지 담긴 전체 응답(수십 KB)은 상태·단계·제목·태그가
+// 바뀌거나 요약·추출본·메모가 새로 생겼을 때만 다시 받는다
+// light: 진행 상황 주기 확인에서만 true (채팅 답변 뒤·메모 완료 뒤 등은 늘 전체를 받는다)
+async function fetchNote(id, light) {
+  const prev = noteData?.id === id ? noteData : null;
+  if (!light || !prev || !["queued", "running", "waiting"].includes(prev.status)) return api(`/api/notes/${id}`);
+  const st = await api(`/api/notes/${id}/status`);
+  const same = st.status === prev.status && st.stage === prev.stage && st.title === prev.title
+    && st.has_summary === !!prev.summary && st.has_extract === !!prev.extract && st.memo_version === prev.memo_version
+    && JSON.stringify(st.tags || []) === JSON.stringify(prev.tags || []);
+  if (!same) return api(`/api/notes/${id}`);
+  const { has_summary: _s, has_extract: _e, ...rest } = st;
+  return { ...prev, ...rest };
+}
+
+async function refresh(light = false) {
   if (!current) return;
   const id = current;
   let n;
-  try { n = await api(`/api/notes/${id}`); }
+  try { n = await fetchNote(id, light); }
   catch (err) {
     if (current !== id) return;
     if (err.status === 404) { err.detail?.trashed ? showTrashedNote(id) : showWelcome(); return; }
@@ -948,7 +965,7 @@ async function refresh() {
   renderExtras(n);
   renderChat(n);
   if (["queued", "running", "waiting"].includes(n.status))
-    pollTimer = setTimeout(refresh, n.progress === "download" ? 1500 : n.status === "waiting" ? 30000 : 3000);
+    pollTimer = setTimeout(() => refresh(true), n.progress === "download" ? 1500 : n.status === "waiting" ? 30000 : 3000);
 }
 
 const presetLabel = (key) => presets.find((p) => p.key === key)?.label;
@@ -1054,6 +1071,10 @@ $("content").addEventListener("click", async (e) => {
     case "memo-link": return pickMemoLink(0);
     case "memo-mine": return resolveMemoConflict(true);
     case "memo-theirs": return resolveMemoConflict(false);
+    case "memo-draft-resume": return startMemoEdit(memoDraft(id));
+    case "memo-draft-drop":
+      if (confirm("저장되지 않은 메모 초안을 버릴까요?")) { setMemoDraft(id, null); $("nExtras").dataset.key = ""; renderExtras(n); }
+      return;
     case "graph": return showGraph(id);
   }
   try {
@@ -1215,7 +1236,7 @@ function exportResultHtml(r, previous) {
   const bits = [`노트 ${r.notes}개`, r.index && "총괄 문서", r.extracts && `원문 ${r.extracts}개`,
     r.chats && `채팅이 있는 노트 ${r.chats}개`, r.graph_chat && "노트 전체 채팅"].filter(Boolean).join(" · ");
   return `${previous ? `마지막 내보내기 (${fmtWhen(r.at)})` : "✅ 내보냈습니다"}: ${bits}<br>
-    새로 쓰거나 고친 파일 ${r.written}개 · 지운 파일 ${r.removed}개<br><code>${esc(r.folder)}</code>
+    새로 쓰거나 고친 파일 ${r.written}개 · 지운 파일 ${r.removed}개${r.skipped ? ` · 읽지 못해 건드리지 않은 파일 ${r.skipped}개` : ""}<br><code>${esc(r.folder)}</code>
     ${!previous && r.prev_folder ? `<br>⚠️ 위치가 바뀌었습니다. 예전 위치 <code>${esc(r.prev_folder)}</code>에 내보낸 파일은 지우지 않았습니다. 필요 없으면 직접 지우세요.` : ""}`;
 }
 
@@ -1266,7 +1287,7 @@ async function showExport() {
     <div class="xres" id="xResult" ${s.last ? "" : "hidden"}>${s.last ? exportResultHtml(s.last, true) : ""}</div>
     <ul class="xhelp">
       <li>한 방향입니다. Obsidian에서 고친 내용은 앱으로 돌아오지 않고, 다음에 내보낼 때 덮어써집니다. 메모는 앱에서 쓰세요.</li>
-      <li>다시 내보내면 바뀐 파일만 고쳐 쓰고, 앱에서 지운 노트·체크를 끈 항목의 파일은 지웁니다. 보관함에 직접 만든 파일은 건드리지 않습니다.</li>
+      <li>다시 내보내면 바뀐 파일만 고쳐 쓰고, 앱에서 지운 노트·체크를 끈 항목의 파일은 지웁니다. 이 앱이 쓴 파일만 고치거나 지우고, 직접 만든 파일은 이름이 같아도 건드리지 않습니다 (앱 쪽 파일 이름에 " (2)"를 붙임).</li>
       <li>Obsidian 태그에는 띄어쓰기를 쓸 수 없어 <code>Claude Code</code>는 <code>#Claude_Code</code>가 됩니다.</li>
       <li>그래프에서 원문 파일·총괄 문서를 숨기려면 Obsidian 그래프 필터에 <code>-path:원문 -file:총괄</code>을 넣으세요.</li>
       <li>위치를 바꿔 내보내면 예전 위치의 파일은 그대로 남습니다.</li>
@@ -1410,8 +1431,14 @@ function linkWiki(root) {
 }
 
 function memoCardHtml(n) {
+  const d = memoDraft(n.id);
   return `<section class="card memo"><div class="chead"><h3>✍️ 내 메모</h3>
       <button class="btn ghost xs" data-act="memo-edit">${n.memo ? "편집" : "메모 쓰기"}</button></div>
+    ${d ? `<div class="mconflict"><strong>⚠️ 저장되지 않은 메모 초안이 있습니다</strong> (${fmtWhen(new Date(d.at).toISOString())}에 쓰던 글).
+      이어서 편집하면 저장하면서 지금 저장된 글과 비교합니다.
+      <details><summary>초안 보기</summary><pre>${esc(d.text) || "(빈 메모)"}</pre></details>
+      <div class="actions"><button class="btn xs" data-act="memo-draft-resume">초안으로 이어서 편집</button>
+        <button class="btn ghost xs" data-act="memo-draft-drop">초안 버리기</button></div></div>` : ""}
     ${n.memo ? `<div class="md" id="memoView">${md(n.memo)}</div>`
       : `<div class="mempty" data-act="memo-edit">생각·적용할 점·궁금한 점을 남겨 보세요. <code>[[</code>를 입력하면 다른 노트로 가는 링크를 넣을 수 있습니다.</div>`}
   </section>`;
@@ -1459,7 +1486,7 @@ function ytLinksCardHtml(n) {
 function renderExtras(n) {
   if (memo.editing && memo.nid === n.id) return;    // 메모 편집 중에는 다시 그리지 않음
   const box = $("nExtras");
-  const key = JSON.stringify([n.id, n.memo, n.links, allNotes.length, n.extra_links, n.extras_at, n.extras_error,
+  const key = JSON.stringify([n.id, n.memo, memoDraft(n.id)?.at, n.links, allNotes.length, n.extra_links, n.extras_at, n.extras_error,
     n.kind === "video" && ["queued", "running"].includes(n.status), !!n.extract]);
   if (!box || box.dataset.key === key) return;
   box.dataset.key = key;
@@ -1473,11 +1500,13 @@ function setMemoState(text, err = false) {
   if (el) { el.textContent = text; el.classList.toggle("err", err); }
 }
 
-function startMemoEdit() {
+// draft: 저장되지 않은 초안에서 이어 쓸 때. 초안을 쓰기 시작한 판(base)을 그대로 보내므로, 그사이 서버의 메모가
+// 바뀌었으면 저장할 때 충돌 화면(두 글 비교)이 뜬다
+function startMemoEdit(draft = null) {
   const n = noteData;
   if (!n) return;
-  memo = { nid: n.id, editing: true, text: n.memo || "", saved: n.memo || "", timer: 0, conflict: null };
-  memoBase[n.id] = n.memo_version;
+  memo = { nid: n.id, editing: true, text: draft ? draft.text : n.memo || "", saved: n.memo || "", timer: 0, conflict: null };
+  memoBase[n.id] = draft && draft.base !== undefined ? draft.base : n.memo_version;
   $("nExtras").querySelector(".memo").outerHTML = `<section class="card memo"><div class="chead"><h3>✍️ 내 메모</h3>
       <span class="mstate" id="memoState">자동 저장됩니다</span>
       <button class="btn ghost xs" data-act="memo-link" title="다른 노트로 가는 [[링크]] 넣기 ([[ 입력으로도 가능)">🔗 노트 링크</button>
@@ -1490,6 +1519,7 @@ function startMemoEdit() {
   ta.focus();
   ta.setSelectionRange(ta.value.length, ta.value.length);
   ta.addEventListener("input", onMemoInput);
+  if (draft) flushMemo().catch(() => {});
   ta.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.code === "KeyS") { e.preventDefault(); flushMemo(); }
     if (e.key === "Escape" && !qo) { e.preventDefault(); finishMemoEdit(); }
@@ -1506,6 +1536,7 @@ function fitMemo() {
 function onMemoInput(e) {
   const ta = e.target;
   memo.text = ta.value;
+  setMemoDraft(memo.nid, memo.text, memoBase[memo.nid]);   // 서버가 저장을 확인할 때까지 이 브라우저에 보관
   fitMemo();
   clearTimeout(memo.timer);
   if (memo.conflict) setMemoState("저장 보류 — 위에서 어느 글을 남길지 골라 주세요", true);
@@ -1543,6 +1574,26 @@ let memoSeq = 0;
 const memoBase = {};           // 노트별로 이 화면이 마지막으로 본(저장한) 메모 판
 let memoChain = Promise.resolve();
 
+// 노트별 저장되지 않은 초안 {text, base, at} (localStorage). 입력할 때마다 적고, 서버가 그 글의 저장을 확인하면 지운다.
+// 저장 직후 다른 노트로 옮겼는데 저장이 실패(충돌 등)해도, 돌아오면 초안을 복구할 수 있다. 탭을 닫았다 열어도 남는다.
+const DRAFT_KEY = "memoDrafts";
+function memoDrafts() {
+  try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}") || {}; } catch { return {}; }
+}
+function setMemoDraft(nid, text, base) {
+  if (!nid) return;
+  const all = memoDrafts();
+  if (text == null) delete all[nid]; else all[nid] = { text, base, at: Date.now() };
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify(all)); } catch { /* 저장 공간이 없으면 초안 없이 동작 */ }
+}
+// 편집 중이 아닐 때만 의미가 있다. 서버에 저장된 글과 같으면 (이미 저장된 것이므로) 지우고 없다고 한다
+function memoDraft(nid) {
+  const d = memoDrafts()[nid];
+  if (!d || (memo.editing && memo.nid === nid)) return null;
+  if (noteData?.id === nid && (d.text || "").trimEnd() === (noteData.memo || "").trimEnd()) { setMemoDraft(nid, null); return null; }
+  return d;
+}
+
 function flushMemo() {
   clearTimeout(memo.timer);
   memo.timer = 0;
@@ -1559,17 +1610,29 @@ function flushMemo() {
     .then((r) => {
       if (r.stale) return;   // 같은 탭의 더 새 저장이 이미 들어감
       memoBase[nid] = r.version;
+      const dr = memoDrafts()[nid];   // 저장한 글이 초안과 같으면 초안을 지우고, 그 뒤로 더 쓴 글이면 판만 갱신
+      if (dr) setMemoDraft(nid, dr.text === text ? null : dr.text, dr.text === text ? undefined : r.version);
       if (memo.nid === nid) memo.saved = text;
       if (noteData?.id === nid) { noteData.memo = text.trimEnd() || null; noteData.memo_version = r.version; }
       const d = new Date();
       setMemoState(`저장됨 ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`);
     }, (err) => {
       if (err.status === 409 && err.detail?.conflict && memo.nid === nid && memo.editing) showMemoConflict(err.detail.conflict);
+      else if (memo.nid !== nid || !memo.editing) memoNotSaved(nid, err);   // 이미 다른 노트로 옮긴 뒤
       else setMemoState(`저장 실패: ${err.message}`, true);
       throw err;
     });
   memoChain = job.catch(() => {});
   return job;
+}
+
+// 다른 노트로 옮긴 뒤에 저장이 실패했을 때: 초안은 남아 있으니 돌아가서 복구하도록 알린다
+function memoNotSaved(nid, err) {
+  const title = allNotes.find((x) => x.id === nid)?.title || "노트";
+  if (noteData?.id === nid && $("nExtras")) { $("nExtras").dataset.key = ""; renderExtras(noteData); }
+  toast({ kind: "warn", title: "메모가 저장되지 않았습니다", timeout: 0,
+    body: `「${title}」 — ${err.status === 409 ? "다른 곳에서 먼저 바뀌었습니다" : err.message}. 쓰던 글은 초안으로 남아 있어 노트에서 복구할 수 있습니다.`,
+    actions: noteData?.id === nid ? [] : [{ label: "노트로 가기", fn: () => open(nid) }] });
 }
 
 // 다른 곳에서 먼저 바뀐 메모: 쓰던 글은 편집창에 그대로 두고, 남길 글을 고르게 한다
@@ -1589,6 +1652,7 @@ function resolveMemoConflict(keepMine) {
   if (!keepMine) {
     if (memo.text !== c.text && !confirm("지금 쓰던 글을 버리고 먼저 저장된 글로 바꿀까요?")) return;
     memo.text = memo.saved = c.text;
+    setMemoDraft(memo.nid, null);
     if (ta) { ta.value = c.text; fitMemo(); }
     if (noteData?.id === memo.nid) { noteData.memo = c.text || null; noteData.memo_version = c.version; }
   }
@@ -1613,8 +1677,9 @@ function endMemoEdit() {
       && confirm("다른 곳에서 먼저 바뀐 메모를 저장하지 않은 채 떠나려고 합니다.\n\n확인 = 내 글로 덮어쓰기 / 취소 = 내 글 버리기")) {
     memoBase[memo.nid] = memo.conflict.version;
     memo.conflict = null;
-  }
-  if (memo.editing && !memo.conflict && memo.text !== memo.saved) flushMemo().catch(() => alert("메모를 저장하지 못했습니다"));
+  } else if (memo.editing && memo.conflict) setMemoDraft(memo.nid, null);   // 내 글 버리기
+  // 실패하면 flushMemo가 memoNotSaved로 알린다 (초안은 남음)
+  if (memo.editing && !memo.conflict && memo.text !== memo.saved) flushMemo().catch(() => {});
   memo = { ...memo, editing: false, conflict: null };
 }
 window.addEventListener("beforeunload", (e) => {
@@ -1941,10 +2006,15 @@ $("chatForm").addEventListener("submit", async (e) => {
     return;
   }
   if (!text || !nid) return;
+  // 다른 노트를 불러오는 중(noteData가 아직 없음)이면 보내지 않는다. 질문은 입력창에 그대로 둔다
+  if (nid !== "graph" && noteData?.id !== nid) {
+    toast({ kind: "warn", title: "노트를 불러오는 중입니다", body: "화면이 바뀐 뒤 다시 보내 주세요. 질문은 입력창에 그대로 있습니다.", timeout: 4000 });
+    return;
+  }
   delete chatErrors[nid];
   streams[nid] = { question: text, text: "", ctrl: new AbortController(), stopped: false, graph: nid === "graph" };
-  $("q").value = "";
   renderChat(nid === "graph" ? graphChatView() : noteData);
+  $("q").value = "";   // 질문을 화면에 그린 뒤에 비운다 (그리다 실패하면 질문이 입력창에 남도록)
   let raf = 0;
   const paint = () => {
     raf = 0;
@@ -2336,8 +2406,18 @@ api("/api/settings").then((s) => { uploadMaxMb = s.upload_max_mb || uploadMaxMb;
 setNav(navMode, false);
 loadList().then(() => { if (location.hash.length > 1) route(); });
 setTimeout(pollList, 10000);
-loadUsage();
-setInterval(loadUsage, 5 * 60 * 1000);
+// 조회할 때마다 서버가 claude·agy를 한 번씩 실행하므로, 화면이 보일 때만 5분마다 조회한다
+// (탭을 숨겨 두는 동안은 쉬고, 다시 보면 5분이 지났을 때만 새로 조회)
+const USAGE_EVERY = 5 * 60 * 1000;
+let usageAt = 0;
+function loadUsageIfStale() {
+  if (document.hidden || Date.now() - usageAt < USAGE_EVERY - 5000) return;
+  usageAt = Date.now();
+  loadUsage();
+}
+loadUsageIfStale();
+setInterval(loadUsageIfStale, 60 * 1000);
+document.addEventListener("visibilitychange", loadUsageIfStale);
 </script>
 </body>
 </html>

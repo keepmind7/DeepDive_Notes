@@ -6,8 +6,10 @@
 <폴더>/<하위 폴더>/노트 전체 채팅.md     그래프 화면의 채팅 (고를 때만)
 하위 폴더는 처음에 "DeepDive"이고, 비우면 고른 폴더에 바로 쓴다.
 
-내보낸 파일은 frontmatter의 deepdive_id로 알아본다. 다시 내보내면 이 파일들만 덮어쓰거나(내용이 같으면 그대로 둠)
-지우고, 사용자가 보관함에 직접 만든 파일은 건드리지 않는다. 내보내는 폴더 바로 아래와 원문/ 폴더만 살핀다.
+이 앱(이 notes 폴더)이 쓴 파일은 notes/_export.json에 폴더별로 적어 둔다(파일 목록). 다시 내보낼 때는 목록에 있고
+frontmatter의 deepdive_id도 그대로인 파일만 덮어쓰거나(내용이 같으면 그대로 둠) 지운다. 그 밖의 파일 — 사용자가 직접 만든
+파일, 다른 notes 폴더에서 같은 보관함으로 내보낸 파일, 읽지 못한 파일 — 은 덮어쓰지도 지우지도 않고, 이름이 겹치면 " (2)"를
+붙여 피한다. 내보내는 폴더 바로 아래와 원문/ 폴더만 살핀다.
 """
 import json
 import os
@@ -20,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import config, pipeline as P
+from .clis import NO_WINDOW
 
 SUBDIR = "DeepDive"
 EXTRACT_SUBDIR = "원문"
@@ -63,13 +66,17 @@ def _check_dir(raw: str) -> Path:
     if not dest.is_absolute():
         raise P.UserError("폴더는 C:\\ 로 시작하는 전체 경로로 입력하세요")
     dest = dest.resolve()
-    for inside, why in ((config.ROOT.resolve(), "앱 폴더 안에는 내보낼 수 없습니다 (GitHub에 노트 내용이 올라갈 수 있음)"),
-                        (config.NOTES_DIR.resolve(), "notes 폴더 안에는 내보낼 수 없습니다")):
-        if dest == inside or inside in dest.parents:
-            raise P.UserError(why)
+    _check_protected(dest)
     if dest.exists() and not dest.is_dir():
         raise P.UserError("같은 이름의 파일이 있습니다. 폴더 경로를 입력하세요")
     return dest
+
+
+def _check_protected(path: Path) -> None:
+    for inside, why in ((config.ROOT.resolve(), "앱 폴더 안에는 내보낼 수 없습니다 (GitHub에 노트 내용이 올라갈 수 있음)"),
+                        (config.NOTES_DIR.resolve(), "notes 폴더 안에는 내보낼 수 없습니다")):
+        if path == inside or inside in path.parents:
+            raise P.UserError(why)
 
 
 def _check_sub(raw: str | None) -> str:
@@ -85,7 +92,8 @@ def _check_sub(raw: str | None) -> str:
 def target_folder(dir_: str, sub: str | None) -> tuple[Path, Path, str]:
     """(고른 폴더, 실제로 파일을 쓰는 폴더, 정리한 하위 폴더 이름)."""
     dest, sub = _check_dir(dir_), _check_sub(sub)
-    root = dest / sub if sub else dest
+    root = (dest / sub).resolve() if sub else dest
+    _check_protected(root)   # 고른 폴더는 괜찮아도 하위 폴더를 붙이면 앱 폴더가 될 수 있다
     if root.parent == root:
         raise P.UserError("드라이브 맨 위에는 바로 쓸 수 없습니다. 하위 폴더 이름을 넣으세요")
     if root.exists() and not root.is_dir():
@@ -115,7 +123,8 @@ def pick_folder(initial: str = "") -> str | None:
         try:
             r = subprocess.run([sys.executable, "-c", _PICK_SCRIPT, str(start) if start.is_dir() else "",
                                 "Obsidian으로 내보낼 폴더 고르기"],
-                               capture_output=True, text=True, encoding="utf-8", timeout=600)
+                               capture_output=True, text=True, encoding="utf-8", timeout=600,
+                               creationflags=NO_WINDOW)   # 선택 창만 보이고 검은 콘솔 창은 안 뜨게
         except (OSError, subprocess.TimeoutExpired):
             raise P.UserError("폴더 선택 창을 열 수 없습니다. 경로를 직접 입력하세요")
         if r.returncode:
@@ -238,22 +247,43 @@ def _chat_md(msgs: list[dict], linker: _Linker, vid: str | None) -> str:
 
 # ---------- 파일 쓰기 ----------
 
-def _managed(root: Path) -> dict[Path, str]:
-    """이전에 내보낸 파일(frontmatter에 deepdive_id) → id. 내보내는 폴더 바로 아래와 원문/만 본다
-    (하위 폴더를 비워 큰 폴더에 바로 쓸 때 그 아래를 다 뒤지지 않도록)."""
-    out = {}
-    if not root.exists():
-        return out
+def _rel(root: Path, p: Path) -> str:
+    return p.relative_to(root).as_posix()
+
+
+def _known_ids() -> set[str]:
+    """이 notes 폴더의 노트 id (휴지통 포함). 파일 목록이 없던 예전 내보내기를 이어받을 때만 쓴다."""
+    return {m["id"] for m in P.list_notes()} | {m["id"] for m in P.list_trash()}
+
+
+def _managed(root: Path, manifest: dict | None) -> tuple[dict[Path, str], set[Path]]:
+    """(이 앱이 쓴 파일 → id, 읽지 못한 파일). 내보내는 폴더 바로 아래와 원문/만 본다
+    (하위 폴더를 비워 큰 폴더에 바로 쓸 때 그 아래를 다 뒤지지 않도록).
+
+    이 앱이 쓴 파일 = 파일 목록(manifest)에 같은 id로 적혀 있고, 지금도 그 deepdive_id를 가진 파일.
+    파일 목록이 없으면(파일 목록을 두기 전 버전으로 내보낸 폴더) 이 notes 폴더의 노트 id를 가진 파일만 이어받는다."""
+    out, unreadable, found = {}, set(), {}
+    if not root.is_dir():
+        return out, unreadable
     for p in [*root.glob("*.md"), *(root / EXTRACT_SUBDIR).glob("*.md")]:
         try:
-            head = p.read_text(encoding="utf-8", errors="replace")[:600]
+            with p.open("rb") as f:
+                head = f.read(2000).decode("utf-8", errors="replace")
         except OSError:
+            unreadable.add(p)
             continue
         if head.startswith("---"):
             m = _ID_LINE.search(head.split("\n---", 1)[0])
             if m:
-                out[p] = m.group(1)
-    return out
+                found[p] = m.group(1)
+    if manifest is not None:
+        out = {p: i for p, i in found.items() if manifest.get(_rel(root, p)) == i}
+    else:
+        ids = _known_ids()
+        out = {p: i for p, i in found.items() if i.split("/")[0] in ids}
+        if out:   # 노트 파일을 이어받았으면 같은 폴더의 총괄 문서·노트 전체 채팅도 이 앱이 쓴 것
+            out.update({p: i for p, i in found.items() if i in ("index", "graph-chat")})
+    return out, unreadable
 
 
 def _write(path: Path, text: str) -> bool:
@@ -275,7 +305,8 @@ def _write(path: Path, text: str) -> bool:
 
 
 def _assign(base: str, used: set[str], folder: Path, managed: dict[Path, str]) -> str:
-    """같은 이름이 있으면 (2), (3)… 을 붙인다. 사용자가 직접 만든 같은 이름 파일도 피한다."""
+    """같은 이름이 있으면 (2), (3)… 을 붙인다. 이 앱이 쓰지 않은 같은 이름 파일(사용자 파일·다른 notes 폴더의
+    내보내기·읽지 못한 파일)도 피한다."""
     name, i = base, 1
     while True:
         p = folder / f"{name}.md"
@@ -292,15 +323,18 @@ def export(dir_: str, sub: str | None = SUBDIR, extract: bool = True, note_chat:
     if not _busy.acquire(blocking=False):
         raise P.UserError("이미 내보내는 중입니다. 끝난 뒤 다시 누르세요")
     try:
-        prev = (settings().get("last") or {}).get("folder")
-        r = _export(root, extract, note_chat, graph_chat, index)
+        st = settings()
+        prev = (st.get("last") or {}).get("folder")
+        files_by_folder = st.get("files") if isinstance(st.get("files"), dict) else {}
+        r, files = _export(root, files_by_folder.get(str(root)), extract, note_chat, graph_chat, index)
         if prev and Path(prev) != root and Path(prev).exists():
             r["prev_folder"] = prev   # 예전 위치의 파일은 지우지 않는다 (화면에서 알려 줌)
         result = {**r, "dir": str(dest), "sub": sub}
+        files_by_folder[str(root)] = files
         try:
             P._write_atomic(config.NOTES_DIR / SETTINGS_FILE, json.dumps(
                 {"dir": str(dest), "sub": sub, "index": index, "extract": extract, "note_chat": note_chat,
-                 "graph_chat": graph_chat, "last": result}, ensure_ascii=False, indent=2))
+                 "graph_chat": graph_chat, "last": result, "files": files_by_folder}, ensure_ascii=False, indent=2))
         except OSError:
             pass
         return result
@@ -308,11 +342,16 @@ def export(dir_: str, sub: str | None = SUBDIR, extract: bool = True, note_chat:
         _busy.release()
 
 
-def _export(root: Path, extract: bool, note_chat: bool, graph_chat: bool, index: bool) -> dict:
-    managed = _managed(root)
+def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, graph_chat: bool,
+            index: bool) -> tuple[dict, dict[str, str]]:
+    """(결과, 이번에 쓴 파일 목록 {폴더 기준 경로: deepdive_id})."""
+    managed, unreadable = _managed(root, manifest)
     metas = sorted((m for m in P.list_notes() if (config.NOTES_DIR / m["id"] / "summary.md").exists()),
                    key=lambda m: (m.get("created_at") or "", m["id"]))
-    used: set[str] = {GRAPH_CHAT_NAME.lower(), INDEX_NAME.lower()}
+    used: set[str] = set()
+    # 총괄 문서·노트 전체 채팅 이름을 먼저 잡는다. 같은 이름의 사용자 파일이 있으면 " (2)"로 피한다
+    index_name = _assign(INDEX_NAME, used, root, managed)
+    chat_name = _assign(GRAPH_CHAT_NAME, used, root, managed)
     names = {m["id"]: _assign(safe_name(m.get("title"), m["id"]), used, root, managed) for m in metas}
     linker = _Linker(names, metas)
     ext_used: set[str] = set()
@@ -322,11 +361,15 @@ def _export(root: Path, extract: bool, note_chat: bool, graph_chat: bool, index:
         if l["type"] == "ref":
             refs.setdefault(l["source"], []).append(l["target"])
 
-    keep: set[Path] = set()
-    stats = {"notes": 0, "extracts": 0, "chats": 0, "graph_chat": False, "written": 0, "removed": 0}
+    keep: dict[Path, str] = {}
+    stats = {"notes": 0, "extracts": 0, "chats": 0, "graph_chat": False, "written": 0, "removed": 0,
+             "skipped": len(unreadable)}
 
-    def put(path: Path, text: str) -> None:
-        keep.add(path)
+    def put(path: Path, text: str, did: str) -> None:
+        # _assign이 고른 이름이라 path는 새 파일이거나 이 앱이 쓴 파일이다. 혹시 모를 경우를 위해 한 번 더 막는다
+        if path.exists() and path not in managed:
+            raise P.UserError(f"이 앱이 쓰지 않은 파일이라 덮어쓰지 않습니다: {path}")
+        keep[path] = did
         if _write(path, text):
             stats["written"] += 1
 
@@ -377,13 +420,13 @@ def _export(root: Path, extract: bool, note_chat: bool, graph_chat: bool, index:
                 q = sum(1 for x in msgs if x["role"] == "user")
                 body += [_callout("quote", f"💬 채팅 기록 (질문 {q}개)", _chat_md(msgs, linker, vid), folded=True), ""]
                 stats["chats"] += 1
-        put(root / f"{name}.md", "\n".join(body).rstrip() + "\n")
+        put(root / f"{name}.md", "\n".join(body).rstrip() + "\n", nid)
         stats["notes"] += 1
 
         if ext_name:
             efm = _frontmatter({"deepdive_id": f"{nid}/extract", "source": m.get("url") or m.get("source")})
             put(root / EXTRACT_SUBDIR / f"{ext_name}.md",
-                f"{efm}> 원문 추출본 · 노트: [[{name}]]\n\n{linker.convert(ext_text.strip(), vid)}\n")
+                f"{efm}> 원문 추출본 · 노트: [[{name}]]\n\n{linker.convert(ext_text.strip(), vid)}\n", f"{nid}/extract")
             stats["extracts"] += 1
 
     if graph_chat:
@@ -396,16 +439,18 @@ def _export(root: Path, extract: bool, note_chat: bool, graph_chat: bool, index:
                     parts.append(_callout("question", f"질문{f' · {when}' if when else ''}", linker.convert(x["content"].strip())))
                 else:
                     parts.append(linker.convert(x["content"].strip()) + "\n\n---")
-            put(root / f"{GRAPH_CHAT_NAME}.md",
-                _frontmatter({"deepdive_id": "graph-chat"}) + f"# 💬 {GRAPH_CHAT_NAME}\n\n" + "\n\n".join(parts) + "\n")
+            put(root / f"{chat_name}.md",
+                _frontmatter({"deepdive_id": "graph-chat"}) + f"# 💬 {GRAPH_CHAT_NAME}\n\n" + "\n\n".join(parts) + "\n",
+                "graph-chat")
             stats["graph_chat"] = True
 
     stats["index"] = False
     if index and metas:
-        put(root / f"{INDEX_NAME}.md", _index_md(metas, names, graph, stats["graph_chat"]))
+        put(root / f"{index_name}.md", _index_md(metas, names, graph, chat_name if stats["graph_chat"] else None),
+            "index")
         stats["index"] = True
 
-    for p in managed:   # 이번에 쓰지 않은 예전 파일 = 지운 노트·바뀐 제목·끈 항목
+    for p in managed:   # 이 앱이 예전에 썼고 이번에 쓰지 않은 파일 = 지운 노트·바뀐 제목·끈 항목
         if p not in keep:
             try:
                 p.unlink()
@@ -416,7 +461,8 @@ def _export(root: Path, extract: bool, note_chat: bool, graph_chat: bool, index:
     if ext_dir.exists() and not any(ext_dir.iterdir()):
         ext_dir.rmdir()
 
-    return {**stats, "folder": str(root), "at": datetime.now().isoformat(timespec="seconds")}
+    files = {_rel(root, p): did for p, did in keep.items()}
+    return {**stats, "folder": str(root), "at": datetime.now().isoformat(timespec="seconds")}, files
 
 
 # ---------- 총괄 문서 ----------
@@ -425,7 +471,7 @@ def _cell(s: str) -> str:
     return (s or "").replace("|", "｜").replace("\n", " ")
 
 
-def _index_md(metas: list[dict], names: dict[str, str], graph: dict, graph_chat: bool) -> str:
+def _index_md(metas: list[dict], names: dict[str, str], graph: dict, graph_chat: str | None) -> str:
     """전체 노트 목록, 직접 연결(묶음·메모 링크·설명/댓글 링크), 태그별 묶음, 연결 없는 노트를 한 문서에 모은다."""
     links = [l for l in graph["links"] if l["source"] in names and l["target"] in names]
     tag_notes: dict[str, list[str]] = {}
@@ -453,7 +499,7 @@ def _index_md(metas: list[dict], names: dict[str, str], graph: dict, graph_chat:
            _callout("info", "이 문서", "DeepDive Notes에서 내보낼 때마다 새로 만들어집니다. 여기서 고친 내용은 다음 내보내기 때 덮어써집니다.\n"
                     "Obsidian 그래프에서 이 문서가 모든 노트와 이어져 보이는 게 거슬리면 그래프 필터에 `-file:총괄`을 넣으세요."), ""]
     if graph_chat:
-        out += [f"노트 전체에 대해 나눈 채팅: [[{GRAPH_CHAT_NAME}]]", ""]
+        out += [f"노트 전체에 대해 나눈 채팅: [[{graph_chat}]]", ""]
 
     # 관계도: 직접 연결이 있는 노트만. Obsidian은 internal-link 클래스를 붙인 노드를 눌러 그 노트로 간다
     out += ["## 🗺️ 관계도", ""]
