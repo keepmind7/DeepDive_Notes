@@ -553,7 +553,8 @@ function renderList(notes = lastNotes) {
     groups = [[`🔍 검색 결과`, notes]];
   } else {
     groups = [
-      ["⏳ 진행 중", notes.filter((n) => ["queued", "running", "waiting"].includes(n.status)).reverse()],
+      ["▶️ 처리 중", notes.filter((n) => n.status === "running").reverse()],
+      ["⏳ 대기", notes.filter((n) => ["queued", "waiting"].includes(n.status)).reverse()],   // 먼저 넣은 것부터
       ["⚠️ 실패", notes.filter((n) => n.status === "error")],
       ["✅ 분석 완료", notes.filter((n) => n.status === "done")],
     ].filter(([, list]) => list.length);
