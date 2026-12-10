@@ -6,7 +6,7 @@ import base64
 import json
 import queue
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -310,6 +310,43 @@ def test_find_duplicate_ignores_failed_notes(notes_dir):
     assert P.find_duplicate("https://www.example.com/a/?utm_medium=y") is not None
 
 
+def test_duplicate_submission_and_failed_note_link_to_completed_video(notes_dir, monkeypatch):
+    short = "https://youtu.be/1JX_8QjWMeI?si=abc"
+    watch = "https://www.youtube.com/watch?v=1JX_8QjWMeI"
+    failed = make_note(kind="video", url=short, title="실패한 시도", status="error", error="HTTP 403")
+    done = make_note(kind="video", url=watch, title="완료된 영상", status="done")
+    queued = make_note(kind="video", url=short)
+    # 대기 중인 복사본이 목록에서 먼저 발견돼도 완료된 결과로 안내한다.
+    monkeypatch.setattr(P, "list_notes", lambda: [queued, failed, done])
+    api = client()
+    expected = {"id": done["id"], "title": done["title"]}
+    duplicate = api.post("/api/notes", json={"url": short})
+    assert duplicate.status_code == 409
+    assert duplicate.json()["detail"] == {
+        "message": "이미 분석한 콘텐츠입니다.", "existing": {**expected, "status": "done"}}
+    detail = api.get(f"/api/notes/{failed['id']}").json()
+    assert (detail["status"], detail["error"], detail["completed_note"]) == ("error", "HTTP 403", expected)
+    rows = api.get("/api/notes", params={"q": "실패한 시도"}).json()
+    assert [(row["id"], row["completed_note"]) for row in rows] == [(failed["id"], expected)]
+
+
+def test_failed_note_only_links_to_active_completed_copy(notes_dir):
+    url = "https://example.com/article?utm_source=share"
+    failed = make_note(url=url, status="error")
+    done = make_note(url="https://www.example.com/article/", status="done")
+    make_note(url="https://example.com/other", status="done")
+    api = client()
+    path = f"/api/notes/{failed['id']}"
+    assert api.get(path).json()["completed_note"]["id"] == done["id"]
+    P.delete_note(done["id"])
+    assert api.get(path).json()["completed_note"] is None
+    assert api.post("/api/notes", json={"url": url}).status_code == 200
+    pending = api.post("/api/notes", json={"url": url})
+    assert pending.status_code == 409
+    assert pending.json()["detail"]["message"] == "이미 등록된 콘텐츠입니다."
+    assert api.get(path).json()["completed_note"] is None
+
+
 # ---------- 링크 그래프 ----------
 
 def test_links_update_immediately_after_memo_save(notes_dir):
@@ -583,6 +620,47 @@ def test_fail_limit_error_waits_for_reset(notes_dir, monkeypatch):
     assert P.read_meta(nid)["status"] == "waiting"
 
 
+_BOT = ("DownloadError: ERROR: [youtube] pGE-JKkW-qI: Sign in to confirm you’re not a bot. "
+        "Use --cookies-from-browser or --cookies for the authentication.")
+
+
+def test_youtube_bot_block_waits_then_gives_up_with_hint(notes_dir, monkeypatch):
+    """YouTube가 봇으로 보고 막으면 잠시 뒤 자동으로 다시 시도하고, 횟수를 다 쓰면 안내와 함께 실패."""
+    monkeypatch.setattr(config, "YT_BLOCK_RETRIES", 2)
+    monkeypatch.setattr(config, "YT_BLOCK_WAIT_MIN", 20)
+    nid = make_note(kind="video", url="https://youtube.com/shorts/pGE-JKkW-qI")["id"]
+    for n in (1, 2):
+        P._fail(nid, _BOT)
+        m = P.read_meta(nid)
+        assert m["status"] == "waiting" and m["stage"] == P.YT_BLOCKED and m["yt_block_retries"] == n
+        wait = datetime.fromisoformat(m["retry_at"]) - datetime.now()
+        assert timedelta(minutes=19) < wait <= timedelta(minutes=20)
+        assert "봇으로 보고 막았습니다" in m["error"] and "not a bot" in m["error"]
+        P.retry(nid)   # 스케줄러의 재시도: 횟수는 이어서 센다
+        assert P.read_meta(nid)["yt_block_retries"] == n
+    P._fail(nid, _BOT)
+    m = P.read_meta(nid)
+    assert m["status"] == "error" and m["error"].startswith("YouTube가 이 PC의 연속 요청을")
+
+    # 직접 누른 다시 시도는 횟수를 처음부터
+    P._pending.clear()   # 위의 P.retry가 넣은 대기열 항목 (시험에는 워커가 없음)
+    c = client()
+    assert c.post(f"/api/notes/{nid}/retry").status_code == 200
+    assert P.read_meta(nid).get("yt_block_retries") is None
+
+
+@pytest.mark.parametrize("kind, url, msg", [
+    ("video", "https://youtu.be/x", "DownloadError: ERROR: [youtube] x: Sign in to confirm your age."),   # 연령 제한
+    ("video", "https://youtu.be/x", "DownloadError: ERROR: [youtube] x: Video unavailable. This video is private"),
+    ("video", "https://www.instagram.com/reel/x", "DownloadError: ERROR: HTTP Error 403: Forbidden"),       # YouTube 아님
+])
+def test_lasting_download_errors_fail_without_waiting(notes_dir, kind, url, msg):
+    nid = make_note(kind=kind, url=url)["id"]
+    P._fail(nid, msg)
+    m = P.read_meta(nid)
+    assert m["status"] == "error" and not m.get("yt_block_retries") and "봇으로" not in m["error"]
+
+
 @pytest.mark.parametrize("line, tags", [
     ("TAGS: AI, RAG", ["AI", "RAG"]),
     ("**TAGS:** AI, RAG", ["AI", "RAG"]),
@@ -643,6 +721,18 @@ def test_bundle_snapshot_and_weekly_report(notes_dir):
     assert meta["note_ids"] == [a, b] and meta["id"] in P._pending
     weekly = P.create_weekly_report(7)
     assert weekly["preset"] == "weekly" and set(weekly["note_ids"]) == {a, b}   # 묶음 노트는 제외
+
+
+def test_weekly_report_uses_finish_time_not_created_time(notes_dir):
+    """10일 전에 넣었지만 오늘 요약이 끝난 노트는 들어가고, 10일 전에 끝난 노트는 빠진다."""
+    old = (datetime.now() - timedelta(days=10)).isoformat(timespec="seconds")
+    recent = _done_note(notes_dir, "늦게 끝난 글", "본문")
+    P.update_meta(recent, created_at=old, summarized_at=datetime.now().isoformat(timespec="seconds"))
+    stale = _done_note(notes_dir, "예전에 끝난 글", "본문")
+    P.update_meta(stale, created_at=old, summarized_at=old)
+    legacy = _done_note(notes_dir, "예전 버전 노트", "본문")   # summarized_at 없음 → 등록일로
+    P.update_meta(legacy, summarized_at=None)
+    assert set(P.create_weekly_report(7)["note_ids"]) == {recent, legacy}
 
 
 def test_search_notes_memo_tag_and_snippet(notes_dir):

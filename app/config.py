@@ -67,6 +67,10 @@ AGY_FILE_MAX_MB = float(os.environ.get("AGY_FILE_MAX_MB", "95"))
 # 남은 사용량이 이 비율(%) 이하이면 작업을 시작하지 않고 초기화 시각까지 대기
 LIMIT_PAUSE_PCT = float(os.environ.get("LIMIT_PAUSE_PCT", "3"))
 
+# YouTube가 연속 요청을 봇으로 보고 막으면(봇 확인·403·429) 이만큼(분) 기다렸다 자동으로 다시 시도, 최대 횟수
+YT_BLOCK_WAIT_MIN = float(os.environ.get("YT_BLOCK_WAIT_MIN", "20"))
+YT_BLOCK_RETRIES = int(os.environ.get("YT_BLOCK_RETRIES", "3"))
+
 # 그래프 채팅: 질문마다 관련 노트를 최대 GRAPH_CHAT_NOTES개 골라, 합쳐서 GRAPH_CHAT_MAX_CHARS자 안에서
 # 요약 → (남으면) 원문 추출본 순으로 Claude에게 보낸다
 GRAPH_CHAT_NOTES = int(os.environ.get("GRAPH_CHAT_NOTES", "6"))

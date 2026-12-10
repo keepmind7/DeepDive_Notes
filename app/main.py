@@ -189,7 +189,7 @@ def create(body: UrlIn):
         return pipeline.create_url_note(url, video_height=body.video_height, force=body.force)
     except pipeline.Duplicate as e:
         m = e.meta
-        raise HTTPException(409, {"message": "이미 등록된 콘텐츠입니다",
+        raise HTTPException(409, {"message": str(e),
                                   "existing": {"id": m["id"], "title": m.get("title"), "status": m.get("status")}})
 
 
@@ -221,6 +221,7 @@ def detail(nid: str):
     memo = (pipeline.read_text(nid, "memo.md") or "").rstrip()
     return {
         **meta,
+        "completed_note": pipeline.completed_note_for(meta),
         "video_id": pipeline.youtube_id(meta["url"]) if meta.get("kind") == "video" else None,
         "queue_position": pipeline.queue_position(nid),
         "summary": pipeline.read_text(nid, "summary.md"),
@@ -416,7 +417,8 @@ def trash_empty():
 @app.post("/api/notes/{nid}/retry")
 def retry(nid: str):
     _get_idle(nid)
-    return pipeline.retry(nid)
+    # 직접 누른 다시 시도는 YouTube 차단 자동 재시도 횟수를 처음부터 다시 센다 (스케줄러의 재시도는 이어서 셈)
+    return pipeline.retry(nid, yt_block_retries=None)
 
 
 @app.post("/api/notes/{nid}/resummarize")

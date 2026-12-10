@@ -52,6 +52,7 @@ TAG_REUSE_INSTRUCTION = (
 
 # 단계 이름 (화면은 meta.steps / meta.stage를 그대로 그린다)
 WAIT, DONE, FAILED, LIMIT = "대기 중", "완료", "실패", "사용량 한도 대기"
+YT_BLOCKED = "YouTube 차단 대기"
 DOWNLOAD, VIDEO = "영상 다운로드 중", "영상 분석 중 (Gemini)"
 EXTRAS = "설명·댓글 가져오는 중"
 ARTICLE, IMAGE = "본문 추출 중", "이미지 분석 중 (Gemini)"
@@ -80,7 +81,7 @@ class NotCancellable(Exception):
 
 class Duplicate(Exception):
     def __init__(self, meta: dict):
-        super().__init__("이미 등록된 콘텐츠입니다")
+        super().__init__("이미 분석한 콘텐츠입니다." if meta["status"] == "done" else "이미 등록된 콘텐츠입니다.")
         self.meta = meta
 
 
@@ -201,7 +202,7 @@ def youtube_id(url: str) -> str | None:
         host = host.removeprefix(prefix)
     if host == "youtu.be":
         return u.path.strip("/").split("/")[0] or None
-    if host.endswith("youtube.com"):
+    if host == "youtube.com" or host.endswith(".youtube.com"):
         if u.path == "/watch":
             return (parse_qs(u.query).get("v") or [None])[0]
         m = re.match(r"^/(shorts|live|embed|v)/([\w-]{6,})", u.path)
@@ -220,11 +221,30 @@ def canonical_key(url: str) -> str:
     return f"{host}{u.path.rstrip('/') or '/'}" + (f"?{urlencode(q)}" if q else "")
 
 
+def _notes_by_url(metas: list[dict]) -> dict[str, dict]:
+    """같은 URL이면 완료된 결과를 우선하고, 같은 우선순위 안에서는 목록 순서를 따른다."""
+    by_url = {}
+    for meta in metas:
+        if not meta.get("url") or meta["status"] == "error":
+            continue
+        key = canonical_key(meta["url"])
+        existing = by_url.get(key)
+        if existing is None or (meta["status"] == "done" and existing["status"] != "done"):
+            by_url[key] = meta
+    return by_url
+
+
 def find_duplicate(url: str) -> dict | None:
-    """실패한 노트는 중복으로 치지 않는다 (다시 넣는 것 = 다시 해 보겠다는 뜻)."""
-    key = canonical_key(url)
-    return next((m for m in list_notes()
-                 if m.get("url") and m.get("status") != "error" and canonical_key(m["url"]) == key), None)
+    return _notes_by_url(list_notes()).get(canonical_key(url))
+
+
+def completed_note_for(meta: dict, by_url: dict[str, dict] | None = None) -> dict | None:
+    if meta["status"] != "error" or not meta.get("url"):
+        return None
+    match = find_duplicate(meta["url"]) if by_url is None else by_url.get(canonical_key(meta["url"]))
+    if match and match["status"] == "done":
+        return {"id": match["id"], "title": match["title"]}
+    return None
 
 
 # ---------- 노트 생성 ----------
@@ -259,13 +279,14 @@ def _new_note(kind: str, **fields) -> dict:
 
 
 def create_url_note(url: str, *, video_height: int | None = None, force: bool = False) -> dict:
-    if not force:
-        dup = find_duplicate(url)
-        if dup:
-            raise Duplicate(dup)
     is_video = youtube_id(url) is not None
     extra = {"video_height": video_height} if is_video and video_height else {}
-    meta = _new_note("video" if is_video else "article", url=url, title=url, **extra)
+    with _lock:   # 두 탭에서 같은 주소를 동시에 등록해도 한 노트만 만든다.
+        if not force:
+            dup = find_duplicate(url)
+            if dup:
+                raise Duplicate(dup)
+        meta = _new_note("video" if is_video else "article", url=url, title=url, **extra)
     enqueue(meta["id"])
     return meta
 
@@ -350,9 +371,11 @@ def create_bundle(note_ids: list[str], preset: str = "compare", title: str = "")
 
 def create_weekly_report(days: int = 7) -> dict:
     since = datetime.now() - timedelta(days=days)
+    # 등록일이 아니라 요약이 끝난 시각으로 고른다 (예전에 넣었다가 최근에 처리가 끝난 노트도 들어가도록).
+    # summarized_at이 없는 예전 버전 노트는 등록일로 대신한다.
     metas = [m for m in list_notes()
              if m.get("status") == "done" and m.get("kind") != "bundle"
-             and datetime.fromisoformat(m["created_at"]) >= since]
+             and datetime.fromisoformat(m.get("summarized_at") or m["created_at"]) >= since]
     if not metas:
         raise UserError(f"최근 {days}일 동안 완료된 노트가 없습니다")
     metas.reverse()  # 오래된 것부터
@@ -1858,9 +1881,39 @@ def _worker() -> None:
             _jobs.task_done()
 
 
+# yt-dlp 다운로드가 YouTube에 막힌 경우. 영상을 여러 개 연달아 받으면 YouTube가 이 PC를 봇으로 보고
+# 잠시 막는데("Sign in to confirm you're not a bot"·403·429), 보통 시간이 지나면 풀린다.
+# 연령 제한("Sign in to confirm your age")·비공개 영상처럼 기다려도 안 풀리는 오류는 넣지 않는다.
+_YT_BLOCK = re.compile(r"not a bot|HTTP Error 403|HTTP Error 429|Too Many Requests", re.I)
+_YT_BLOCK_HINT = ("YouTube가 이 PC의 연속 요청을 봇으로 보고 막았습니다. 보통 시간이 지나면 풀리니 잠시 뒤 '다시 시도'를 누르세요. "
+                  "계속 막히면 yt-dlp를 최신으로 올리세요: py -m pip install --user -U yt-dlp")
+
+
+def _is_youtube_block(meta: dict, msg: str) -> bool:
+    return (meta.get("kind") == "video" and "youtu" in (meta.get("url") or "")
+            and "DownloadError" in msg and bool(_YT_BLOCK.search(msg)))
+
+
+def _youtube_blocked(nid: str, meta: dict, msg: str) -> bool:
+    """YouTube 차단이면 YT_BLOCK_WAIT_MIN분 뒤 자동으로 다시 시도하도록 대기시키고 True (최대 YT_BLOCK_RETRIES번)."""
+    if not _is_youtube_block(meta, msg):
+        return False
+    tries = int(meta.get("yt_block_retries") or 0)
+    if tries >= config.YT_BLOCK_RETRIES:
+        return False
+    retry_at = (datetime.now() + timedelta(minutes=config.YT_BLOCK_WAIT_MIN)).isoformat(timespec="seconds")
+    update_meta(nid, status="waiting", stage=YT_BLOCKED, progress=None, stage_detail=None, retry_at=retry_at,
+                error=f"{_YT_BLOCK_HINT}\n\n{msg}"[:2000], yt_block_retries=tries + 1)
+    return True
+
+
 def _fail(nid: str, msg: str) -> None:
     try:
         meta = read_meta(nid)
+        if _youtube_blocked(nid, meta, msg):
+            return
+        if _is_youtube_block(meta, msg):
+            msg = f"{_YT_BLOCK_HINT}\n\n{msg}"   # 자동 다시 시도를 다 쓴 뒤
         # 오류 내용이 사용량 한도로 보일 때만 '한도 대기'로 돌린다. (내용과 상관없이 남은 사용량만 보면,
         # 죽은 URL·파일 크기 초과 같은 일반 오류도 사용량이 적을 때 몇 시간 뒤 헛되이 다시 시도된다)
         reset_at = _limit_reset_at(nid, meta, fresh=True) if _LIMIT_HINT.search(msg) else None
@@ -1968,7 +2021,9 @@ def _lowered(text: str) -> str:
 def search_notes(q: str = "", tag: str = "") -> list[dict]:
     terms = [t for t in q.lower().split() if t]
     out = []
-    for meta in list_notes():
+    metas = list_notes()
+    by_url = None
+    for meta in metas:
         if tag and tag.lower() not in [t.lower() for t in meta.get("tags") or []]:
             continue
         if terms:
@@ -1979,6 +2034,10 @@ def search_notes(q: str = "", tag: str = "") -> list[dict]:
             if not all(t in head or any(t in low for low in lows) for t in terms):
                 continue
             meta = {**meta, "snippet": next(filter(None, (_snippet(t, terms[0]) for t in texts)), None)}
+        if meta["status"] == "error" and meta.get("url"):
+            if by_url is None:
+                by_url = _notes_by_url(metas)
+            meta["completed_note"] = completed_note_for(meta, by_url)
         out.append(meta)
     return out
 

@@ -122,6 +122,9 @@
   .srcnotes a { color: var(--accent); cursor: pointer; }
   .status { margin: 18px 0; padding: 12px 14px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); display: flex; align-items: center; gap: 10px; font-size: 14px; }
   .status.error { border-color: var(--err); color: var(--err); align-items: flex-start; flex-direction: column; }
+  .status.duplicate { align-items: flex-start; flex-direction: column; }
+  .status.duplicate summary { cursor: pointer; color: var(--muted); }
+  .status.duplicate pre { margin: 6px 0; }
   .status.waiting { border-color: var(--warn); }
   .status pre { white-space: pre-wrap; margin: 0; font-size: 12px; color: var(--ink); }
   .status .actions { margin-left: auto; display: flex; gap: 6px; flex: none; }
@@ -435,6 +438,9 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const STATUS_LABEL = { queued: "대기", running: "처리 중", waiting: "한도 대기", done: "완료", error: "실패" };
+// waiting은 두 가지: 구독 사용량 한도(초기화 시각까지) · YouTube 일시 차단(서버 pipeline.YT_BLOCKED, 잠시 뒤 자동 재시도)
+const YT_BLOCKED = "YouTube 차단 대기";
+const waitTitle = (n) => n.stage === YT_BLOCKED ? "YouTube 일시 차단 — 잠시 뒤 자동으로 다시 시도" : "구독 사용량 한도 대기";
 const KIND_ICON = { video: "🎬", article: "📰", pdf: "📄", image: "🖼", text: "📝", bundle: "📚" };
 const WELCOME = $("content").innerHTML;
 
@@ -517,10 +523,10 @@ const kindIcon = (n) => n.kind === "bundle" && n.preset === "weekly" ? "📊" : 
 
 function noteItem(n) {
   const selectable = n.status === "done" && n.kind !== "bundle";
-  const cls = [n.status, n.id === current && !selectMode ? "active" : "", selectMode && !selectable ? "disabled" : ""].join(" ");
+  const cls = [n.completed_note ? "duplicate" : n.status, n.id === current && !selectMode ? "active" : "", selectMode && !selectable ? "disabled" : ""].join(" ");
   const when = n.created_at.slice(5, 16).replace("T", " ");
-  const label = n.status === "done" ? "" : n.status === "waiting" && n.retry_at
-    ? `한도 대기 (${fmtWhen(n.retry_at)} 재시도) · ` : `${STATUS_LABEL[n.status] || n.status} · `;
+  const label = n.completed_note ? "이미 분석함 · " : n.status === "done" ? "" : n.status === "waiting" && n.retry_at
+    ? `${n.stage === YT_BLOCKED ? "YouTube 차단 대기" : "한도 대기"} (${fmtWhen(n.retry_at)} 재시도) · ` : `${STATUS_LABEL[n.status] || n.status} · `;
   return `<button class="item ${cls}" data-id="${n.id}">
     ${selectMode ? `<input type="checkbox" class="cb" tabindex="-1" ${selected.has(n.id) ? "checked" : ""} ${selectable ? "" : "disabled"}>` : ""}
     <div class="main"><div class="t">${esc(n.title)}</div>
@@ -560,7 +566,8 @@ function renderList(notes = lastNotes) {
     groups = [
       ["▶️ 처리 중", notes.filter((n) => n.status === "running").reverse()],
       ["⏳ 대기", notes.filter((n) => ["queued", "waiting"].includes(n.status)).reverse()],   // 먼저 넣은 것부터
-      ["⚠️ 실패", notes.filter((n) => n.status === "error")],
+      ["⚠️ 실패", notes.filter((n) => n.status === "error" && !n.completed_note)],
+      ["이미 분석한 콘텐츠", notes.filter((n) => n.completed_note)],
       ["✅ 분석 완료", notes.filter((n) => n.status === "done")],
     ].filter(([, list]) => list.length);
   }
@@ -820,13 +827,14 @@ $("urlForm").addEventListener("submit", async (e) => {
           const ex = err.detail.existing;
           if (urls.length === 1) {
             // 취소·Esc는 언제나 '아무것도 안 함'. 새로 분석(다운로드·사용량 소모)은 명시적으로 한 번 더 확인한다.
-            if (confirm(`이미 등록된 콘텐츠입니다:\n"${ex.title}"\n\n기존 노트를 열까요?`)) { await open(ex.id); }
+            const prompt = ex.status === "done" ? "완료된 노트를 열까요?" : "등록된 노트를 열까요?";
+            if (confirm(`${err.detail.message}\n"${ex.title}"\n\n${prompt}`)) { await open(ex.id); }
             else if (confirm("그래도 새로 분석할까요?\n\n새 노트를 만들고 처음부터 다시 분석합니다 (영상은 다시 내려받고 구독 사용량을 씁니다).")) {
               try {
                 created.push(await api("/api/notes", { method: "POST", body: JSON.stringify({ url, video_height: height, force: true }) }));
               } catch (err2) { errors.push(`${url}: ${err2.message}`); }
             }
-          } else dups.push(ex.title);
+          } else dups.push(`${ex.status === "done" ? "이미 분석함" : "이미 등록됨"} · ${ex.title}`);
         } else errors.push(`${url}: ${err.message}`);
       }
     }
@@ -956,7 +964,7 @@ async function refresh(light = false) {
   noteData = n;
   setSwitching(false);
   const key = JSON.stringify([n.status, n.stage, n.stage_detail, n.title, n.error, n.queue_position, n.retry_at,
-    n.summarized_at, n.tags, n.steps, !!n.summary, !!n.extract, n.download]);
+    n.summarized_at, n.tags, n.steps, !!n.summary, !!n.extract, n.download, n.completed_note]);
   if (key !== lastRender) {
     const listChanged = !lastRender || JSON.parse(lastRender)[0] !== n.status || JSON.parse(lastRender)[3] !== n.title;
     renderNote(n); lastRender = key; tickProgress();
@@ -990,12 +998,18 @@ function renderNote(n) {
       }).join(" · ")}</div>` : "";
 
   let status = "";
-  if (n.status === "error") {
+  if (n.completed_note) {
+    status = `<div class="status duplicate"><strong>이미 분석한 콘텐츠입니다.</strong>
+      <span>${esc(n.completed_note.title)}</span>
+      <button class="btn sm" data-open="${esc(n.completed_note.id)}">완료된 노트 열기</button>
+      <details><summary>이번 시도의 실패 사유</summary><pre>${esc(n.error)}</pre>
+      <button class="btn ghost sm" data-act="retry">다시 시도</button></details></div>`;
+  } else if (n.status === "error") {
     status = `<div class="status error"><strong>처리에 실패했습니다</strong><pre>${esc(n.error)}</pre>
       <div class="actions"><button class="btn ghost sm" data-act="retry">다시 시도</button>
       <button class="btn ghost sm danger" data-act="delete">삭제</button></div></div>`;
   } else if (n.status === "waiting") {
-    status = `<div class="status waiting"><div class="body"><strong>⏸ 구독 사용량 한도 대기</strong>
+    status = `<div class="status waiting"><div class="body"><strong>⏸ ${waitTitle(n)}</strong>
       <div class="detail" style="margin:4px 0 0">${n.retry_at ? `${fmtWhen(n.retry_at)} 이후 자동으로 다시 시작합니다.` : ""}
       ${n.error ? `<br>마지막 오류: ${esc(n.error)}` : ""}</div></div>
       <span class="actions"><button class="btn ghost sm" data-act="retry">지금 다시 시도</button>
@@ -2082,9 +2096,10 @@ function watchJobs(notes) {
     if (n.status === "done") {
       if (n.error) notifyJob(n, "warn", "⚠️ 다시 처리 실패 — 이전 결과를 유지합니다", n.error);
       else notifyJob(n, "ok", "✅ 분석 완료");
-    } else if (n.status === "error") notifyJob(n, "err", "❌ 처리 실패", n.error || "");
+    } else if (n.completed_note) notifyJob(n, "ok", "이미 분석한 콘텐츠입니다.", n.completed_note.title);
+    else if (n.status === "error") notifyJob(n, "err", "❌ 처리 실패", n.error || "");
     else if (n.status === "waiting" && was !== "waiting")
-      notifyJob(n, "warn", "⏸ 사용량 한도 대기", n.retry_at ? `${fmtWhen(n.retry_at)} 이후 자동으로 다시 시작합니다` : "");
+      notifyJob(n, "warn", `⏸ ${waitTitle(n)}`, n.retry_at ? `${fmtWhen(n.retry_at)} 이후 자동으로 다시 시작합니다` : "");
   }
 }
 
@@ -2118,6 +2133,10 @@ async function pollList() {
   try {
     if (!selectMode) await loadList();
     if (searchQ || searchTag || selectMode) { allNotes = await api("/api/notes"); watchJobs(allNotes); }
+    if (noteData?.id === current && noteData?.status === "error") {
+      const row = allNotes.find((n) => n.id === current);
+      if (row && JSON.stringify(row.completed_note || null) !== JSON.stringify(noteData.completed_note || null)) await refresh();
+    }
   } catch { /* 서버가 잠깐 꺼져도 오류를 쌓지 않음 */ }
   setTimeout(pollList, allNotes.some((n) => BUSY.includes(n.status)) ? 4000 : 10000);
 }
