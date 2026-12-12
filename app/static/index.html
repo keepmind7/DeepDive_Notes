@@ -280,6 +280,12 @@
   .gtip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 12px; max-width: 300px; box-shadow: 0 6px 18px rgba(0,0,0,.15); }
   .gtip b { display: block; font-size: 13px; margin-bottom: 2px; }
   .gtip div { color: var(--muted); }
+  /* 확대·축소 막대 (그래프 오른쪽 아래) */
+  .gzoom { position: absolute; right: 10px; bottom: 10px; display: flex; align-items: center; gap: 2px; padding: 3px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.08); font-size: 12px; user-select: none; }
+  .gzoom button { min-width: 26px; height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--ink); font: inherit; cursor: pointer; }
+  .gzoom button:hover { background: var(--bg); }
+  .gzoom input { width: 110px; margin: 0 4px; accent-color: var(--accent); cursor: pointer; }
+  .gzoom #gzPct { min-width: 50px; font-variant-numeric: tabular-nums; }
 
   /* 알림 (왼쪽 아래): 작업 완료·실패, 휴지통 되돌리기, 근거 위치 */
   .toasts { position: fixed; left: 12px; bottom: 12px; z-index: 60; display: flex; flex-direction: column; gap: 8px;
@@ -752,7 +758,18 @@ document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === "KeyK") {
     e.preventDefault();
     qo ? closeQuick() : openQuick();
+    return;
   }
+  // 그래프 화면: + − 로 확대·축소 (Shift를 함께 누르면 잘게), 0 으로 맞춤. 글을 쓰는 중에는 무시.
+  if (!graphZoom || !inGraph || qo || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target;
+  if (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && t.type !== "range" && t.type !== "checkbox") return;
+  const step = e.shiftKey ? 1.02 : GZ_STEP;
+  if (e.code === "Equal" || e.code === "NumpadAdd") graphZoom.by(step);
+  else if (e.code === "Minus" || e.code === "NumpadSubtract") graphZoom.by(1 / step);
+  else if (e.code === "Digit0" || e.code === "Numpad0") graphZoom.fit();
+  else return;
+  e.preventDefault();
 });
 
 $("list").addEventListener("click", (e) => {
@@ -1707,6 +1724,8 @@ window.addEventListener("beforeunload", (e) => {
 // 노드: 노트(●) · 묶음·리포트 노트(◆) · 태그(회색, 켜고 끌 수 있음)
 // 선: 메모의 [[링크]] (실선) · 묶음 → 원래 노트 (점선) · 노트 → 태그 (가는 선)
 let d3Ready = null, graphSim = null, graphData = null, graphFocus = null;
+let graphZoom = null;   // 지금 그래프의 확대·축소 조작 { by(배율), to(배율), fit() } — 키보드 단축키가 쓴다
+const GZ_MIN = 0.1, GZ_MAX = 8, GZ_STEP = 1.1;   // 확대 범위 10%~800%, 버튼·키 한 번에 10% (Shift+키는 2%)
 // 그래프 화면의 오른쪽 채팅은 노트 전체에 대해 묻는다 (채팅 대상 키 "graph")
 let inGraph = false, graphChat = [], graphSrc = new Set();
 const graphRO = new ResizeObserver(() => fitGraphBox());
@@ -1724,6 +1743,7 @@ function loadD3() {
 function leaveGraph() {
   graphSim?.stop();
   graphSim = null;
+  graphZoom = null;
   graphRO.disconnect();
   if (inGraph) { inGraph = false; $("msgs").innerHTML = ""; delete $("msgs").dataset.key; }
 }
@@ -1755,7 +1775,7 @@ async function showGraph(focusId = current) {
         <label><input type="checkbox" id="gTags" ${showTags ? "checked" : ""}> 태그 표시</label>
         <button class="btn ghost xs" id="gExport" title="노트를 Obsidian 보관함(Markdown 파일)으로 내보내 다른 곳에서 보기">📤 Obsidian으로 내보내기</button></div></div>
     <div class="gwrap" id="gwrap"><div class="empty">불러오는 중…</div></div>
-    <div class="ghint">노드를 누르면 노트가 열리고, 태그를 누르면 왼쪽 목록이 그 태그로 걸러집니다 · 끌어서 옮기기 · 휠로 확대·축소 · 오른쪽 채팅에 물으면 관련 노트를 찾아 <b style="color:var(--warn)">테두리</b>로 표시합니다</div>`;
+    <div class="ghint">노드를 누르면 노트가 열리고, 태그를 누르면 왼쪽 목록이 그 태그로 걸러집니다 · 끌어서 옮기기 · 휠로 확대·축소 (Shift+휠은 잘게, 오른쪽 아래 막대·<kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd> 키로도) · 오른쪽 채팅에 물으면 관련 노트를 찾아 <b style="color:var(--warn)">테두리</b>로 표시합니다</div>`;
   graphRO.observe($("gwrap"));
   $("gExport").addEventListener("click", () => showExport());
   $("gTags").addEventListener("change", (e) => { localStorage.setItem("graphTags", e.target.checked ? "1" : "0"); drawGraph(); });
@@ -1800,7 +1820,14 @@ function drawGraph() {
   }
   for (const n of nodes) n.r = n.type === "tag" ? 3 + Math.sqrt(n.count) * 1.6 : 6 + Math.sqrt(degree.get(n.id) || 0) * 1.6;
 
-  wrap.innerHTML = `<svg id="gsvg"></svg><div class="gtip" id="gtip" hidden></div>`;
+  wrap.innerHTML = `<svg id="gsvg"></svg><div class="gtip" id="gtip" hidden></div>
+    <div class="gzoom" title="휠: 한 칸에 약 5% · Shift+휠: 약 1% · Ctrl+휠: 크게 · 키보드 + − 0">
+      <button id="gzOut" title="축소 (−)">−</button>
+      <input type="range" id="gzRange" min="${Math.log(GZ_MIN)}" max="${Math.log(GZ_MAX)}" step="0.005" aria-label="확대 비율">
+      <button id="gzIn" title="확대 (+)">+</button>
+      <button id="gzPct" title="100%로">100%</button>
+      <button id="gzFit" title="전체가 보이게 맞춤 (0)">⤢ 맞춤</button>
+    </div>`;
   const W = wrap.clientWidth, H = wrap.clientHeight;
   const svg = d3.select("#gsvg").attr("viewBox", [-W / 2, -H / 2, W, H]).classed("dense", noteCount > 60);
   const root = svg.append("g");
@@ -1863,16 +1890,41 @@ function drawGraph() {
   sim.on("tick", paint).alpha(0.05).restart();
   graphSim = sim;
 
-  const zoom = d3.zoom().scaleExtent([0.2, 5]).on("zoom", (e) => {
-    root.attr("transform", e.transform);
-    svg.classed("zoomed", e.transform.k >= 1.4);
-  });
+  const zoom = d3.zoom().scaleExtent([GZ_MIN, GZ_MAX])
+    // d3 기본은 휠 한 칸(100px)에 약 15% — 너무 커서 약 5%로 줄인다. Shift는 약 1%, Ctrl(터치패드 핀치 포함)은 크게.
+    // Windows Chrome은 Shift+휠을 가로 스크롤(deltaX)로 바꿔 보내므로 그 값도 받는다.
+    .wheelDelta((e) => {
+      const d = e.deltaY || (e.shiftKey ? e.deltaX : 0);
+      return -d * (e.deltaMode === 1 ? 0.05 : e.deltaMode ? 1 : 0.002) * (e.ctrlKey ? 3 : e.shiftKey ? 0.07 : 0.33);
+    })
+    .on("zoom", (e) => {
+      root.attr("transform", e.transform);
+      svg.classed("zoomed", e.transform.k >= 1.4);
+      $("gzPct").textContent = `${Math.round(e.transform.k * 100)}%`;
+      $("gzRange").value = Math.log(e.transform.k);
+    });
   svg.call(zoom).on("dblclick.zoom", null);
   // 화면에 꽉 차게 (라벨이 오른쪽으로 뻗으므로 오른쪽 여백을 더 둔다)
-  const xs = nodes.map((d) => d.x), ys = nodes.map((d) => d.y);
-  const x0 = Math.min(...xs) - 30, x1 = Math.max(...xs) + 140, y0 = Math.min(...ys) - 30, y1 = Math.max(...ys) + 30;
-  const k = Math.min(1.3, 0.95 * Math.min(W / (x1 - x0), H / (y1 - y0)));
-  svg.call(zoom.transform, d3.zoomIdentity.scale(k).translate(-(x0 + x1) / 2, -(y0 + y1) / 2));
+  const fitTransform = () => {
+    const w = wrap.clientWidth, h = wrap.clientHeight;
+    const xs = nodes.map((d) => d.x), ys = nodes.map((d) => d.y);
+    const x0 = Math.min(...xs) - 30, x1 = Math.max(...xs) + 140, y0 = Math.min(...ys) - 30, y1 = Math.max(...ys) + 30;
+    const k = Math.max(GZ_MIN, Math.min(1.3, 0.95 * Math.min(w / (x1 - x0), h / (y1 - y0))));
+    return d3.zoomIdentity.scale(k).translate(-(x0 + x1) / 2, -(y0 + y1) / 2);
+  };
+  svg.call(zoom.transform, fitTransform());
+  // 버튼·키보드는 화면 가운데를 기준으로 부드럽게 바꾼다 (휠·핀치는 마우스 위치 기준)
+  const ease = () => svg.interrupt().transition().duration(160);
+  graphZoom = {
+    by: (f) => ease().call(zoom.scaleBy, f),
+    to: (k) => ease().call(zoom.scaleTo, k),
+    fit: () => ease().call(zoom.transform, fitTransform()),
+  };
+  $("gzIn").addEventListener("click", () => graphZoom.by(GZ_STEP));
+  $("gzOut").addEventListener("click", () => graphZoom.by(1 / GZ_STEP));
+  $("gzPct").addEventListener("click", () => graphZoom.to(1));
+  $("gzFit").addEventListener("click", () => graphZoom.fit());
+  $("gzRange").addEventListener("input", (e) => svg.interrupt().call(zoom.scaleTo, Math.exp(+e.target.value)));
 
   node.call(d3.drag()
     .on("start", (e, d) => { if (!e.active) sim.alphaTarget(0.3).restart(); d.fx = d.x; d.fy = d.y; })
