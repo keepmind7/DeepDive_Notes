@@ -661,6 +661,46 @@ def test_lasting_download_errors_fail_without_waiting(notes_dir, kind, url, msg)
     assert m["status"] == "error" and not m.get("yt_block_retries") and "봇으로" not in m["error"]
 
 
+# 12-15 실제 오류 그대로 (yt-dlp 글자색 코드·\r 포함)
+_DROP = ("DownloadError: \x1b[0;31mERROR:\x1b[0m \r[download] Got error: ('Connection aborted.', "
+         "ConnectionResetError(10054, '현재 연결은 원격 호스트에 의해 강제로 끊겼습니다', None, 10054, None))")
+
+
+def test_connection_drop_waits_briefly_then_gives_up(notes_dir, monkeypatch):
+    """받는 도중 연결이 끊기면 몇 분 뒤 자동으로 다시 시도하고, 횟수를 다 쓰면 안내와 함께 실패. 글자색 코드는 지운다."""
+    monkeypatch.setattr(config, "NET_RETRIES", 2)
+    monkeypatch.setattr(config, "NET_RETRY_WAIT_MIN", 2)
+    nid = make_note(kind="video", url="https://youtu.be/8XAN_LmliG0")["id"]
+    for n in (1, 2):
+        P._fail(nid, _DROP)
+        m = P.read_meta(nid)
+        assert m["status"] == "waiting" and m["stage"] == P.NET_DROPPED and m["net_retries"] == n
+        wait = datetime.fromisoformat(m["retry_at"]) - datetime.now()
+        assert timedelta(minutes=1) < wait <= timedelta(minutes=2)
+        assert "\x1b" not in m["error"] and "\r" not in m["error"] and "ERROR: [download]" in m["error"]
+        assert not m.get("yt_block_retries")   # YouTube 차단으로 세지 않는다
+        P.retry(nid)
+    P._fail(nid, _DROP)
+    m = P.read_meta(nid)
+    assert m["status"] == "error" and m["error"].startswith("영상·글을 받는 도중 연결이 끊겼습니다")
+
+    P._pending.clear()
+    assert client().post(f"/api/notes/{nid}/retry").status_code == 200
+    assert P.read_meta(nid).get("net_retries") is None
+
+
+@pytest.mark.parametrize("msg", [
+    "RuntimeError: 페이지를 가져오지 못함: 사이트의 보안 인증서를 확인할 수 없습니다 (CERTIFICATE_VERIFY_FAILED)",
+    "CliError: agy 응답 없음 (Connection reset)",   # Gemini·Claude CLI 오류는 다운로드 오류가 아니다
+    "DownloadError: ERROR: [youtube] x: Video unavailable",
+])
+def test_other_errors_are_not_connection_drops(notes_dir, msg):
+    nid = make_note(kind="video", url="https://youtu.be/x")["id"]
+    P._fail(nid, msg)
+    m = P.read_meta(nid)
+    assert m["status"] == "error" and not m.get("net_retries")
+
+
 @pytest.mark.parametrize("line, tags", [
     ("TAGS: AI, RAG", ["AI", "RAG"]),
     ("**TAGS:** AI, RAG", ["AI", "RAG"]),

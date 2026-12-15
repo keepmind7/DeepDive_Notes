@@ -53,6 +53,7 @@ TAG_REUSE_INSTRUCTION = (
 # 단계 이름 (화면은 meta.steps / meta.stage를 그대로 그린다)
 WAIT, DONE, FAILED, LIMIT = "대기 중", "완료", "실패", "사용량 한도 대기"
 YT_BLOCKED = "YouTube 차단 대기"
+NET_DROPPED = "연결 끊김 대기"
 DOWNLOAD, VIDEO = "영상 다운로드 중", "영상 분석 중 (Gemini)"
 EXTRAS = "설명·댓글 가져오는 중"
 ARTICLE, IMAGE = "본문 추출 중", "이미지 분석 중 (Gemini)"
@@ -1894,26 +1895,52 @@ def _is_youtube_block(meta: dict, msg: str) -> bool:
             and "DownloadError" in msg and bool(_YT_BLOCK.search(msg)))
 
 
-def _youtube_blocked(nid: str, meta: dict, msg: str) -> bool:
-    """YouTube 차단이면 YT_BLOCK_WAIT_MIN분 뒤 자동으로 다시 시도하도록 대기시키고 True (최대 YT_BLOCK_RETRIES번)."""
-    if not _is_youtube_block(meta, msg):
-        return False
-    tries = int(meta.get("yt_block_retries") or 0)
-    if tries >= config.YT_BLOCK_RETRIES:
-        return False
-    retry_at = (datetime.now() + timedelta(minutes=config.YT_BLOCK_WAIT_MIN)).isoformat(timespec="seconds")
-    update_meta(nid, status="waiting", stage=YT_BLOCKED, progress=None, stage_detail=None, retry_at=retry_at,
-                error=f"{_YT_BLOCK_HINT}\n\n{msg}"[:2000], yt_block_retries=tries + 1)
-    return True
+# 받는 도중 연결이 끊긴 경우 (WinError 10054 "원격 호스트에 의해 강제로 끊겼습니다", 응답 없음 등).
+# 네트워크·상대 서버의 순간적인 문제라 보통 몇 분 뒤 다시 하면 된다. 인증서 오류·404처럼
+# 다시 해도 같은 오류는 넣지 않는다. (Gemini·Claude CLI 오류는 DownloadError·requests 오류가 아니라 해당 없음)
+_NET_DROP = re.compile(r"Connection aborted|Connection reset|ConnectionResetError|RemoteDisconnected|IncompleteRead"
+                       r"|Read timed out|ConnectTimeout|ReadTimeout|getaddrinfo failed|Temporary failure in name resolution"
+                       r"|WinError 100(?:53|54|60)|\b100(?:53|54|60)\b", re.I)
+_NET_DROP_HINT = ("영상·글을 받는 도중 연결이 끊겼습니다 (인터넷·회사망·상대 서버의 순간적인 문제). "
+                  "보통 잠시 뒤 다시 하면 됩니다. 계속되면 인터넷 연결이나 VPN·프록시를 확인하세요.")
+
+
+def _is_net_drop(meta: dict, msg: str) -> bool:
+    return bool(re.match(r"(DownloadError|ConnectionError|ConnectionResetError|ConnectionAbortedError|ChunkedEncodingError|ReadTimeout|ConnectTimeout)\b", msg)
+                and _NET_DROP.search(msg))
+
+
+# 기다리면 풀리는 오류: 판별, 대기 단계 이름, 안내, 대기(분)·최대 횟수 설정 이름, 횟수를 세는 meta 필드
+_AUTO_RETRY = (
+    (_is_youtube_block, YT_BLOCKED, _YT_BLOCK_HINT, "YT_BLOCK_WAIT_MIN", "YT_BLOCK_RETRIES", "yt_block_retries"),
+    (_is_net_drop, NET_DROPPED, _NET_DROP_HINT, "NET_RETRY_WAIT_MIN", "NET_RETRIES", "net_retries"),
+)
+RETRY_COUNTERS = tuple(r[-1] for r in _AUTO_RETRY)   # 직접 누른 '다시 시도'는 이 횟수들을 처음부터 센다
+
+
+def _auto_retry(nid: str, meta: dict, msg: str) -> str | None:
+    """기다리면 풀리는 오류면 정해진 시간 뒤 자동으로 다시 시도하도록 대기시키고 None.
+    횟수를 다 썼으면 안내를 붙인 실패 메시지, 해당 없으면 msg 그대로."""
+    for match, stage, hint, wait_key, tries_key, counter in _AUTO_RETRY:
+        if not match(meta, msg):
+            continue
+        tries = int(meta.get(counter) or 0)
+        if tries >= getattr(config, tries_key):
+            return f"{hint}\n\n{msg}"
+        retry_at = (datetime.now() + timedelta(minutes=getattr(config, wait_key))).isoformat(timespec="seconds")
+        update_meta(nid, status="waiting", stage=stage, progress=None, stage_detail=None, retry_at=retry_at,
+                    error=f"{hint}\n\n{msg}"[:2000], **{counter: tries + 1})
+        return None
+    return msg
 
 
 def _fail(nid: str, msg: str) -> None:
+    msg = re.sub(r"\x1b\[[0-9;]*m", "", msg).replace("\r", "").strip()   # yt-dlp 오류의 글자색 코드
     try:
         meta = read_meta(nid)
-        if _youtube_blocked(nid, meta, msg):
+        msg = _auto_retry(nid, meta, msg)
+        if msg is None:
             return
-        if _is_youtube_block(meta, msg):
-            msg = f"{_YT_BLOCK_HINT}\n\n{msg}"   # 자동 다시 시도를 다 쓴 뒤
         # 오류 내용이 사용량 한도로 보일 때만 '한도 대기'로 돌린다. (내용과 상관없이 남은 사용량만 보면,
         # 죽은 URL·파일 크기 초과 같은 일반 오류도 사용량이 적을 때 몇 시간 뒤 헛되이 다시 시도된다)
         reset_at = _limit_reset_at(nid, meta, fresh=True) if _LIMIT_HINT.search(msg) else None

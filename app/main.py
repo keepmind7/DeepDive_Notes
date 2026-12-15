@@ -418,7 +418,7 @@ def trash_empty():
 def retry(nid: str):
     _get_idle(nid)
     # 직접 누른 다시 시도는 YouTube 차단 자동 재시도 횟수를 처음부터 다시 센다 (스케줄러의 재시도는 이어서 셈)
-    return pipeline.retry(nid, yt_block_retries=None)
+    return pipeline.retry(nid, **dict.fromkeys(pipeline.RETRY_COUNTERS))
 
 
 @app.post("/api/notes/{nid}/resummarize")

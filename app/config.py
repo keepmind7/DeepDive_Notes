@@ -70,6 +70,9 @@ LIMIT_PAUSE_PCT = float(os.environ.get("LIMIT_PAUSE_PCT", "3"))
 # YouTube가 연속 요청을 봇으로 보고 막으면(봇 확인·403·429) 이만큼(분) 기다렸다 자동으로 다시 시도, 최대 횟수
 YT_BLOCK_WAIT_MIN = float(os.environ.get("YT_BLOCK_WAIT_MIN", "20"))
 YT_BLOCK_RETRIES = int(os.environ.get("YT_BLOCK_RETRIES", "3"))
+# 영상·글을 받는 도중 연결이 끊기면(WinError 10054 등) 이만큼(분) 기다렸다 자동으로 다시 시도, 최대 횟수
+NET_RETRY_WAIT_MIN = float(os.environ.get("NET_RETRY_WAIT_MIN", "2"))
+NET_RETRIES = int(os.environ.get("NET_RETRIES", "3"))
 
 # 그래프 채팅: 질문마다 관련 노트를 최대 GRAPH_CHAT_NOTES개 골라, 합쳐서 GRAPH_CHAT_MAX_CHARS자 안에서
 # 요약 → (남으면) 원문 추출본 순으로 Claude에게 보낸다
