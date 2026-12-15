@@ -947,6 +947,11 @@ def _download_hooks(nid: str):
     return progress, postprocess
 
 
+def _retry_sleep(n: int) -> float:
+    """yt-dlp 다시 받기 전 대기(초): 3, 6, 9 … 최대 30 — 10번 다 해도 약 3분."""
+    return min(3 * (n + 1), 30)
+
+
 def _download_video(url: str, d: Path, nid: str, height: int) -> tuple[dict, Path, Path | None]:
     import imageio_ffmpeg
     import yt_dlp
@@ -969,6 +974,12 @@ def _download_video(url: str, d: Path, nid: str, height: int) -> tuple[dict, Pat
         "noprogress": True,
         "progress_hooks": [progress_hook],
         "postprocessor_hooks": [pp_hook],
+        # 명령줄 yt-dlp는 끊기면 10번 다시 받지만, 라이브러리로 부르면 기본이 0번이라 한 번 끊기면 바로 실패한다.
+        # 영상 서버 연결이 순간 끊기거나 거부되는 경우(WinError 10054·10061)가 있어 간격을 두고 다시 받는다.
+        "retries": 10,
+        "fragment_retries": 10,
+        "retry_sleep_functions": {"http": _retry_sleep, "fragment": _retry_sleep},
+        "socket_timeout": 30,
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -1898,9 +1909,10 @@ def _is_youtube_block(meta: dict, msg: str) -> bool:
 # 받는 도중 연결이 끊긴 경우 (WinError 10054 "원격 호스트에 의해 강제로 끊겼습니다", 응답 없음 등).
 # 네트워크·상대 서버의 순간적인 문제라 보통 몇 분 뒤 다시 하면 된다. 인증서 오류·404처럼
 # 다시 해도 같은 오류는 넣지 않는다. (Gemini·Claude CLI 오류는 DownloadError·requests 오류가 아니라 해당 없음)
-_NET_DROP = re.compile(r"Connection aborted|Connection reset|ConnectionResetError|RemoteDisconnected|IncompleteRead"
-                       r"|Read timed out|ConnectTimeout|ReadTimeout|getaddrinfo failed|Temporary failure in name resolution"
-                       r"|WinError 100(?:53|54|60)|\b100(?:53|54|60)\b", re.I)
+_NET_DROP = re.compile(r"Connection aborted|Connection reset|Connection refused|ConnectionResetError|RemoteDisconnected"
+                       r"|IncompleteRead|Failed to establish a new connection|Read timed out|ConnectTimeout|ReadTimeout"
+                       r"|getaddrinfo failed|Temporary failure in name resolution"
+                       r"|WinError 100(?:53|54|60|61)|\b100(?:53|54|60|61)\b", re.I)
 _NET_DROP_HINT = ("영상·글을 받는 도중 연결이 끊겼습니다 (인터넷·회사망·상대 서버의 순간적인 문제). "
                   "보통 잠시 뒤 다시 하면 됩니다. 계속되면 인터넷 연결이나 VPN·프록시를 확인하세요.")
 

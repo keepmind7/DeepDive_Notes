@@ -689,6 +689,35 @@ def test_connection_drop_waits_briefly_then_gives_up(notes_dir, monkeypatch):
     assert P.read_meta(nid).get("net_retries") is None
 
 
+def test_connection_refused_also_waits(notes_dir):
+    """12-15 두 번째 실제 오류: 영상 서버가 연결을 거부 (WinError 10061)."""
+    msg = ("DownloadError: ERROR: [download] Got error: HTTPSConnection(host='rr1---sn-x.googlevideo.com', port=443): "
+           "Failed to establish a new connection: [WinError 10061] 대상 컴퓨터에서 연결을 거부했으므로 연결하지 못했습니다")
+    nid = make_note(kind="video", url="https://youtu.be/8XAN_LmliG0")["id"]
+    P._fail(nid, msg)
+    m = P.read_meta(nid)
+    assert m["status"] == "waiting" and m["stage"] == P.NET_DROPPED
+
+
+def test_video_download_retries_with_backoff(notes_dir, monkeypatch, tmp_path):
+    """라이브러리 yt-dlp는 retries 기본이 0번 — 직접 넣어야 끊겨도 다시 받는다."""
+    import yt_dlp
+    seen = {}
+
+    class FakeYDL:
+        def __init__(self, opts): seen.update(opts)
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def extract_info(self, url, download=False): raise RuntimeError("stop")
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    with pytest.raises(RuntimeError, match="stop"):
+        P._download_video("https://youtu.be/x", tmp_path, "20261215-000000-abcd", 480)
+    assert seen["retries"] >= 5 and seen["fragment_retries"] >= 5 and seen["socket_timeout"]
+    sleep = seen["retry_sleep_functions"]["http"]
+    assert sleep(n=0) > 0 and sum(sleep(n=i) for i in range(seen["retries"])) <= 240   # 다 해도 4분 안
+
+
 @pytest.mark.parametrize("msg", [
     "RuntimeError: 페이지를 가져오지 못함: 사이트의 보안 인증서를 확인할 수 없습니다 (CERTIFICATE_VERIFY_FAILED)",
     "CliError: agy 응답 없음 (Connection reset)",   # Gemini·Claude CLI 오류는 다운로드 오류가 아니다
