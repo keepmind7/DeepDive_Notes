@@ -1532,3 +1532,90 @@ def test_obsidian_export_adopts_files_from_before_file_list(notes_dir, tmp_path_
     r = X.export(str(vault))
     names = sorted(x.name for x in root.glob("*.md"))
     assert names == ["00 DeepDive 총괄.md", "남의 노트.md", "새 제목.md"] and r["removed"] == 1
+
+
+# ---------- 도구 창고 ----------
+
+_TOOLS_A = """## 핵심 내용
+- 공식 스킬 [anthropics/skills](https://github.com/anthropics/skills) — Anthropic 공식 스킬 모음 `[00:10]`
+- [skill-creator](https://github.com/anthropics/skills/tree/main/skills/skill-creator) — 하위 폴더 링크는 저장소 설명으로 쓰지 않음
+- `Claude-Mem`(`github.com/thedotmack/claude-mem`, ★11.8만)
+- URL: `github.com/a/one`, `github.com/b/two`, `github.com/c/three`
+- 저장소 안내 github.com/features/copilot · 예시 github.com/주인/저장소
+
+## 코드·구현
+```bash
+/plugin install superpowers@claude-plugins-official
+/plugin install diagram-design@diagram-design   # 도표
+npx skills add cathrynlavery/diagram-design
+claude mcp add --transport http notion https://mcp.notion.com/mcp
+github.com/DietrichGebert/ponytail 설치해 줘
+```
+- 설치: `npx skills add backnotprop/pstack`으로 넣는다.
+"""
+_TOOLS_B = """- [Diagram Design](https://github.com/cathrynlavery/diagram-design) — 도표 스킬
+- [Ponytail](https://github.com/DietrichGebert/ponytail.git) — 코드 최소화
+- [skills](https://github.com/mattpocock/skills) — 다른 사람의 skills
+"""
+
+
+def test_toolbox_collects_repos_plugins_and_commands(notes_dir):
+    from app import toolbox as T
+    a = _done_note(notes_dir, "스킬 영상", "x", tags=["스킬"])
+    b = _done_note(notes_dir, "도표 영상", "y", tags=["디자인"])
+    (notes_dir / a / "summary.md").write_text(_TOOLS_A, encoding="utf-8")
+    (notes_dir / b / "summary.md").write_text(_TOOLS_B, encoding="utf-8")
+    run = make_note(kind="article", url="https://e.com/r", title="처리 중", status="running")["id"]
+    (notes_dir / run / "summary.md").write_text("github.com/should/not-appear", encoding="utf-8")
+    items = {x["key"]: x for x in T.collect()}
+
+    assert "gh:should/not-appear" not in items                       # 끝나지 않은 노트는 빼기
+    assert not [k for k in items if "features" in k or "주인" in k]   # 저장소가 아닌 주소·예시
+    s = items["gh:anthropics/skills"]
+    assert s["desc"] == "Anthropic 공식 스킬 모음" and s["type"] == "스킬"   # 하위 폴더 링크 설명은 무시
+    assert s["name"] == "anthropics/skills"                           # mattpocock/skills와 이름이 겹침
+    assert items["gh:mattpocock/skills"]["name"] == "mattpocock/skills"
+    assert items["gh:thedotmack/claude-mem"]["name"] == "Claude-Mem"
+    assert {"gh:a/one", "gh:b/two", "gh:c/three"} <= set(items)
+    assert items["gh:a/one"]["sources"][0]["line"] == ""             # 주소만 나열한 줄은 설명으로 쓰지 않음
+
+    d = items["gh:cathrynlavery/diagram-design"]                      # 두 노트 + 플러그인 명령이 한 항목으로
+    assert d["name"] == "Diagram Design" and d["desc"] == "도표 스킬" and len(d["sources"]) == 2
+    assert sorted(d["installs"]) == ["/plugin install diagram-design@diagram-design", "npx skills add cathrynlavery/diagram-design"]
+    assert d["type"] == "플러그인" and d["tags"] == ["스킬", "디자인"] or d["tags"] == ["디자인", "스킬"]
+    p = items["gh:dietrichgebert/ponytail"]
+    assert p["repo"] == "DietrichGebert/ponytail" and p["installs"] == ["Claude에게: github.com/DietrichGebert/ponytail 설치해 줘"]
+    assert items["gh:backnotprop/pstack"]["installs"] == ["npx skills add backnotprop/pstack"]   # 뒤의 '으로'는 빠짐
+    sp = items["plugin:superpowers@claude-plugins-official"]           # 저장소 주소 없이 명령만
+    assert sp["url"] == "" and sp["type"] == "플러그인" and sp["sources"][0]["id"] == a
+    assert items["mcp:notion"]["type"] == "MCP"
+    assert next(iter(items)) == "gh:cathrynlavery/diagram-design" or len(next(iter(T.collect()))["sources"]) == 2
+
+
+def test_toolbox_user_marks_and_export(notes_dir, tmp_path_factory):
+    from app import export_obsidian as X, toolbox as T
+    a = _done_note(notes_dir, "도표 영상", "y")
+    (notes_dir / a / "summary.md").write_text(_TOOLS_B, encoding="utf-8")
+    c = client()
+    r = c.put("/api/toolbox", json={"key": "gh:dietrichgebert/ponytail", "star": True, "status": "쓰는 중",
+                                    "memo": "코드가 부풀 때", "type": "스킬"})
+    assert r.status_code == 200 and r.json() == {"star": True, "status": "쓰는 중", "memo": "코드가 부풀 때", "type": "스킬"}
+    assert c.put("/api/toolbox", json={"key": "gh:x/y", "status": "아무거나"}).status_code == 400
+    assert c.put("/api/toolbox", json={"key": "../../etc", "star": True}).status_code == 400
+    items = {x["key"]: x for x in c.get("/api/toolbox").json()["items"]}
+    p = items["gh:dietrichgebert/ponytail"]
+    assert (p["star"], p["status"], p["memo"], p["type"], p["auto_type"]) == (True, "쓰는 중", "코드가 부풀 때", "스킬", "오픈소스")
+    # 다 비우면 파일에서도 빠진다
+    c.put("/api/toolbox", json={"key": "gh:mattpocock/skills", "star": True})
+    c.put("/api/toolbox", json={"key": "gh:mattpocock/skills", "star": False})
+    assert "gh:mattpocock/skills" not in T.load_user()
+
+    vault = tmp_path_factory.mktemp("vault")
+    r = X.export(str(vault))
+    assert r["toolbox"] == 3
+    md = (vault / "DeepDive" / "00 도구 창고.md").read_text(encoding="utf-8")
+    assert md.startswith('---\ndeepdive_id: "toolbox"\n---\n# 🧰 도구 창고')
+    assert "## 스킬 (3)" in md and "### ⭐ Ponytail" in md and "상태: 쓰는 중" in md and "- 내 메모: 코드가 부풀 때" in md
+    assert "- 나온 노트: [[도표 영상]]" in md and "[DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail)" in md
+    r2 = X.export(str(vault), toolbox=False)
+    assert r2["toolbox"] == 0 and not (vault / "DeepDive" / "00 도구 창고.md").exists() and r2["removed"] == 1

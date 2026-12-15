@@ -310,6 +310,39 @@
   .trow .tti b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .trow small { color: var(--muted); font-size: 12px; }
   .trow .btn { flex: none; }
+  /* 도구 창고 */
+  .tbbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .tbbar .field { width: auto; flex: 1 1 260px; padding: 6px 10px; font-size: 14px; }
+  .tbbar select.field { flex: none; }
+  .tbchips { display: flex; gap: 4px; flex-wrap: wrap; }
+  .tbchips .chip { font-size: 12px; padding: 2px 10px; }
+  .tb { padding: 2px 18px; }
+  .tbrow { display: flex; gap: 10px; padding: 12px 2px; border-bottom: 1px solid var(--line); }
+  .tbrow:last-child { border-bottom: 0; }
+  .tbstar { flex: none; border: 0; background: none; cursor: pointer; font-size: 18px; line-height: 1.3; color: var(--muted); padding: 0 2px; height: fit-content; }
+  .tbstar.on { color: #d49a00; }
+  .tbmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .tbtop { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+  .tbname { font-weight: 700; color: var(--ink); text-decoration: none; }
+  a.tbname:hover { color: var(--accent); text-decoration: underline; }
+  .tbtype, .tbstat { font-size: 11px; padding: 0 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .tbstat { border-color: var(--accent); color: var(--accent); }
+  .tbtop small, .tbsrc small { color: var(--muted); font-size: 12px; }
+  .tbdesc { font-size: 14px; }
+  .tbmemo { font-size: 13px; color: var(--muted); white-space: pre-wrap; }
+  .tbcmd { display: flex; gap: 6px; align-items: center; min-width: 0; }
+  .tbcmd code { flex: 0 1 auto; min-width: 0; overflow-x: auto; white-space: nowrap; font-size: 12.5px; padding: 2px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); }
+  .tbcmd .who { flex: none; font-size: 11px; color: var(--muted); }
+  .tbcmd .btn { flex: none; }
+  .tbmore summary { cursor: pointer; font-size: 12.5px; color: var(--muted); width: fit-content; }
+  .tbmore[open] summary { margin-bottom: 6px; }
+  .tbsrc { font-size: 13px; padding: 3px 0 3px 10px; border-left: 2px solid var(--line); margin-bottom: 4px; }
+  .tbsrc a { color: var(--accent); text-decoration: none; }
+  .tbsrc a:hover { text-decoration: underline; }
+  .tbsrc .ln { color: var(--muted); font-size: 12.5px; }
+  .tbedit { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; font-size: 13px; }
+  .tbedit select { padding: 3px 6px; font-size: 13px; width: auto; }
+  .tbedit textarea { flex: 1 1 100%; font-size: 13px; min-height: 54px; }
   .export { padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; font-size: 14px; }
   .export p { margin: 0; }
   .export .xdir { display: flex; flex-direction: column; gap: 4px; }
@@ -386,6 +419,7 @@
         <button class="btn ghost xs" id="selToggle" title="여러 노트를 골라 비교·정리 노트를 만듭니다">☑ 묶어서 비교</button>
         <button class="btn ghost xs" id="weeklyBtn" title="최근 7일 완료 노트로 트렌드 리포트 생성">📊 주간 리포트</button>
         <button class="btn ghost xs" id="graphBtn" title="노트·태그·링크를 그래프로 보기">🕸 그래프</button>
+        <button class="btn ghost xs" id="toolsBtn" title="노트에 나온 스킬·플러그인·MCP·GitHub 저장소 모아 보기">🧰 도구 창고</button>
         <button class="btn ghost xs" id="trashBtn" title="휴지통: 삭제한 노트를 복구하거나 완전히 지웁니다" aria-label="휴지통">🗑</button>
       </div>
     </div>
@@ -692,6 +726,7 @@ let qo = null;
 const QUICK_COMMANDS = [
   { cmd: true, title: "🕸 그래프 보기", run: () => showGraph() },
   { cmd: true, title: "📤 Obsidian으로 내보내기", run: () => showExport() },
+  { cmd: true, title: "🧰 도구 창고 (스킬·플러그인·GitHub)", run: () => showTools() },
   { cmd: true, title: "🏷 태그 트리 보기", run: () => setNav("tags") },
   { cmd: true, title: "📊 주간 리포트 만들기", run: () => $("weeklyBtn").click() },
 ];
@@ -939,6 +974,7 @@ function route() {
   if (h === "graph") showGraph(null);
   else if (h === "trash") showTrash();
   else if (h === "export") showExport();
+  else if (h === "tools") showTools();
   else if (h) open(h);
   else showWelcome();
 }
@@ -1269,7 +1305,7 @@ async function renderTrash() {
 // 완료 노트를 Obsidian 보관함 폴더에 Markdown 파일로 쓴다 (한 방향). 폴더·선택은 서버가 기억한다
 function exportResultHtml(r, previous) {
   const bits = [`노트 ${r.notes}개`, r.index && "총괄 문서", r.extracts && `원문 ${r.extracts}개`,
-    r.chats && `채팅이 있는 노트 ${r.chats}개`, r.graph_chat && "노트 전체 채팅"].filter(Boolean).join(" · ");
+    r.chats && `채팅이 있는 노트 ${r.chats}개`, r.graph_chat && "노트 전체 채팅", r.toolbox && `도구 창고 ${r.toolbox}개`].filter(Boolean).join(" · ");
   return `${previous ? `마지막 내보내기 (${fmtWhen(r.at)})` : "✅ 내보냈습니다"}: ${bits}<br>
     새로 쓰거나 고친 파일 ${r.written}개 · 지운 파일 ${r.removed}개${r.skipped ? ` · 읽지 못해 건드리지 않은 파일 ${r.skipped}개` : ""}<br><code>${esc(r.folder)}</code>
     ${!previous && r.prev_folder ? `<br>⚠️ 위치가 바뀌었습니다. 예전 위치 <code>${esc(r.prev_folder)}</code>에 내보낸 파일은 지우지 않았습니다. 필요 없으면 직접 지우세요.` : ""}`;
@@ -1314,6 +1350,7 @@ async function showExport() {
       <small>Obsidian에서 <b>폴더를 보관함으로 열기</b>로 위 폴더를 고르세요. 이미 쓰는 보관함 폴더를 골라도 됩니다 (하위 폴더에만 씁니다).</small></div>
     <div class="xopts">
       <label><input type="checkbox" id="xIndex" ${s.index !== false ? "checked" : ""}> 총괄 문서 포함 <small>— <code>00 DeepDive 총괄.md</code>: 관계도·직접 연결·태그로 이어진 노트·전체 목록</small></label>
+      <label><input type="checkbox" id="xToolbox" ${s.toolbox !== false ? "checked" : ""}> 도구 창고 포함 <small>— <code>00 도구 창고.md</code>: 노트에 나온 스킬·플러그인·MCP·GitHub 저장소와 내 ⭐·상태·메모</small></label>
       <label><input type="checkbox" id="xExtract" ${s.extract ? "checked" : ""}> 원문 추출본 포함 <small>— <code>원문/</code> 폴더에 따로 저장, 노트에서 링크</small></label>
       <label><input type="checkbox" id="xNoteChat" ${s.note_chat ? "checked" : ""}> 노트별 채팅 포함 <small>— 각 노트 맨 아래에 접힌 상태로</small></label>
       <label><input type="checkbox" id="xGraphChat" ${s.graph_chat ? "checked" : ""}> 노트 전체(그래프) 채팅 포함 <small>— <code>노트 전체 채팅.md</code></small></label>
@@ -1341,7 +1378,7 @@ async function runExport() {
   try {
     const r = await api("/api/export/obsidian", { method: "POST", body: JSON.stringify({
       dir: $("xDir").value, sub: $("xSub").value, index: $("xIndex").checked, extract: $("xExtract").checked,
-      note_chat: $("xNoteChat").checked, graph_chat: $("xGraphChat").checked }) });
+      note_chat: $("xNoteChat").checked, graph_chat: $("xGraphChat").checked, toolbox: $("xToolbox").checked }) });
     if (!$("xResult")) return;
     out.className = "xres"; out.innerHTML = exportResultHtml(r, false);
     $("xDir").value = r.dir; $("xSub").value = r.sub; exportWhere();
@@ -1353,6 +1390,158 @@ async function runExport() {
     b.disabled = false; b.textContent = "📤 내보내기";
   }
 }
+
+// ---------- 도구 창고 ----------
+// 노트 요약에 나온 GitHub 저장소·스킬·플러그인·MCP를 서버가 모아 준다 (부를 때마다 요약에서 다시 모음).
+// ⭐·상태·메모·종류 고치기는 notes/_toolbox.json에 남는다.
+let tb = null;   // { items, statuses, types }
+const tbView = { q: "", type: "", filter: "", sort: localStorage.getItem("tbSort") || "count" };
+
+async function showTools() {
+  leaveGraph(); endMemoEdit();
+  current = null; noteData = null; lastRender = ""; clearTimeout(pollTimer); setSwitching(false);
+  setHash("tools");
+  $("chat").hidden = true;
+  $("content").innerHTML = `<div class="ghead"><h1>🧰 도구 창고</h1><span class="muted" id="tbInfo"></span>
+      <div class="gopts"><button class="btn ghost xs" id="tbExport" title="00 도구 창고.md로 Obsidian 보관함에 함께 내보냅니다">📤 Obsidian으로 내보내기</button></div></div>
+    <div class="tbbar">
+      <input id="tbSearch" class="field" placeholder="🔍 이름·설명·태그·노트 제목·메모" autocomplete="off" value="${esc(tbView.q)}">
+      <select id="tbFilter" class="field" aria-label="거르기"></select>
+      <select id="tbSort" class="field" aria-label="정렬">
+        <option value="count">많이 나온 순</option><option value="recent">최근 나온 순</option><option value="name">이름순</option></select>
+    </div>
+    <div class="tbchips" id="tbTypes" style="margin-top:8px"></div>
+    <section class="card tb" id="tbBody"><div class="empty">불러오는 중…</div></section>
+    <div class="ghint">노트 요약에 나온 GitHub 주소와 설치 명령(<code>/plugin install</code> · <code>npx skills add</code> · <code>claude mcp add</code>)을 모았습니다. 새 노트가 정리되면 저절로 늘어납니다. ⭐ 표시한 것은 맨 위에 옵니다. 종류는 자동으로 짐작한 것이라 틀리면 항목을 펼쳐 고치세요.</div>`;
+  $("tbSort").value = tbView.sort;
+  $("tbExport").addEventListener("click", () => showExport());
+  $("tbSearch").addEventListener("input", (e) => { tbView.q = e.target.value; renderTools(); });
+  $("tbFilter").addEventListener("change", (e) => { tbView.filter = e.target.value; renderTools(); });
+  $("tbSort").addEventListener("change", (e) => { tbView.sort = e.target.value; localStorage.setItem("tbSort", e.target.value); renderTools(); });
+  $("tbTypes").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-type]");
+    if (b) { tbView.type = b.dataset.type; renderTools(); }
+  });
+  $("tbBody").addEventListener("click", onToolClick);
+  $("tbBody").addEventListener("change", onToolChange);
+  loadList();   // 목록의 선택 표시 해제
+  try { tb = await api("/api/toolbox"); }
+  catch (err) { if ($("tbBody")) $("tbBody").innerHTML = `<div class="empty" style="color:var(--err)">${esc(err.message)}</div>`; return; }
+  if (location.hash !== "#tools" || !$("tbBody")) return;
+  const opts = [["", "전체"], ["star", "⭐ 즐겨찾기"], ["cmd", "설치 명령 있음"],
+    ...tb.statuses.filter(Boolean).map((x) => [`st:${x}`, `상태: ${x}`]), ["st:", "상태 없음"]];
+  $("tbFilter").innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
+  $("tbFilter").value = tbView.filter;
+  renderTools();
+}
+
+function toolHay(it) {
+  return [it.name, it.repo, it.desc, it.memo, it.type, it.status, ...it.tags, ...it.installs,
+    ...it.sources.map((s) => s.title)].join(" ").toLowerCase();
+}
+
+function renderTools() {
+  if (!tb || !$("tbBody")) return;
+  const terms = tbView.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const f = tbView.filter;
+  const base = tb.items.filter((it) => (!terms.length || terms.every((t) => toolHay(it).includes(t)))
+    && (!f || (f === "star" ? it.star : f === "cmd" ? it.installs.length : it.status === f.slice(3))));
+  const counts = {};
+  for (const it of base) counts[it.type] = (counts[it.type] || 0) + 1;
+  $("tbTypes").innerHTML = [["", `전체 ${base.length}`], ...tb.types.map((t) => [t, `${t} ${counts[t] || 0}`])]
+    .map(([v, l]) => `<button class="chip ${tbView.type === v ? "on" : ""}" data-type="${esc(v)}">${esc(l)}</button>`).join("");
+  const rows = base.filter((it) => !tbView.type || it.type === tbView.type);
+  const by = { count: (a, b) => b.sources.length - a.sources.length || b.latest.localeCompare(a.latest),
+               recent: (a, b) => b.latest.localeCompare(a.latest) || b.sources.length - a.sources.length,
+               name: (a, b) => a.name.localeCompare(b.name, "ko") }[tbView.sort];
+  rows.sort((a, b) => (b.star - a.star) || by(a, b));
+  const stars = tb.items.filter((x) => x.star).length;
+  $("tbInfo").textContent = `${tb.items.length}개${stars ? ` · ⭐ ${stars}개` : ""}`;
+  $("tbBody").innerHTML = rows.length ? rows.map(toolRow).join("")
+    : `<div class="empty">${tb.items.length ? "조건에 맞는 항목이 없습니다." : "아직 모인 도구가 없습니다. 요약에 GitHub 주소나 설치 명령이 나온 노트가 정리되면 여기에 쌓입니다."}</div>`;
+}
+
+function toolCmd(c) {
+  const ask = c.startsWith("Claude에게: ");
+  const text = ask ? c.slice(10) : c;
+  return `<div class="tbcmd">${ask ? `<span class="who" title="Claude Code에 이렇게 부탁하면 설치합니다">Claude에게</span>` : ""}
+    <code>${esc(text)}</code><button class="btn ghost xs" data-copy="${esc(text)}" title="복사">📋</button></div>`;
+}
+
+function toolRow(it) {
+  const k = esc(it.key);
+  const name = it.url ? `<a class="tbname" href="${esc(it.url)}" target="_blank" rel="noopener" title="GitHub에서 열기">${esc(it.name)}</a>`
+    : `<span class="tbname">${esc(it.name)}</span>`;
+  const sub = [it.repo && it.repo !== it.name ? esc(it.repo) : "", `노트 ${it.sources.length}개`, it.latest && esc(it.latest)].filter(Boolean).join(" · ");
+  const typeOpts = [["", `자동 (${it.auto_type})`], ...tb.types.map((t) => [t, t])]
+    .map(([v, l]) => `<option value="${esc(v)}" ${(v ? it.type === v && it.type !== it.auto_type : it.type === it.auto_type) ? "selected" : ""}>${esc(l)}</option>`).join("");
+  const statOpts = tb.statuses.map((x) => `<option value="${esc(x)}" ${it.status === x ? "selected" : ""}>${esc(x || "상태 없음")}</option>`).join("");
+  return `<div class="tbrow" data-key="${k}">
+    <button class="tbstar ${it.star ? "on" : ""}" data-star title="${it.star ? "즐겨찾기 빼기" : "즐겨찾기"}" aria-pressed="${it.star}">${it.star ? "★" : "☆"}</button>
+    <div class="tbmain">
+      <div class="tbtop">${name}<span class="tbtype">${esc(it.type)}</span>${it.status ? `<span class="tbstat">${esc(it.status)}</span>` : ""}<small>${sub}</small></div>
+      ${it.desc ? `<div class="tbdesc">${esc(it.desc)}</div>` : ""}
+      ${it.memo ? `<div class="tbmemo">📝 ${esc(it.memo)}</div>` : ""}
+      ${it.installs.slice(0, 2).map(toolCmd).join("")}
+      <details class="tbmore"><summary>나온 노트 ${it.sources.length}개${it.installs.length > 2 ? ` · 설치 명령 ${it.installs.length - 2}개 더` : ""} · 상태·메모</summary>
+        ${it.installs.slice(2).map(toolCmd).join("")}
+        ${it.sources.map((s) => `<div class="tbsrc"><a href="#${esc(s.id)}">${esc(s.title)}</a> <small>${esc(s.date)}</small>
+          ${s.line ? `<div class="ln">${esc(s.line)}</div>` : ""}</div>`).join("")}
+        <div class="tbedit">
+          <label>상태 <select class="field" data-field="status">${statOpts}</select></label>
+          <label>종류 <select class="field" data-field="type">${typeOpts}</select></label>
+          <textarea class="field" data-field="memo" placeholder="내 메모 (써 본 느낌, 어디에 쓸지…) — 칸을 벗어나면 저장" maxlength="4000">${esc(it.memo)}</textarea>
+        </div>
+      </details>
+    </div></div>`;
+}
+
+async function saveTool(key, patch) {
+  const it = tb?.items.find((x) => x.key === key);
+  try {
+    const u = await api("/api/toolbox", { method: "PUT", body: JSON.stringify({ key, ...patch }) });
+    if (it) Object.assign(it, { star: u.star, status: u.status, memo: u.memo, type: u.type || it.auto_type });
+    return it;
+  } catch (err) { toast({ kind: "err", title: "도구 창고에 저장하지 못했습니다", body: err.message }); return null; }
+}
+
+// 한 줄만 다시 그린다 (펼친 상태는 유지)
+function redrawTool(key) {
+  const row = [...$("tbBody").querySelectorAll(".tbrow")].find((r) => r.dataset.key === key);
+  const it = tb.items.find((x) => x.key === key);
+  if (!row || !it) return;
+  const open = row.querySelector(".tbmore")?.open;
+  row.outerHTML = toolRow(it);
+  if (open) [...$("tbBody").querySelectorAll(".tbrow")].find((r) => r.dataset.key === key).querySelector(".tbmore").open = true;
+}
+
+async function onToolClick(e) {
+  const c = e.target.closest("[data-copy]");
+  if (c) { copyMarkdown(c.dataset.copy, c, true); return; }
+  const s = e.target.closest("[data-star]");
+  if (!s) return;
+  const key = s.closest(".tbrow").dataset.key;
+  const it = tb.items.find((x) => x.key === key);
+  if (await saveTool(key, { star: !it.star })) {
+    $("tbInfo").textContent = `${tb.items.length}개${tb.items.some((x) => x.star) ? ` · ⭐ ${tb.items.filter((x) => x.star).length}개` : ""}`;
+    redrawTool(key);   // 순서는 다음에 거르거나 다시 열 때 바뀐다 (누르자마자 줄이 튀지 않게)
+  }
+}
+
+async function onToolChange(e) {
+  const el = e.target.closest("[data-field]");
+  if (!el) return;
+  const key = el.closest(".tbrow").dataset.key;
+  if (await saveTool(key, { [el.dataset.field]: el.value })) {
+    if (el.dataset.field !== "memo") redrawTool(key);
+    else {
+      const row = el.closest(".tbrow"), it = tb.items.find((x) => x.key === key);
+      row.querySelector(".tbmemo")?.remove();
+      if (it.memo) (row.querySelector(".tbdesc") || row.querySelector(".tbtop")).insertAdjacentHTML("afterend", `<div class="tbmemo">📝 ${esc(it.memo)}</div>`);
+    }
+  }
+}
+$("toolsBtn").addEventListener("click", () => showTools());
 
 // 휴지통에 있는 노트의 주소(#id)를 열었을 때 (그래프 채팅의 출처 링크·이전 기록 등)
 function showTrashedNote(id) {
@@ -1391,9 +1580,9 @@ async function trashAction(b) {
 $("trashBtn").addEventListener("click", () => showTrash());
 
 // ---------- 복사 ----------
-async function copyMarkdown(markdown, btn) {
+async function copyMarkdown(markdown, btn, plain = false) {
   try {
-    if (window.ClipboardItem && navigator.clipboard?.write) {
+    if (!plain && window.ClipboardItem && navigator.clipboard?.write) {
       await navigator.clipboard.write([new ClipboardItem({
         "text/plain": new Blob([markdown], { type: "text/plain" }),
         "text/html": new Blob([md(markdown)], { type: "text/html" }),

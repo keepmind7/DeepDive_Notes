@@ -4,6 +4,7 @@
 <폴더>/<하위 폴더>/00 DeepDive 총괄.md   전체 목록·연결·태그별 묶음을 모은 총괄 문서 (고를 때만)
 <폴더>/<하위 폴더>/원문/<제목> (원문).md   원문 추출본 (고를 때만)
 <폴더>/<하위 폴더>/노트 전체 채팅.md     그래프 화면의 채팅 (고를 때만)
+<폴더>/<하위 폴더>/00 도구 창고.md      노트에 나온 스킬·플러그인·MCP·GitHub 저장소 모음 (고를 때만)
 하위 폴더는 처음에 "DeepDive"이고, 비우면 고른 폴더에 바로 쓴다.
 
 이 앱(이 notes 폴더)이 쓴 파일은 notes/_export.json에 폴더별로 적어 둔다(파일 목록). 다시 내보낼 때는 목록에 있고
@@ -21,13 +22,14 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import config, pipeline as P
+from . import config, pipeline as P, toolbox
 from .clis import NO_WINDOW
 
 SUBDIR = "DeepDive"
 EXTRACT_SUBDIR = "원문"
 GRAPH_CHAT_NAME = "노트 전체 채팅"
 INDEX_NAME = "00 DeepDive 총괄"   # 00: 파일 목록 맨 위에 오도록
+TOOLBOX_NAME = "00 도구 창고"
 _busy = threading.Lock()
 _picking = threading.Lock()
 SETTINGS_FILE = "_export.json"   # 마지막으로 쓴 폴더·선택 (notes/ 안)
@@ -50,7 +52,7 @@ def default_dir() -> str:
 
 def settings() -> dict:
     s = {"dir": default_dir(), "sub": SUBDIR, "index": True, "extract": True, "note_chat": False, "graph_chat": False,
-         "last": None}
+         "toolbox": True, "last": None}
     try:
         s.update(json.loads((config.NOTES_DIR / SETTINGS_FILE).read_text(encoding="utf-8")))
     except (OSError, ValueError):
@@ -318,7 +320,7 @@ def _assign(base: str, used: set[str], folder: Path, managed: dict[Path, str]) -
 
 
 def export(dir_: str, sub: str | None = SUBDIR, extract: bool = True, note_chat: bool = False,
-           graph_chat: bool = False, index: bool = True) -> dict:
+           graph_chat: bool = False, index: bool = True, toolbox: bool = True) -> dict:
     dest, root, sub = target_folder(dir_, sub)
     if not _busy.acquire(blocking=False):
         raise P.UserError("이미 내보내는 중입니다. 끝난 뒤 다시 누르세요")
@@ -326,7 +328,7 @@ def export(dir_: str, sub: str | None = SUBDIR, extract: bool = True, note_chat:
         st = settings()
         prev = (st.get("last") or {}).get("folder")
         files_by_folder = st.get("files") if isinstance(st.get("files"), dict) else {}
-        r, files = _export(root, files_by_folder.get(str(root)), extract, note_chat, graph_chat, index)
+        r, files = _export(root, files_by_folder.get(str(root)), extract, note_chat, graph_chat, index, toolbox)
         if prev and Path(prev) != root and Path(prev).exists():
             r["prev_folder"] = prev   # 예전 위치의 파일은 지우지 않는다 (화면에서 알려 줌)
         result = {**r, "dir": str(dest), "sub": sub}
@@ -334,7 +336,7 @@ def export(dir_: str, sub: str | None = SUBDIR, extract: bool = True, note_chat:
         try:
             P._write_atomic(config.NOTES_DIR / SETTINGS_FILE, json.dumps(
                 {"dir": str(dest), "sub": sub, "index": index, "extract": extract, "note_chat": note_chat,
-                 "graph_chat": graph_chat, "last": result, "files": files_by_folder}, ensure_ascii=False, indent=2))
+                 "graph_chat": graph_chat, "toolbox": toolbox, "last": result, "files": files_by_folder}, ensure_ascii=False, indent=2))
         except OSError:
             pass
         return result
@@ -343,7 +345,7 @@ def export(dir_: str, sub: str | None = SUBDIR, extract: bool = True, note_chat:
 
 
 def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, graph_chat: bool,
-            index: bool) -> tuple[dict, dict[str, str]]:
+            index: bool, with_toolbox: bool = True) -> tuple[dict, dict[str, str]]:
     """(결과, 이번에 쓴 파일 목록 {폴더 기준 경로: deepdive_id})."""
     managed, unreadable = _managed(root, manifest)
     metas = sorted((m for m in P.list_notes() if (config.NOTES_DIR / m["id"] / "summary.md").exists()),
@@ -352,6 +354,7 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
     # 총괄 문서·노트 전체 채팅 이름을 먼저 잡는다. 같은 이름의 사용자 파일이 있으면 " (2)"로 피한다
     index_name = _assign(INDEX_NAME, used, root, managed)
     chat_name = _assign(GRAPH_CHAT_NAME, used, root, managed)
+    toolbox_name = _assign(TOOLBOX_NAME, used, root, managed)
     names = {m["id"]: _assign(safe_name(m.get("title"), m["id"]), used, root, managed) for m in metas}
     linker = _Linker(names, metas)
     ext_used: set[str] = set()
@@ -443,6 +446,14 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
                 _frontmatter({"deepdive_id": "graph-chat"}) + f"# 💬 {GRAPH_CHAT_NAME}\n\n" + "\n\n".join(parts) + "\n",
                 "graph-chat")
             stats["graph_chat"] = True
+
+    stats["toolbox"] = 0
+    if with_toolbox:
+        items = toolbox.collect()
+        text = toolbox.markdown(names, items)
+        if text:
+            put(root / f"{toolbox_name}.md", text, "toolbox")
+            stats["toolbox"] = len(items)
 
     stats["index"] = False
     if index and metas:

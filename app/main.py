@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, export_obsidian, pipeline, usage
+from . import config, export_obsidian, pipeline, toolbox, usage
 
 STATIC = Path(__file__).parent / "static"
 
@@ -109,6 +109,15 @@ class ExportIn(BaseModel):
     extract: bool = True
     note_chat: bool = False
     graph_chat: bool = False
+    toolbox: bool = True
+
+
+class ToolIn(BaseModel):
+    key: str
+    star: bool | None = None
+    status: str | None = None
+    memo: str | None = None
+    type: str | None = None
 
 
 class TagsIn(BaseModel):
@@ -354,11 +363,22 @@ def export_settings():
 @app.post("/api/export/obsidian")
 def export_run(body: ExportIn):
     return export_obsidian.export(body.dir, sub=body.sub, extract=body.extract, note_chat=body.note_chat,
-                                  graph_chat=body.graph_chat, index=body.index)
+                                  graph_chat=body.graph_chat, index=body.index, toolbox=body.toolbox)
 
 
 class PickIn(BaseModel):
     dir: str = ""
+
+
+@app.get("/api/toolbox")
+def toolbox_list():
+    """노트 요약에 나온 스킬·플러그인·MCP·GitHub 저장소 (+ 내가 붙인 ⭐·상태·메모)."""
+    return {"items": toolbox.collect(), "statuses": toolbox.STATUSES, "types": toolbox.TYPES}
+
+
+@app.put("/api/toolbox")
+def toolbox_save(body: ToolIn):
+    return toolbox.save_user(body.key, star=body.star, status=body.status, memo=body.memo, type=body.type)
 
 
 @app.post("/api/export/pick-folder")
