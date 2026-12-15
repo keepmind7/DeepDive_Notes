@@ -343,6 +343,24 @@
   .tbedit { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; font-size: 13px; }
   .tbedit select { padding: 3px 6px; font-size: 13px; width: auto; }
   .tbedit textarea { flex: 1 1 100%; font-size: 13px; min-height: 54px; }
+  .tbpick { flex: none; width: 16px; height: 16px; margin: 4px 0 0; accent-color: var(--accent); cursor: pointer; }
+  .tbrow.picked { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+  .tbgroup { display: flex; align-items: center; gap: 8px; padding: 16px 2px 6px; border-bottom: 1px solid var(--line); }
+  .tbgroup:first-child { padding-top: 8px; }
+  .tbgroup label { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; cursor: pointer; }
+  .tbgroup .tbpick { margin: 0; }
+  .tbgroup small { color: var(--muted); font-size: 12px; }
+  .tbsel { position: sticky; top: -26px; z-index: 3; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 10px;
+           padding: 8px 12px; font-size: 13px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  .tbsel.has { border-color: var(--accent); }
+  .tbsel .sep { flex: 1; }
+  .tbacts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .tbsel .btn.copied:not(.ghost) { background: var(--ok); color: #fff; }
+  .tbsel label { display: flex; align-items: center; gap: 6px; }
+  .tbsel select { width: auto; padding: 3px 6px; font-size: 13px; }
+  .tbsel .tbpick { margin: 0; }
+  .tbprev { max-height: 380px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 12.5px; line-height: 1.5;
+            background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 8px 0 0; }
   .export { padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; font-size: 14px; }
   .export p { margin: 0; }
   .export .xdir { display: flex; flex-direction: column; gap: 4px; }
@@ -1394,8 +1412,12 @@ async function runExport() {
 // ---------- 도구 창고 ----------
 // 노트 요약에 나온 GitHub 저장소·스킬·플러그인·MCP를 서버가 모아 준다 (부를 때마다 요약에서 다시 모음).
 // ⭐·상태·메모·종류 고치기는 notes/_toolbox.json에 남는다.
-let tb = null;   // { items, statuses, types }
-const tbView = { q: "", type: "", filter: "", sort: localStorage.getItem("tbSort") || "count" };
+let tb = null;   // { items, statuses, types, themes, theme_icons }
+const tbView = { q: "", theme: "", filter: "", sort: localStorage.getItem("tbOrder") || "theme" };
+// 고른 항목 (설치 요청문으로 내보낼 것). 다른 화면에 다녀와도 남게 브라우저에 둔다.
+const tbSel = new Set((() => { try { return JSON.parse(localStorage.getItem("tbSel") || "[]"); } catch { return []; } })());
+const saveSel = () => localStorage.setItem("tbSel", JSON.stringify([...tbSel]));
+const tbIcon = (t) => tb?.theme_icons?.[t] || "";
 
 async function showTools() {
   leaveGraph(); endMemoEdit();
@@ -1408,19 +1430,61 @@ async function showTools() {
       <input id="tbSearch" class="field" placeholder="🔍 이름·설명·태그·노트 제목·메모" autocomplete="off" value="${esc(tbView.q)}">
       <select id="tbFilter" class="field" aria-label="거르기"></select>
       <select id="tbSort" class="field" aria-label="정렬">
-        <option value="count">많이 나온 순</option><option value="recent">최근 나온 순</option><option value="name">이름순</option></select>
+        <option value="theme">테마별로 묶기</option><option value="count">많이 나온 순</option><option value="recent">최근 나온 순</option><option value="name">이름순</option></select>
     </div>
-    <div class="tbchips" id="tbTypes" style="margin-top:8px"></div>
+    <div class="tbchips" id="tbThemes" style="margin-top:8px"></div>
+    <div class="tbsel" id="tbSelBar">
+      <label class="tbselall"><input type="checkbox" id="tbPickAll"> 보이는 <b id="tbVisN">0</b>개 모두</label>
+      <span>고른 항목 <b id="tbSelN">0</b>개</span>
+      <button class="btn ghost xs" id="tbSelClear">해제</button>
+      <span class="sep"></span>
+      <span class="tbacts"><label>붙여 넣을 곳 <select class="field" id="tbTarget"><option value="claude">Claude Code</option><option value="codex">Codex</option><option value="any">둘 다</option></select></label>
+      <button class="btn xs" id="tbCopy" title="고른 항목을 테마별로 묶은 설치 요청문을 복사합니다. Claude Code나 Codex 채팅창에 그대로 붙여 넣으세요.">📋 설치 요청문 복사</button>
+      <button class="btn ghost xs" id="tbSave" title=".md 파일로 저장">⬇ 파일로 저장</button>
+      <button class="btn ghost xs" id="tbPreview" aria-expanded="false">👁 미리보기</button></span>
+    </div>
+    <pre class="tbprev" id="tbPrev" hidden></pre>
     <section class="card tb" id="tbBody"><div class="empty">불러오는 중…</div></section>
-    <div class="ghint">노트 요약에 나온 GitHub 주소와 설치 명령(<code>/plugin install</code> · <code>npx skills add</code> · <code>claude mcp add</code>)을 모았습니다. 새 노트가 정리되면 저절로 늘어납니다. ⭐ 표시한 것은 맨 위에 옵니다. 종류는 자동으로 짐작한 것이라 틀리면 항목을 펼쳐 고치세요.</div>`;
+    <div class="ghint">노트 요약에 나온 GitHub 주소와 Claude Code·Codex의 플러그인·스킬·MCP 설치 명령을 모았습니다. 새 노트가 정리되면 저절로 늘어납니다.
+      왼쪽 칸에 체크한 항목만 <b>설치 요청문</b>으로 복사·저장됩니다. Claude Code나 Codex 채팅창에 붙여 넣으면 README를 확인하고, 실행할 명령을 보여 준 뒤 설치합니다.
+      테마·종류는 자동으로 짐작한 것이라 틀리면 항목을 펼쳐 고치세요.</div>`;
   $("tbSort").value = tbView.sort;
+  $("tbTarget").value = localStorage.getItem("tbTarget") || "claude";
   $("tbExport").addEventListener("click", () => showExport());
   $("tbSearch").addEventListener("input", (e) => { tbView.q = e.target.value; renderTools(); });
   $("tbFilter").addEventListener("change", (e) => { tbView.filter = e.target.value; renderTools(); });
-  $("tbSort").addEventListener("change", (e) => { tbView.sort = e.target.value; localStorage.setItem("tbSort", e.target.value); renderTools(); });
-  $("tbTypes").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-type]");
-    if (b) { tbView.type = b.dataset.type; renderTools(); }
+  $("tbSort").addEventListener("change", (e) => { tbView.sort = e.target.value; localStorage.setItem("tbOrder", e.target.value); renderTools(); });
+  $("tbThemes").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-theme]");
+    if (b) { tbView.theme = b.dataset.theme; renderTools(); }
+  });
+  $("tbPickAll").addEventListener("change", (e) => {
+    pickRows([...$("tbBody").querySelectorAll(".tbrow")], e.target.checked);
+  });
+  $("tbSelClear").addEventListener("click", () => {
+    tbSel.clear(); saveSel();
+    for (const r of $("tbBody").querySelectorAll(".tbrow")) markPicked(r, false);
+    updateSel();
+  });
+  $("tbTarget").addEventListener("change", (e) => { localStorage.setItem("tbTarget", e.target.value); refreshPreview(); });
+  $("tbCopy").addEventListener("click", async (e) => {
+    const btn = e.currentTarget, r = await toolPrompt();
+    if (r) copyMarkdown(r.text, btn, true);
+  });
+  $("tbSave").addEventListener("click", async () => {
+    const r = await toolPrompt();
+    if (!r) return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([r.text], { type: "text/markdown;charset=utf-8" }));
+    a.download = `도구-설치-요청-${new Date().toISOString().slice(0, 10)}.md`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  $("tbPreview").addEventListener("click", (e) => {
+    const p = $("tbPrev"), open = p.hidden;
+    p.hidden = !open; e.currentTarget.setAttribute("aria-expanded", open);
+    e.currentTarget.textContent = open ? "👁 미리보기 닫기" : "👁 미리보기";
+    if (open) refreshPreview();
   });
   $("tbBody").addEventListener("click", onToolClick);
   $("tbBody").addEventListener("change", onToolChange);
@@ -1428,7 +1492,11 @@ async function showTools() {
   try { tb = await api("/api/toolbox"); }
   catch (err) { if ($("tbBody")) $("tbBody").innerHTML = `<div class="empty" style="color:var(--err)">${esc(err.message)}</div>`; return; }
   if (location.hash !== "#tools" || !$("tbBody")) return;
-  const opts = [["", "전체"], ["star", "⭐ 즐겨찾기"], ["cmd", "설치 명령 있음"],
+  const keys = new Set(tb.items.map((x) => x.key));
+  for (const k of [...tbSel]) if (!keys.has(k)) tbSel.delete(k);   // 노트가 지워져 없어진 항목
+  saveSel();
+  const opts = [["", "전체"], ["star", "⭐ 즐겨찾기"], ["sel", "✓ 고른 것만"], ["cmd", "설치 명령 있음"],
+    ...tb.types.map((x) => [`type:${x}`, `종류: ${x}`]),
     ...tb.statuses.filter(Boolean).map((x) => [`st:${x}`, `상태: ${x}`]), ["st:", "상태 없음"]];
   $("tbFilter").innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
   $("tbFilter").value = tbView.filter;
@@ -1436,7 +1504,7 @@ async function showTools() {
 }
 
 function toolHay(it) {
-  return [it.name, it.repo, it.desc, it.memo, it.type, it.status, ...it.tags, ...it.installs,
+  return [it.name, it.repo, it.desc, it.memo, it.type, it.theme, it.status, ...it.tags, ...it.installs,
     ...it.sources.map((s) => s.title)].join(" ").toLowerCase();
 }
 
@@ -1445,20 +1513,34 @@ function renderTools() {
   const terms = tbView.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const f = tbView.filter;
   const base = tb.items.filter((it) => (!terms.length || terms.every((t) => toolHay(it).includes(t)))
-    && (!f || (f === "star" ? it.star : f === "cmd" ? it.installs.length : it.status === f.slice(3))));
+    && (!f || (f === "star" ? it.star : f === "sel" ? tbSel.has(it.key) : f === "cmd" ? it.installs.length
+      : f.startsWith("type:") ? it.type === f.slice(5) : it.status === f.slice(3))));
   const counts = {};
-  for (const it of base) counts[it.type] = (counts[it.type] || 0) + 1;
-  $("tbTypes").innerHTML = [["", `전체 ${base.length}`], ...tb.types.map((t) => [t, `${t} ${counts[t] || 0}`])]
-    .map(([v, l]) => `<button class="chip ${tbView.type === v ? "on" : ""}" data-type="${esc(v)}">${esc(l)}</button>`).join("");
-  const rows = base.filter((it) => !tbView.type || it.type === tbView.type);
+  for (const it of base) counts[it.theme] = (counts[it.theme] || 0) + 1;
+  $("tbThemes").innerHTML = [["", `전체 ${base.length}`],
+    ...tb.themes.filter((t) => counts[t] || tbView.theme === t).map((t) => [t, `${tbIcon(t)} ${t} ${counts[t] || 0}`])]
+    .map(([v, l]) => `<button class="chip ${tbView.theme === v ? "on" : ""}" data-theme="${esc(v)}">${esc(l)}</button>`).join("");
+  const rows = base.filter((it) => !tbView.theme || it.theme === tbView.theme);
+  const grouped = tbView.sort === "theme";
   const by = { count: (a, b) => b.sources.length - a.sources.length || b.latest.localeCompare(a.latest),
                recent: (a, b) => b.latest.localeCompare(a.latest) || b.sources.length - a.sources.length,
-               name: (a, b) => a.name.localeCompare(b.name, "ko") }[tbView.sort];
-  rows.sort((a, b) => (b.star - a.star) || by(a, b));
+               name: (a, b) => a.name.localeCompare(b.name, "ko") }[grouped ? "count" : tbView.sort];
+  rows.sort((a, b) => (grouped ? tb.themes.indexOf(a.theme) - tb.themes.indexOf(b.theme) : 0) || (b.star - a.star) || by(a, b));
   const stars = tb.items.filter((x) => x.star).length;
   $("tbInfo").textContent = `${tb.items.length}개${stars ? ` · ⭐ ${stars}개` : ""}`;
-  $("tbBody").innerHTML = rows.length ? rows.map(toolRow).join("")
+  let html = "", last = null;
+  for (const it of rows) {
+    if (grouped && it.theme !== last) {
+      last = it.theme;
+      const n = rows.filter((x) => x.theme === last).length;
+      html += `<div class="tbgroup" data-group="${esc(last)}"><label><input type="checkbox" class="tbpick" data-pick-group>
+        ${tbIcon(last)} ${esc(last)}</label><small>${n}개</small></div>`;
+    }
+    html += toolRow(it, !grouped);
+  }
+  $("tbBody").innerHTML = rows.length ? html
     : `<div class="empty">${tb.items.length ? "조건에 맞는 항목이 없습니다." : "아직 모인 도구가 없습니다. 요약에 GitHub 주소나 설치 명령이 나온 노트가 정리되면 여기에 쌓입니다."}</div>`;
+  updateSel();
 }
 
 function toolCmd(c) {
@@ -1468,18 +1550,20 @@ function toolCmd(c) {
     <code>${esc(text)}</code><button class="btn ghost xs" data-copy="${esc(text)}" title="복사">📋</button></div>`;
 }
 
-function toolRow(it) {
+function toolRow(it, showTheme = true) {
   const k = esc(it.key);
   const name = it.url ? `<a class="tbname" href="${esc(it.url)}" target="_blank" rel="noopener" title="GitHub에서 열기">${esc(it.name)}</a>`
     : `<span class="tbname">${esc(it.name)}</span>`;
   const sub = [it.repo && it.repo !== it.name ? esc(it.repo) : "", `노트 ${it.sources.length}개`, it.latest && esc(it.latest)].filter(Boolean).join(" · ");
-  const typeOpts = [["", `자동 (${it.auto_type})`], ...tb.types.map((t) => [t, t])]
-    .map(([v, l]) => `<option value="${esc(v)}" ${(v ? it.type === v && it.type !== it.auto_type : it.type === it.auto_type) ? "selected" : ""}>${esc(l)}</option>`).join("");
+  const pickOpts = (list, cur, auto) => [["", `자동 (${auto})`], ...list.map((t) => [t, t])]
+    .map(([v, l]) => `<option value="${esc(v)}" ${(v ? cur === v && cur !== auto : cur === auto) ? "selected" : ""}>${esc(l)}</option>`).join("");
   const statOpts = tb.statuses.map((x) => `<option value="${esc(x)}" ${it.status === x ? "selected" : ""}>${esc(x || "상태 없음")}</option>`).join("");
-  return `<div class="tbrow" data-key="${k}">
+  const picked = tbSel.has(it.key);
+  return `<div class="tbrow ${picked ? "picked" : ""}" data-key="${k}" data-theme="${esc(it.theme)}">
+    <input type="checkbox" class="tbpick" data-pick ${picked ? "checked" : ""} aria-label="${esc(it.name)} 고르기" title="설치 요청문에 넣기">
     <button class="tbstar ${it.star ? "on" : ""}" data-star title="${it.star ? "즐겨찾기 빼기" : "즐겨찾기"}" aria-pressed="${it.star}">${it.star ? "★" : "☆"}</button>
     <div class="tbmain">
-      <div class="tbtop">${name}<span class="tbtype">${esc(it.type)}</span>${it.status ? `<span class="tbstat">${esc(it.status)}</span>` : ""}<small>${sub}</small></div>
+      <div class="tbtop">${name}<span class="tbtype">${esc(it.type)}</span>${showTheme ? `<span class="tbtype">${tbIcon(it.theme)} ${esc(it.theme)}</span>` : ""}${it.status ? `<span class="tbstat">${esc(it.status)}</span>` : ""}<small>${sub}</small></div>
       ${it.desc ? `<div class="tbdesc">${esc(it.desc)}</div>` : ""}
       ${it.memo ? `<div class="tbmemo">📝 ${esc(it.memo)}</div>` : ""}
       ${it.installs.slice(0, 2).map(toolCmd).join("")}
@@ -1489,30 +1573,99 @@ function toolRow(it) {
           ${s.line ? `<div class="ln">${esc(s.line)}</div>` : ""}</div>`).join("")}
         <div class="tbedit">
           <label>상태 <select class="field" data-field="status">${statOpts}</select></label>
-          <label>종류 <select class="field" data-field="type">${typeOpts}</select></label>
-          <textarea class="field" data-field="memo" placeholder="내 메모 (써 본 느낌, 어디에 쓸지…) — 칸을 벗어나면 저장" maxlength="4000">${esc(it.memo)}</textarea>
+          <label>테마 <select class="field" data-field="theme">${pickOpts(tb.themes, it.theme, it.auto_theme)}</select></label>
+          <label>종류 <select class="field" data-field="type">${pickOpts(tb.types, it.type, it.auto_type)}</select></label>
+          <textarea class="field" data-field="memo" placeholder="내 메모 (써 본 느낌, 어디에 쓸지…) — 칸을 벗어나면 저장. 설치 요청문에도 들어갑니다" maxlength="4000">${esc(it.memo)}</textarea>
         </div>
       </details>
     </div></div>`;
+}
+
+// ----- 고르기 (체크박스) → 설치 요청문 -----
+function markPicked(row, on) {
+  row.classList.toggle("picked", on);
+  const c = row.querySelector("[data-pick]");
+  if (c) c.checked = on;
+}
+
+function pickRows(rows, on) {
+  for (const r of rows) {
+    if (on) tbSel.add(r.dataset.key); else tbSel.delete(r.dataset.key);
+    markPicked(r, on);
+  }
+  saveSel(); updateSel();
+}
+
+// 고른 개수·'모두' 칸(일부만 고르면 반쯤 표시)·버튼 상태를 맞춘다
+function updateSel() {
+  if (!tb || !$("tbSelBar")) return;
+  const n = tbSel.size, rows = [...$("tbBody").querySelectorAll(".tbrow")];
+  const setBox = (box, list) => {
+    const k = list.filter((r) => tbSel.has(r.dataset.key)).length;
+    box.checked = list.length > 0 && k === list.length;
+    box.indeterminate = k > 0 && k < list.length;
+  };
+  $("tbSelN").textContent = n;
+  $("tbVisN").textContent = rows.length;
+  setBox($("tbPickAll"), rows);
+  for (const g of $("tbBody").querySelectorAll(".tbgroup")) {
+    setBox(g.querySelector("[data-pick-group]"), rows.filter((r) => r.dataset.theme === g.dataset.group));
+  }
+  $("tbSelBar").classList.toggle("has", n > 0);
+  for (const id of ["tbCopy", "tbSave", "tbSelClear"]) $(id).disabled = !n;
+  refreshPreview();
+}
+
+function requestToolPrompt() {
+  return api("/api/toolbox/prompt", { method: "POST", body: JSON.stringify({ keys: [...tbSel], target: $("tbTarget").value }) });
+}
+
+async function toolPrompt() {
+  if (!tbSel.size) { toast({ kind: "err", title: "고른 항목이 없습니다", body: "왼쪽 칸에 체크한 항목만 설치 요청문에 들어갑니다." }); return null; }
+  try {
+    return await requestToolPrompt();
+  } catch (err) { toast({ kind: "err", title: "설치 요청문을 만들지 못했습니다", body: err.message }); return null; }
+}
+
+let tbPrevTimer = 0;
+function refreshPreview() {
+  const p = $("tbPrev");
+  if (!p || p.hidden) return;
+  clearTimeout(tbPrevTimer);
+  tbPrevTimer = 0;
+  if (!tbSel.size) { p.textContent = "고른 항목이 없습니다. 왼쪽 칸에 체크하면 여기에 붙여 넣을 글이 보입니다."; return; }
+  p.textContent = "설치 요청문을 만드는 중…";
+  const timer = setTimeout(async () => {
+    if (!p.isConnected || p.hidden) return;
+    let text;
+    try { text = (await requestToolPrompt()).text; }
+    catch (err) { text = err.message; }
+    // 대상을 바꾼 뒤 이전 요청이 늦게 도착해도 새 미리보기를 덮지 않는다.
+    if (timer === tbPrevTimer && !p.hidden) p.textContent = text;
+  }, 200);
+  tbPrevTimer = timer;
 }
 
 async function saveTool(key, patch) {
   const it = tb?.items.find((x) => x.key === key);
   try {
     const u = await api("/api/toolbox", { method: "PUT", body: JSON.stringify({ key, ...patch }) });
-    if (it) Object.assign(it, { star: u.star, status: u.status, memo: u.memo, type: u.type || it.auto_type });
+    if (it) Object.assign(it, { star: u.star, status: u.status, memo: u.memo, type: u.type || it.auto_type,
+                                theme: u.theme || it.auto_theme });
     return it;
   } catch (err) { toast({ kind: "err", title: "도구 창고에 저장하지 못했습니다", body: err.message }); return null; }
 }
 
+const tbRowOf = (key) => [...$("tbBody").querySelectorAll(".tbrow")].find((r) => r.dataset.key === key);
+
 // 한 줄만 다시 그린다 (펼친 상태는 유지)
 function redrawTool(key) {
-  const row = [...$("tbBody").querySelectorAll(".tbrow")].find((r) => r.dataset.key === key);
+  const row = tbRowOf(key);
   const it = tb.items.find((x) => x.key === key);
   if (!row || !it) return;
   const open = row.querySelector(".tbmore")?.open;
-  row.outerHTML = toolRow(it);
-  if (open) [...$("tbBody").querySelectorAll(".tbrow")].find((r) => r.dataset.key === key).querySelector(".tbmore").open = true;
+  row.outerHTML = toolRow(it, tbView.sort !== "theme");
+  if (open) tbRowOf(key).querySelector(".tbmore").open = true;
 }
 
 async function onToolClick(e) {
@@ -1529,15 +1682,26 @@ async function onToolClick(e) {
 }
 
 async function onToolChange(e) {
+  if (e.target.matches("[data-pick]")) { pickRows([e.target.closest(".tbrow")], e.target.checked); return; }
+  if (e.target.matches("[data-pick-group]")) {
+    const g = e.target.closest(".tbgroup").dataset.group;
+    pickRows([...$("tbBody").querySelectorAll(".tbrow")].filter((r) => r.dataset.theme === g), e.target.checked);
+    return;
+  }
   const el = e.target.closest("[data-field]");
   if (!el) return;
   const key = el.closest(".tbrow").dataset.key;
   if (await saveTool(key, { [el.dataset.field]: el.value })) {
-    if (el.dataset.field !== "memo") redrawTool(key);
+    if (el.dataset.field === "theme") {   // 다른 테마 묶음으로 옮겨 간다: 다시 그리고 그 줄을 펼친 채 보여 준다
+      renderTools();
+      const row = tbRowOf(key);
+      if (row) { row.querySelector(".tbmore").open = true; row.scrollIntoView({ block: "center" }); }
+    } else if (el.dataset.field !== "memo") redrawTool(key);
     else {
       const row = el.closest(".tbrow"), it = tb.items.find((x) => x.key === key);
       row.querySelector(".tbmemo")?.remove();
       if (it.memo) (row.querySelector(".tbdesc") || row.querySelector(".tbtop")).insertAdjacentHTML("afterend", `<div class="tbmemo">📝 ${esc(it.memo)}</div>`);
+      refreshPreview();
     }
   }
 }

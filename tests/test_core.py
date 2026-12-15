@@ -1599,7 +1599,8 @@ def test_toolbox_user_marks_and_export(notes_dir, tmp_path_factory):
     c = client()
     r = c.put("/api/toolbox", json={"key": "gh:dietrichgebert/ponytail", "star": True, "status": "쓰는 중",
                                     "memo": "코드가 부풀 때", "type": "스킬"})
-    assert r.status_code == 200 and r.json() == {"star": True, "status": "쓰는 중", "memo": "코드가 부풀 때", "type": "스킬"}
+    assert r.status_code == 200 and r.json() == {"star": True, "status": "쓰는 중", "memo": "코드가 부풀 때", "type": "스킬",
+                                          "theme": ""}
     assert c.put("/api/toolbox", json={"key": "gh:x/y", "status": "아무거나"}).status_code == 400
     assert c.put("/api/toolbox", json={"key": "../../etc", "star": True}).status_code == 400
     items = {x["key"]: x for x in c.get("/api/toolbox").json()["items"]}
@@ -1615,7 +1616,98 @@ def test_toolbox_user_marks_and_export(notes_dir, tmp_path_factory):
     assert r["toolbox"] == 3
     md = (vault / "DeepDive" / "00 도구 창고.md").read_text(encoding="utf-8")
     assert md.startswith('---\ndeepdive_id: "toolbox"\n---\n# 🧰 도구 창고')
-    assert "## 스킬 (3)" in md and "### ⭐ Ponytail" in md and "상태: 쓰는 중" in md and "- 내 메모: 코드가 부풀 때" in md
+    assert "## 🛠 작업 방식·습관 (1)" in md and "## 🎨 디자인·UI (1)" in md and "## 📚 스킬·플러그인 모음 (1)" in md
+    assert md.index("작업 방식·습관") < md.index("디자인·UI")                 # 테마 순서대로
+    assert "### ⭐ Ponytail" in md and "상태: 쓰는 중" in md and "- 내 메모: 코드가 부풀 때" in md
     assert "- 나온 노트: [[도표 영상]]" in md and "[DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail)" in md
     r2 = X.export(str(vault), toolbox=False)
     assert r2["toolbox"] == 0 and not (vault / "DeepDive" / "00 도구 창고.md").exists() and r2["removed"] == 1
+
+
+def test_toolbox_themes_and_install_prompt(notes_dir):
+    """테마 자동 분류·고치기, 고른 항목만 테마별로 묶은 설치 요청문 (Claude Code·Codex)."""
+    from app import toolbox as T
+    a = _done_note(notes_dir, "스킬 영상", "x")
+    (notes_dir / a / "summary.md").write_text(_TOOLS_A + _TOOLS_B + """
+- [img2threejs](https://github.com/img2threejs/img2threejs) — 사진 → three.js 3D 모델 스킬
+- [VibeSec](https://github.com/BehiSecc/VibeSec-Skill) — 보안 점검 스킬
+- [homedroid](https://github.com/sudiptacmd/homedroid) — 안드로이드 홈 서버
+""", encoding="utf-8")
+    c = client()
+    data = c.get("/api/toolbox").json()
+    items = {x["key"]: x for x in data["items"]}
+    assert data["themes"][-1] == "기타" and set(data["theme_icons"]) == set(data["themes"])
+    theme = {k: v["theme"] for k, v in items.items()}
+    assert theme["gh:img2threejs/img2threejs"] == "게임·3D" and theme["gh:behisecc/vibesec-skill"] == "보안"
+    assert theme["gh:cathrynlavery/diagram-design"] == "디자인·UI" and theme["gh:mattpocock/skills"] == "스킬·플러그인 모음"
+    assert theme["gh:dietrichgebert/ponytail"] == "작업 방식·습관" and theme["gh:thedotmack/claude-mem"] == "기억·컨텍스트"
+    assert theme["mcp:notion"] == "앱 연결" and theme["gh:sudiptacmd/homedroid"] == "기타"
+
+    # 테마 고치기: 저장되고, 자동 분류는 그대로 남는다. 없는 테마는 400
+    r = c.put("/api/toolbox", json={"key": "gh:sudiptacmd/homedroid", "theme": "코딩 에이전트·앱"})
+    assert r.status_code == 200 and r.json()["theme"] == "코딩 에이전트·앱"
+    h = {x["key"]: x for x in c.get("/api/toolbox").json()["items"]}["gh:sudiptacmd/homedroid"]
+    assert (h["theme"], h["auto_theme"]) == ("코딩 에이전트·앱", "기타")
+    assert c.put("/api/toolbox", json={"key": "gh:x/y", "theme": "없는 테마"}).status_code == 400
+    c.put("/api/toolbox", json={"key": "gh:dietrichgebert/ponytail", "memo": "코드가 부풀 때\n쓰기"})
+
+    keys = ["gh:img2threejs/img2threejs", "gh:dietrichgebert/ponytail", "plugin:superpowers@claude-plugins-official",
+            "mcp:notion", "gh:sudiptacmd/homedroid", "gh:gone/away"]
+    r = c.post("/api/toolbox/prompt", json={"keys": keys, "target": "claude"})
+    assert r.status_code == 200
+    j = r.json()
+    t = j["text"]
+    assert (j["count"], j["missing"]) == (5, 1)                              # 없어진 항목은 빼고 개수만
+    assert t.startswith("# 도구 설치 요청 (5개)") and "Claude Code에서 설치하는 방법" in t and "Codex에서" not in t
+    assert "README" in t and "내 확인을 받아" in t                           # 먼저 확인하고 설치
+    heads = [ln for ln in t.splitlines() if ln.startswith("## ") and ln != "## 진행 방식"]
+    assert heads == ["## 🛠 작업 방식·습관", "## 🔌 앱 연결", "## 🎮 게임·3D", "## 🤖 코딩 에이전트·앱"]   # 테마 순서
+    assert "### 1. Ponytail · 오픈소스" in t and "- 저장소: https://github.com/DietrichGebert/ponytail" in t
+    assert "(Claude에게 부탁) github.com/DietrichGebert/ponytail 설치해 줘" in t
+    assert "- 내 메모: 코드가 부풀 때 / 쓰기" in t
+    assert "마켓플레이스 `claude-plugins-official`에서 찾아" in t and "/plugin install superpowers@claude-plugins-official" in t
+    assert "- 소개된 영상: 「스킬 영상」" in t
+    assert "github.com/a/one" not in t                                        # 고르지 않은 항목은 안 들어감
+    t2 = c.post("/api/toolbox/prompt", json={"keys": keys, "target": "codex"}).json()["text"]
+    assert "Codex에서 설치하는 방법" in t2 and "Claude Code에서 설치하는 방법" not in t2
+    assert "내 승인을 기다려" in t2 and "이미 같은 도구" in t2 and "승인 후 검증" in t2
+    assert "~/.agents/skills/" in t2 and "프로젝트 전용은 `.agents/skills/" in t2 and "~/.codex/skills" in t2
+    assert "codex plugin marketplace add" in t2 and "codex plugin add" in t2
+    assert "codex mcp add <이름> -- " in t2 and "codex mcp add <이름> --url" in t2
+    assert "[Claude Code 참고용] /plugin install superpowers@claude-plugins-official" in t2
+    assert "[Claude Code 참고용] claude mcp add" in t2 and "(Claude에게 부탁)" not in t2
+    assert "코드가 부풀 때 / 쓰기" in t2 and "github.com/a/one" not in t2
+    t3 = c.post("/api/toolbox/prompt", json={"keys": keys, "target": "any"}).json()["text"]
+    assert "Codex에서 설치하는 방법" in t3 and "Claude Code에서 설치하는 방법" in t3
+    assert "codex plugin add" in t3 and "codex plugin add" not in t
+    assert c.post("/api/toolbox/prompt", json={"keys": ["gh:gone/away"]}).status_code == 400
+    assert c.post("/api/toolbox/prompt", json={"keys": keys, "target": "cursor"}).status_code == 400
+
+
+def test_toolbox_codex_commands_and_marketplace(notes_dir):
+    nid = _done_note(notes_dir, "Codex 도구", "x")
+    (notes_dir / nid / "summary.md").write_text("""
+github.com/example/docs
+codex mcp add docs --url https://example.com/mcp
+codex mcp add local -- npx -y example
+codex mcp add --env API_KEY=example-value private -- node server.js
+codex plugin marketplace add example/catalog@v1
+codex plugin add alpha@catalog
+codex plugin add beta --marketplace catalog
+codex plugin add -m catalog gamma
+codex mcp add --help
+npx skills add ...
+""", encoding="utf-8")
+    c = client()
+    items = {it["key"]: it for it in c.get("/api/toolbox").json()["items"]}
+    assert set(items) == {"gh:example/docs", "mcp:local", "mcp:private", "gh:example/catalog",
+                          "plugin:alpha@catalog", "plugin:beta@catalog", "plugin:gamma@catalog"}
+    assert items["gh:example/docs"]["type"] == "MCP"
+    assert items["gh:example/catalog"]["installs"] == ["codex plugin marketplace add example/catalog@v1"]
+    assert items["plugin:alpha@catalog"]["type"] == "플러그인"
+    result = c.post("/api/toolbox/prompt", json={"keys": list(items), "target": "codex"}).json()
+    assert result["count"] == 7 and result["missing"] == 0
+    assert "[Codex] codex mcp add docs --url https://example.com/mcp" in result["text"]
+    assert "[Codex] codex mcp add local -- npx -y example" in result["text"]
+    assert "[Codex] codex plugin add alpha@catalog" in result["text"]
+    assert "example-value" not in result["text"]

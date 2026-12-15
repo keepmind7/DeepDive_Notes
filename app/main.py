@@ -118,6 +118,12 @@ class ToolIn(BaseModel):
     status: str | None = None
     memo: str | None = None
     type: str | None = None
+    theme: str | None = None
+
+
+class ToolPromptIn(BaseModel):
+    keys: list[str]
+    target: str = "claude"
 
 
 class TagsIn(BaseModel):
@@ -373,12 +379,20 @@ class PickIn(BaseModel):
 @app.get("/api/toolbox")
 def toolbox_list():
     """노트 요약에 나온 스킬·플러그인·MCP·GitHub 저장소 (+ 내가 붙인 ⭐·상태·메모)."""
-    return {"items": toolbox.collect(), "statuses": toolbox.STATUSES, "types": toolbox.TYPES}
+    return {"items": toolbox.collect(), "statuses": toolbox.STATUSES, "types": toolbox.TYPES,
+            "themes": toolbox.THEMES, "theme_icons": toolbox.THEME_ICONS}
 
 
 @app.put("/api/toolbox")
 def toolbox_save(body: ToolIn):
-    return toolbox.save_user(body.key, star=body.star, status=body.status, memo=body.memo, type=body.type)
+    return toolbox.save_user(body.key, star=body.star, status=body.status, memo=body.memo, type=body.type,
+                             theme=body.theme)
+
+
+@app.post("/api/toolbox/prompt")
+def toolbox_prompt(body: ToolPromptIn):
+    """고른 항목 → Claude Code·Codex에 붙여 넣을 설치 요청문 (테마별)."""
+    return toolbox.install_prompt(body.keys[:500], body.target)
 
 
 @app.post("/api/export/pick-folder")
