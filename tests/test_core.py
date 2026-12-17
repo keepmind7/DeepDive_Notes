@@ -1711,3 +1711,367 @@ npx skills add ...
     assert "[Codex] codex mcp add local -- npx -y example" in result["text"]
     assert "[Codex] codex plugin add alpha@catalog" in result["text"]
     assert "example-value" not in result["text"]
+
+
+# ---------- 12-17 진단 반영: 읽기 실패·교체 실패에도 데이터 지키기 ----------
+
+def test_obsidian_export_keeps_files_of_unreadable_note(notes_dir, tmp_path_factory):
+    """노트 정보(meta.json)를 잠깐 못 읽어 목록에서 빠진 노트를 '지운 노트'로 보고 파일을 지우면 안 된다."""
+    from app import export_obsidian as X
+    a = _done_note(notes_dir, "에이 노트", "에이 본문")
+    _done_note(notes_dir, "비 노트", "비 본문")
+    vault = tmp_path_factory.mktemp("vault")
+    root = vault / X.SUBDIR
+    X.export(str(vault))
+    files = {p.name for p in root.glob("*.md")} | {p.name for p in (root / X.EXTRACT_SUBDIR).glob("*.md")}
+    assert "에이 노트.md" in files and "에이 노트 (원문).md" in files
+
+    meta_text = (notes_dir / a / "meta.json").read_text(encoding="utf-8")
+    (notes_dir / a / "meta.json").write_text("{깨진 JSON", encoding="utf-8")
+    P._text_cache.clear()
+    r = X.export(str(vault))
+    assert r["removed"] == 0 and r["held"] == 1 and r["notes"] == 1
+    assert (root / "에이 노트.md").exists() and (root / X.EXTRACT_SUBDIR / "에이 노트 (원문).md").exists()
+
+    (notes_dir / a / "meta.json").write_text(meta_text, encoding="utf-8")   # 다시 읽히면 이어서 관리한다
+    P._text_cache.clear()
+    r = X.export(str(vault))
+    assert r["removed"] == 0 and r["held"] == 0 and r["notes"] == 2
+    assert not list(root.glob("에이 노트 (2)*.md"))   # 남겨 둔 파일을 남의 파일로 보지 않는다
+
+
+def test_toolbox_unreadable_user_file_blocks_save(notes_dir):
+    from app import toolbox as T
+    T.save_user("gh:a/b", memo="소중한 메모")
+    T.save_user("gh:c/d", star=True)
+    bak = notes_dir / f"{T.USER_FILE}.bak"
+    assert json.loads(bak.read_text(encoding="utf-8")) == {"gh:a/b": {"memo": "소중한 메모"}}   # 마지막 정상본
+    broken = '{"gh:a/b": {"memo": "소중한'   # 쓰다 끊긴 파일 등
+    (notes_dir / T.USER_FILE).write_text(broken, encoding="utf-8")
+    assert T.user_file_ok() is False and T.load_user() == {}
+    with pytest.raises(P.UserError, match="읽지 못해"):
+        T.save_user("gh:e/f", star=True)
+    assert (notes_dir / T.USER_FILE).read_text(encoding="utf-8") == broken   # 덮어쓰지 않음
+    r = client().put("/api/toolbox", json={"key": "gh:e/f", "star": True})
+    assert r.status_code == 400
+    assert client().get("/api/toolbox").json()["user_ok"] is False
+
+
+@pytest.mark.parametrize("fail_on", ["extract", "summary"])
+def test_reextract_swap_failure_keeps_extract_and_summary_matched(notes_dir, monkeypatch, fail_on):
+    """새 추출본·요약을 바꾸다 한쪽에서 실패해도 요약과 원문이 서로 다른 판이 되지 않는다."""
+    nid, d = _reextract_setup(notes_dir, monkeypatch)
+    real_replace = P._replace
+
+    def bad_replace(src, dst, tries=10):
+        if fail_on == "extract" and Path(src).name == P.EXTRACT_NEXT:
+            raise PermissionError("다른 프로그램이 extract.md를 열고 있음")
+        if fail_on == "summary" and Path(dst).name == "summary.md" and Path(src).name == P.SUMMARY_NEXT:
+            raise PermissionError("summary.md 잠김")
+        return real_replace(src, dst, tries)
+    monkeypatch.setattr(P, "_replace", bad_replace)
+    with pytest.raises(PermissionError) as e:
+        P.process(nid)
+    monkeypatch.setattr(P, "_replace", real_replace)
+    P._fail(nid, str(e.value))
+    meta = P.read_meta(nid)
+    assert meta["status"] == "done" and meta["error"] and not meta.get("reextracting")
+    assert (d / "extract.md").read_text(encoding="utf-8") == "옛 추출본"
+    assert (d / "summary.md").read_text(encoding="utf-8") == "옛 요약"
+    assert not (d / P.EXTRACT_PREV).exists() and not (d / P.EXTRACT_NEXT).exists()
+    assert not (d / P.SUMMARY_NEXT).exists() and not (d / P.SWAP_MARK).exists()
+
+
+def test_startup_restores_previous_extract_after_crash_mid_swap(notes_dir, monkeypatch):
+    nid = make_note(kind="article", url="https://e.com/x", status="done")["id"]
+    d = notes_dir / nid
+    (d / P.EXTRACT_PREV).write_text("옛 추출본", encoding="utf-8")   # extract.md를 옮긴 직후 꺼진 경우
+    monkeypatch.setattr(P, "acquire_instance_lock", lambda: None)
+    monkeypatch.setattr(P, "_start_worker_thread", lambda: None)
+    monkeypatch.setattr(P.threading, "Thread", lambda *a, **k: type("T", (), {"start": lambda self: None})())
+    P.start_worker()
+    assert (d / "extract.md").read_text(encoding="utf-8") == "옛 추출본" and not (d / P.EXTRACT_PREV).exists()
+
+
+def test_worker_keeps_going_when_recording_failure_fails(notes_dir, monkeypatch):
+    """실패를 기록하다 파일 오류가 나도 처리기가 멈추지 않고 다음 작업을 한다."""
+    a = make_note(url="https://e.com/a")["id"]
+    b = make_note(url="https://e.com/b")["id"]
+    done = []
+
+    def fake_process(nid):
+        if nid == a:
+            raise RuntimeError("분석 실패")
+        done.append(nid)
+
+    def broken_fail(nid, msg):
+        raise PermissionError("meta.json 잠김")
+    monkeypatch.setattr(P, "process", fake_process)
+    monkeypatch.setattr(P, "_fail", broken_fail)
+    monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: None)
+    P.enqueue(a)
+    P.enqueue(b)
+    P._work_one(P._jobs.get())   # 예전에는 여기서 PermissionError가 처리기 스레드를 끝냈다
+    P._work_one(P._jobs.get())
+    assert done == [b] and P._running["nid"] is None and not P._pending
+
+
+def test_worker_restarts_if_thread_died(notes_dir, monkeypatch):
+    started = []
+    dead = threading.Thread(target=lambda: None)
+    dead.start()
+    dead.join()
+    monkeypatch.setattr(P, "_worker_thread", dead)
+    monkeypatch.setattr(P, "_start_worker_thread", lambda: started.append(1))
+    assert P.worker_alive() is False
+    P.enqueue(make_note(url="https://e.com/a")["id"])
+    assert started == [1]
+
+
+def test_write_atomic_waits_for_briefly_locked_file(notes_dir, monkeypatch):
+    path = notes_dir / "x.json"
+    real, calls = P.os.replace, []
+
+    def flaky(src, dst):
+        calls.append(1)
+        if len(calls) <= 7:   # 예전에는 6번째 실패에서 포기했다
+            raise PermissionError("잠김")
+        return real(src, dst)
+    monkeypatch.setattr(P.os, "replace", flaky)
+    monkeypatch.setattr(P.time, "sleep", lambda s: None)
+    P._write_atomic(path, "{}")
+    assert path.read_text(encoding="utf-8") == "{}" and not list(notes_dir.glob("*.tmp"))
+
+
+# ---------- 12-17 진단 반영: 중복 연결·주소·도구 창고 ----------
+
+def test_links_prefer_completed_note_over_newer_failed_copy(notes_dir, monkeypatch):
+    url = "https://www.youtube.com/watch?v=abcdefghijk"
+    good = make_note(kind="video", url=url, title="완료본", status="done")["id"]
+    bad = make_note(kind="video", url="https://youtu.be/abcdefghijk", title="실패한 중복", status="error")["id"]
+    v = make_note(kind="video", url="https://youtu.be/zzzzzzzzzzz", status="done",
+                  extra_links=[{"url": "https://youtu.be/abcdefghijk?si=x", "text": "앞 영상", "src": "설명"}])["id"]
+    # 같은 초에 만든 노트는 id 순서가 들쭉날쭉하므로 목록 순서(최신 먼저)를 고정한다: 실패한 중복이 더 최신
+    monkeypatch.setattr(P, "list_notes", lambda: [P.read_meta(i) for i in (v, bad, good)])
+    P.invalidate_graph()
+    assert P.extra_links(P.read_meta(v))[0]["note"]["id"] == good
+    assert {"source": v, "target": good, "type": "ref"} in P.link_graph()["links"]
+
+
+def test_links_still_point_to_failed_note_when_it_is_the_only_one(notes_dir):
+    bad = make_note(kind="video", url="https://youtu.be/abcdefghijk", status="error")["id"]
+    v = make_note(kind="video", url="https://youtu.be/zzzzzzzzzzz", status="done",
+                  extra_links=[{"url": "https://youtu.be/abcdefghijk", "text": "앞 영상", "src": "설명"}])["id"]
+    assert P.extra_links(P.read_meta(v))[0]["note"] == {"id": bad, "title": P.read_meta(bad)["title"], "status": "error"}
+
+
+@pytest.mark.parametrize("url", ["http://[::1", "https://a]b/c", "http://",
+                                 "https://example.org:xyz/page", "https://example.org:70000/page", "https://example.org:0/"])
+def test_malformed_url_is_400_not_500(notes_dir, url):
+    r = client().post("/api/notes", json={"url": url})
+    assert r.status_code == 400
+    assert not [p for p in notes_dir.iterdir() if P.NOTE_ID_RE.match(p.name)]
+
+
+def test_canonical_key_tolerates_malformed_links(notes_dir):
+    assert P.canonical_key("http://[::1") == "http://[::1"
+    v = make_note(kind="video", url="https://youtu.be/zzzzzzzzzzz", status="done",
+                  extra_links=[{"url": "http://[::1/x", "text": "깨진 링크", "src": "댓글"}])["id"]
+    P.invalidate_graph()
+    assert P.extra_links(P.read_meta(v))[0]["note"] is None
+    assert client().get("/api/graph").status_code == 200
+
+
+_TOOLS_SECRET = """## 설치
+- `claude mcp add notion -e NOTION_TOKEN=secret_abc123 -- npx -y @notionhq/notion-mcp-server`
+- `claude mcp add --transport http zap https://mcp.zapier.com/api/mcp --header "Authorization: Bearer sk-live-xyz789"`
+- `claude mcp add gh -e GITHUB_TOKEN=<YOUR_TOKEN> -- npx gh-mcp` — 자리표시는 그대로
+- [brave](https://github.com/example/brave-mcp) — 검색 MCP. `BRAVE_API_KEY=brv-real-key` 를 넣어 쓴다
+- `claude mcp add tok -e TOKEN=tok-plain-111 -- npx tok-mcp` — 앞에 다른 글자가 없는 이름
+- `claude mcp add --transport sse q https://q.example.com/sse?token=url-tok-222` — 주소 속 토큰
+- `claude mcp add quo -- npx quo-mcp --api-key "quoted-key-333"` — 따옴표로 감싼 값
+"""
+
+
+def test_toolbox_hides_secret_values_for_every_target(notes_dir, tmp_path_factory):
+    from app import export_obsidian as X, toolbox as T
+    nid = _done_note(notes_dir, "MCP 영상", "x")
+    (notes_dir / nid / "summary.md").write_text(_TOOLS_SECRET, encoding="utf-8")
+    items = T.collect()
+    keys = {x["key"] for x in items}
+    assert {"mcp:notion", "mcp:zap", "mcp:gh", "gh:example/brave-mcp"} <= keys
+    secrets = ("secret_abc123", "sk-live-xyz789", "brv-real-key", "tok-plain-111", "url-tok-222", "quoted-key-333")
+    dumped = json.dumps(items, ensure_ascii=False)
+    assert not [s for s in secrets if s in dumped]
+    memo_key = "sk-ant-memo0123456789abcdef"   # 직접 쓴 메모에 붙여 넣은 키: 화면엔 그대로, 내보낼 때만 가린다
+    T.save_user("mcp:notion", memo=f"내 키 {memo_key} 로 씀")
+    items = T.collect()
+    assert next(x for x in items if x["key"] == "mcp:notion")["memo"] == f"내 키 {memo_key} 로 씀"
+    secrets += (memo_key,)
+    assert "NOTION_TOKEN=<YOUR_VALUE>" in dumped and "Bearer <YOUR_VALUE>" in dumped and "<YOUR_TOKEN>" in dumped
+    for target in T.TARGETS:
+        text = T.install_prompt(sorted(keys), target, items)["text"]
+        assert not [s for s in secrets if s in text], target
+    vault = tmp_path_factory.mktemp("vault")
+    X.export(str(vault))
+    doc = (vault / X.SUBDIR / f"{X.TOOLBOX_NAME}.md").read_text(encoding="utf-8")
+    assert not [s for s in secrets if s in doc]
+
+
+def test_toolbox_prompt_does_not_silently_drop_items(notes_dir):
+    from app import toolbox as T
+    items = [{"key": f"gh:o/r{i}", "name": f"r{i}", "repo": f"o/r{i}", "url": f"https://github.com/o/r{i}",
+              "desc": "", "installs": [], "sources": [],
+              "type": "오픈소스", "theme": "기타", "star": False, "status": "", "memo": ""} for i in range(600)]
+    r = T.install_prompt([x["key"] for x in items] + ["gh:gone/x"], "claude", items)
+    assert r["count"] == 600 and r["missing"] == 1   # 예전에는 500개에서 말없이 잘랐다
+    with pytest.raises(P.UserError, match="까지"):
+        T.install_prompt([f"gh:o/x{i}" for i in range(T.PROMPT_MAX + 1)], "claude", items)
+
+
+def test_toolbox_rescans_only_changed_summaries(notes_dir, monkeypatch):
+    """창고를 열 때마다 모든 요약을 다시 훑지 않는다. 바뀐 요약·제목·내 표시는 바로 반영된다."""
+    from app import toolbox as T
+    a = _done_note(notes_dir, "에이", "x")
+    b = _done_note(notes_dir, "비", "y")
+    (notes_dir / a / "summary.md").write_text("- [alpha](https://github.com/o/alpha) — 첫 도구", encoding="utf-8")
+    (notes_dir / b / "summary.md").write_text("- [beta](https://github.com/o/beta) — 둘째 도구", encoding="utf-8")
+    scanned = []
+    real = T._scan
+    monkeypatch.setattr(T, "_scan", lambda text: scanned.append(text) or real(text))
+
+    first = T.collect()
+    assert {x["key"] for x in first} == {"gh:o/alpha", "gh:o/beta"} and len(scanned) == 2
+    first[0]["name"] = "고쳐 봄"                      # 돌려받은 목록을 고쳐도 캐시는 그대로
+    again = T.collect()
+    assert len(scanned) == 2 and "고쳐 봄" not in [x["name"] for x in again]
+
+    (notes_dir / b / "summary.md").write_text("- [gamma](https://github.com/o/gamma) — 셋째 도구 (내용이 바뀜)",
+                                               encoding="utf-8")
+    keys = {x["key"] for x in T.collect()}
+    assert keys == {"gh:o/alpha", "gh:o/gamma"} and len(scanned) == 3   # 바뀐 요약 하나만 다시 훑음
+
+    T.save_user("gh:o/alpha", star=True)
+    P.rename_note(a, "새 제목")
+    alpha = next(x for x in T.collect() if x["key"] == "gh:o/alpha")
+    assert alpha["star"] and alpha["sources"][0]["title"] == "새 제목" and len(scanned) == 3
+
+    P.delete_note(b)   # 휴지통으로 옮긴 노트의 도구는 빠지고, 기억해 둔 훑은 결과도 버린다
+    assert {x["key"] for x in T.collect()} == {"gh:o/alpha"} and b not in T._scan_cache
+
+
+def test_obsidian_export_keeps_files_when_note_list_misses_a_readable_note(notes_dir, tmp_path_factory, monkeypatch):
+    """목록을 만들 때만 잠깐 못 읽고, 따로 다시 확인할 때는 읽히는 경우에도 그 노트의 파일을 지우지 않는다."""
+    from app import export_obsidian as X
+    a = _done_note(notes_dir, "에이 노트", "에이 본문")
+    _done_note(notes_dir, "비 노트", "비 본문")
+    vault = tmp_path_factory.mktemp("vault")
+    root = vault / X.SUBDIR
+    X.export(str(vault))
+    real = P.list_notes
+    monkeypatch.setattr(P, "list_notes", lambda: [m for m in real() if m["id"] != a])   # meta.json은 멀쩡함
+    r = X.export(str(vault))
+    assert r["removed"] == 0 and r["held"] == 1
+    assert (root / "에이 노트.md").exists() and (root / X.EXTRACT_SUBDIR / "에이 노트 (원문).md").exists()
+
+
+# 새 추출본·요약으로 바꾸는 도중 서버가 꺼진 각 지점의 파일 상태 (_swap_in_reextract의 순서대로)
+_SWAP_CRASH = {
+    "새 요약만 준비":     ({"extract.md": "옛", "summary.md": "옛", "SN": "새", "EN": "새"}, "옛"),
+    "옛 추출본 옮김":     ({"summary.md": "옛", "PREV": "옛", "SN": "새", "EN": "새"}, "옛"),
+    "표시 남김":          ({"summary.md": "옛", "PREV": "옛", "SN": "새", "EN": "새", "MARK": ""}, "새"),
+    "추출본 바꿈":        ({"extract.md": "새", "summary.md": "옛", "PREV": "옛", "SN": "새", "MARK": ""}, "새"),
+    "요약 바꿈":          ({"extract.md": "새", "summary.md": "새", "PREV": "옛", "MARK": ""}, "새"),
+    "옛 추출본 지움":     ({"extract.md": "새", "summary.md": "새", "MARK": ""}, "새"),
+}
+
+
+@pytest.mark.parametrize("point", list(_SWAP_CRASH))
+def test_startup_after_crash_mid_reextract_swap_keeps_extract_and_summary_matched(notes_dir, monkeypatch, point):
+    files, want = _SWAP_CRASH[point]
+    nid = make_note(kind="article", url="https://e.com/x", status="running", reextracting=True)["id"]
+    d = notes_dir / nid
+    names = {"SN": P.SUMMARY_NEXT, "EN": P.EXTRACT_NEXT, "PREV": P.EXTRACT_PREV, "MARK": P.SWAP_MARK}
+    for k, v in files.items():
+        (d / names.get(k, k)).write_text(v, encoding="utf-8")
+    monkeypatch.setattr(P, "acquire_instance_lock", lambda: None)
+    monkeypatch.setattr(P, "_start_worker_thread", lambda: None)
+    monkeypatch.setattr(P.threading, "Thread", lambda *a, **k: type("T", (), {"start": lambda self: None})())
+    P.start_worker()
+    assert (d / "extract.md").read_text(encoding="utf-8") == want
+    assert (d / "summary.md").read_text(encoding="utf-8") == want
+    for n in (P.EXTRACT_PREV, P.SUMMARY_NEXT, P.SWAP_MARK):
+        assert not (d / n).exists(), n
+    meta = P.read_meta(nid)
+    if want == "새":   # 다 준비된 뒤라 마저 바꾸고 끝낸다 (영상을 다시 받지 않게)
+        assert meta["status"] == "done" and not meta.get("reextracting") and not P.is_busy(nid)
+    else:              # 바꾸기 전이라 이전 것으로 두고, 준비해 둔 새 추출본으로 요약부터 다시 한다
+        assert meta.get("reextracting") and (d / P.EXTRACT_NEXT).exists() and P.is_busy(nid)
+
+
+def test_broken_note_files_do_not_take_down_the_app(notes_dir, monkeypatch):
+    """노트 정보 하나가 깨져도 서버가 켜지고, 목록·검색·그래프·도구 창고는 나머지 노트로 동작한다."""
+    good = _done_note(notes_dir, "멀쩡한 노트", "본문")
+    broken = {"20261201-000000-aaa1": b'{"id": "\xff\xfe"}',            # 글자 인코딩이 깨짐
+              "20261201-000000-aaa2": b"{}",                              # 필수 항목 없음
+              "20261201-000000-aaa3": b"[1, 2]",                          # 객체가 아님
+              "20261201-000000-aaa4": b'{"id": "20261201-000000-aaa4", "kind": "article"}'}   # 상태 없음
+    for nid, raw in broken.items():
+        (notes_dir / nid).mkdir()
+        (notes_dir / nid / "meta.json").write_bytes(raw)
+    P._text_cache.clear()
+    monkeypatch.setattr(P, "acquire_instance_lock", lambda: None)
+    monkeypatch.setattr(P, "_start_worker_thread", lambda: None)
+    monkeypatch.setattr(P.threading, "Thread", lambda *a, **k: type("T", (), {"start": lambda self: None})())
+    P.start_worker()
+    assert [m["id"] for m in P.list_notes()] == [good]
+    c = client()
+    for url in ["/api/notes", "/api/notes?q=멀쩡", "/api/graph", "/api/toolbox"]:
+        assert c.get(url).status_code == 200, url
+    for nid, raw in broken.items():   # 깨진 파일은 지우지 않는다 (고치면 다시 보인다)
+        assert (notes_dir / nid / "meta.json").read_bytes() == raw
+
+
+def test_toolbox_survives_broken_entries_in_user_file(notes_dir):
+    from app import toolbox as T
+    nid = _done_note(notes_dir, "도구 영상", "x")
+    (notes_dir / nid / "summary.md").write_text("- [a](https://github.com/o/a) — 에이\n- [b](https://github.com/o/b) — 비",
+                                                encoding="utf-8")
+    (notes_dir / T.USER_FILE).write_text(json.dumps({"gh:o/a": "깨진 값", "gh:o/b": {"memo": 123, "star": True}}),
+                                         encoding="utf-8")
+    c = client()
+    r = c.get("/api/toolbox")
+    assert r.status_code == 200
+    got = {x["key"]: x for x in r.json()["items"]}
+    assert got["gh:o/a"]["memo"] == "" and got["gh:o/b"]["memo"] == "" and got["gh:o/b"]["star"]
+    assert c.post("/api/toolbox/prompt", json={"keys": ["gh:o/a", "gh:o/b"], "target": "codex"}).status_code == 200
+    assert c.put("/api/toolbox", json={"key": "gh:o/a", "memo": "새 메모"}).status_code == 200   # 깨진 항목은 새로 쓴다
+    assert json.loads((notes_dir / T.USER_FILE).read_text(encoding="utf-8"))["gh:o/a"] == {"memo": "새 메모"}
+
+
+def test_note_left_running_after_failure_cannot_be_recorded_is_recovered(notes_dir, monkeypatch):
+    """분석도 실패하고 실패 기록도 실패해 '처리 중'으로 남은 노트: 다시 시도할 수 있고, 스케줄러가 실패로 돌린다."""
+    nid = make_note(url="https://e.com/a")["id"]
+    real_fail = P._fail
+
+    def fake_process(n):
+        P.update_meta(n, status="running")
+        raise RuntimeError("분석 실패: 페이지가 사라짐")
+    monkeypatch.setattr(P, "process", fake_process)
+    monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: None)
+    monkeypatch.setattr(P, "_fail", lambda *a, **k: (_ for _ in ()).throw(PermissionError("meta.json 잠김")))
+    P._pending.append(nid)
+    P._work_one(nid)
+    assert P.read_meta(nid)["status"] == "running" and not P.is_busy(nid)
+    monkeypatch.setattr(P, "_fail", real_fail)
+    monkeypatch.setattr(P, "_orphan_seen", set())
+
+    P._settle_orphans(P.list_notes())   # 한 번 보인 것만으로는 건드리지 않는다 (다시 시도 직후의 틈일 수 있음)
+    assert P.read_meta(nid)["status"] == "running"
+    P._settle_orphans(P.list_notes())
+    meta = P.read_meta(nid)
+    assert meta["status"] == "error" and "페이지가 사라짐" in meta["error"] and nid not in P._unsaved_fail
+
+    P.update_meta(nid, status="running", error=None)   # 스케줄러가 돌기 전에도 다시 시도는 받는다
+    monkeypatch.setattr(P, "enqueue", lambda n: True)
+    assert client().post(f"/api/notes/{nid}/retry").status_code == 200

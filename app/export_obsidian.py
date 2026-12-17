@@ -300,7 +300,7 @@ def _write(path: Path, text: str) -> bool:
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     tmp.write_bytes(data)
     try:
-        os.replace(tmp, path)
+        P._replace(tmp, path)   # Obsidian·동기화 프로그램이 잠깐 열고 있으면 조금 기다렸다 다시
     finally:
         tmp.unlink(missing_ok=True)
     return True
@@ -348,7 +348,15 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
             index: bool, with_toolbox: bool = True) -> tuple[dict, dict[str, str]]:
     """(결과, 이번에 쓴 파일 목록 {폴더 기준 경로: deepdive_id})."""
     managed, unreadable = _managed(root, manifest)
-    metas = sorted((m for m in P.list_notes() if (config.NOTES_DIR / m["id"] / "summary.md").exists()),
+    # 노트 정보를 잠깐 못 읽은 노트는 목록에서 빠지지만 지운 노트가 아니다: 그 노트의 파일은 그대로 두고
+    # 파일 목록에도 남겨, 다음 내보내기 때 다시 이어서 관리한다.
+    # 노트 목록은 한 번만 읽고, '폴더는 있는데 목록에 없는 노트'를 모두 보호한다. 따로 한 번 더 읽어
+    # 확인하면 두 번 사이에 결과가 달라질 수 있다 (처음엔 읽히고 두 번째에 잠깐 못 읽는 경우).
+    notes = P.list_notes()
+    held_ids = P.note_dir_ids() - {m["id"] for m in notes}
+    held = {p: i for p, i in managed.items() if i.split("/")[0] in held_ids}
+    managed = {p: i for p, i in managed.items() if p not in held}
+    metas = sorted((m for m in notes if (config.NOTES_DIR / m["id"] / "summary.md").exists()),
                    key=lambda m: (m.get("created_at") or "", m["id"]))
     used: set[str] = set()
     # 총괄 문서·노트 전체 채팅 이름을 먼저 잡는다. 같은 이름의 사용자 파일이 있으면 " (2)"로 피한다
@@ -366,7 +374,7 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
 
     keep: dict[Path, str] = {}
     stats = {"notes": 0, "extracts": 0, "chats": 0, "graph_chat": False, "written": 0, "removed": 0,
-             "skipped": len(unreadable)}
+             "skipped": len(unreadable), "held": len({i.split("/")[0] for i in held.values()})}
 
     def put(path: Path, text: str, did: str) -> None:
         # _assign이 고른 이름이라 path는 새 파일이거나 이 앱이 쓴 파일이다. 혹시 모를 경우를 위해 한 번 더 막는다
@@ -472,7 +480,7 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
     if ext_dir.exists() and not any(ext_dir.iterdir()):
         ext_dir.rmdir()
 
-    files = {_rel(root, p): did for p, did in keep.items()}
+    files = {_rel(root, p): did for p, did in {**held, **keep}.items()}
     return {**stats, "folder": str(root), "at": datetime.now().isoformat(timespec="seconds")}, files
 
 

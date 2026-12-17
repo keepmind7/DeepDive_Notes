@@ -6,6 +6,7 @@ notes/_toolbox.json에 따로 둔다. 그래서 노트를 지우거나 다시 �
 항목 하나 = GitHub 저장소 하나(gh:주인/저장소) 또는 저장소 주소 없이 설치 명령만 나온 플러그인·MCP(plugin:이름@마켓, mcp:이름).
 플러그인·MCP 이름이 노트에 나온 저장소 이름과 같으면 그 저장소 항목에 설치 명령으로 붙인다.
 """
+import copy
 import json
 import re
 import threading
@@ -67,6 +68,33 @@ _PLUGIN = re.compile(r"(?:install|add)\s+([\w.][\w.-]*)(?:@|\s+(?:--marketplace|
 _MARKET_FIRST = re.compile(r"codex plugin add\s+(?:--marketplace|-m)[ =]+([\w.-]+)\s+([\w.][\w.-]*)")
 _REPO_ARG = re.compile(r"(?:npx skills add|codex plugin marketplace add)\s+"
                        r"([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9_.-]+)(?=@|\s|$)")
+# 설치 명령·설명 줄에 들어 있는 키·토큰 값. 창고 화면·Obsidian 문서·설치 요청문(Claude·Codex 모두)에
+# 원래 값이 남지 않도록 노트에서 읽을 때 바로 가린다. 이미 자리표시(<…>, $VAR)인 값은 그대로 둔다.
+SECRET_MARK = "<YOUR_VALUE>"   # 설치 명령은 ASCII 글자까지만 잡으므로 자리표시도 ASCII로
+_SECRET_KV = re.compile(r"(?<![\w-])((?:[A-Za-z_][\w-]*?)?(?:key|token|secret|password|passwd)[\w-]*)="
+                        r"(?![\"']?[<$])(\"[^\"]*\"|'[^']*'|[^\s`\"'&]+)", re.I)   # TOKEN=값, ?token=값 포함
+_SECRET_OPT = re.compile(r"(--[\w-]*(?:secret|token|api-key|apikey|password)[\w-]*)([ =])(?![\"']?[<$])(?!-)"
+                         r"(\"[^\"]*\"|'[^']*'|[^\s`\"']+)", re.I)   # --api-key 값, --api-key "값"
+_SECRET_HDR = re.compile(r"((?:authorization|x-api-key|api-key|x-[\w-]*token)\s*:\s*)(?:(bearer|basic|token)\s+)?"
+                         r"(?![<$])([^\s`\"']+)", re.I)
+
+
+# 이름 없이 값만 적힌 흔한 키 모양 (메모에 붙여 넣은 키 등): OpenAI·Anthropic sk-, GitHub ghp_·github_pat_,
+# Slack xoxb-, AWS AKIA, Google AIza
+_SECRET_RAW = re.compile(r"(?<![\w-])(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abpors]-[\w-]{10,}"
+                         r"|AKIA[0-9A-Z]{16}|AIza[\w-]{30,})")
+_SECRET_HINT = re.compile(r"key|token|secret|passw|auth|sk-|gh[pousr]_|github_pat_|xox|AKIA|AIza", re.I)   # 이 낱말이 없는 줄(대부분)은 바로 넘긴다
+
+
+def _redact(line: str) -> str:
+    if not _SECRET_HINT.search(line):
+        return line
+    line = _SECRET_KV.sub(lambda m: f"{m.group(1)}={SECRET_MARK}", line)
+    line = _SECRET_OPT.sub(lambda m: f"{m.group(1)}{m.group(2)}{SECRET_MARK}", line)
+    line = _SECRET_RAW.sub(SECRET_MARK, line)
+    return _SECRET_HDR.sub(lambda m: f"{m.group(1)}{m.group(2) + ' ' if m.group(2) else ''}{SECRET_MARK}", line)
+
+
 _MCP_NAME = re.compile(r"(?:claude|codex) mcp add\s+(?:-{1,2}[\w-]+(?:[ =](?!-)[^\s]+)?\s+)*([\w.][\w.-]*)")
 _ASK = re.compile(r"(?:https?://)?github\.com/\S+?[^\n]*?설치해\s?(?:줘|주세요)")   # Claude에게 '<주소> 설치해 줘'
 _LINKED = r"\[([^\]\n]{1,80})\]\(\s*{url}/?\s*\)\s*(?:[—–]|-{1,2}|:)\s*(.+)"   # [이름](주소) — 설명
@@ -113,7 +141,7 @@ def _scan(text: str) -> tuple[dict, list[tuple[str, tuple[str, ...], str]]]:
         if raw.lstrip().startswith("```"):
             in_code = not in_code
             continue
-        line = raw.strip()
+        line = _redact(raw.strip())
         # 같은 줄이 '하는 일'과 출처에도 쓰이므로 원문을 창고에 담기 전에 옵션 값을 뺀다.
         if "codex mcp add" in line and re.search(r"\s--(?:env|oauth-client-secret)[ =]", line):
             server = _MCP_NAME.search(line)
@@ -170,17 +198,52 @@ def _scan(text: str) -> tuple[dict, list[tuple[str, tuple[str, ...], str]]]:
     return found, loose
 
 
+# 창고를 열 때마다 모든 요약을 처음부터 훑으면 노트 70개에 0.4초쯤 걸리고 노트가 늘수록 느려진다.
+# 요약별 훑은 결과를 기억해 바뀐 요약만 다시 훑고, 노트·요약·내 표시가 하나도 안 바뀌었으면 지난 결과를 그대로 쓴다.
+# (요약 글은 pipeline._read_cached가 파일의 수정 시각·크기로 다시 읽을지 정하므로, 다른 편집기로 고쳐도 반영된다)
+_scan_cache: dict[str, tuple[str, tuple]] = {}   # 노트 id → (요약 글, _scan 결과)
+_collect_cache: dict = {"key": None, "items": None}
+_cache_lock = threading.Lock()
+
+
+def _scan_note(nid: str, text: str) -> tuple:
+    hit = _scan_cache.get(nid)
+    if hit and (hit[0] is text or hit[0] == text):
+        return hit[1]
+    res = _scan(text)
+    _scan_cache[nid] = (text, res)
+    return res
+
+
 def collect() -> list[dict]:
-    """모든 완료 노트(묶음·리포트 제외)의 요약에서 도구를 모은다. 많이 나온 순 → 최근 순."""
-    items: dict[str, dict] = {}
-    loose_all: list[tuple[str, tuple[str, ...], str, dict]] = []
+    """모든 완료 노트(묶음·리포트 제외)의 요약에서 도구를 모은다. 많이 나온 순 → 최근 순.
+    돌려받은 목록은 복사본이라 고쳐도 된다."""
+    notes = []
     for m in P.list_notes():
         if m.get("kind") == "bundle" or m.get("status") != "done":
             continue
         text = P._read_cached(config.NOTES_DIR / m["id"] / "summary.md")
-        if not text:
-            continue
-        found, loose = _scan(text)
+        if text:
+            notes.append((m, text))
+    user = load_user()
+    key = (str(config.NOTES_DIR), json.dumps(user, sort_keys=True, ensure_ascii=False),
+           tuple((m["id"], m.get("title"), m.get("created_at"), tuple(m.get("tags") or []), len(t), hash(t))
+                 for m, t in notes))
+    with _cache_lock:
+        if _collect_cache["key"] == key:
+            return copy.deepcopy(_collect_cache["items"])
+        out = _collect(notes, user)
+        for nid in set(_scan_cache) - {m["id"] for m, _ in notes}:   # 지운 노트·다시 처리 중인 노트
+            _scan_cache.pop(nid, None)
+        _collect_cache.update(key=key, items=out)
+        return copy.deepcopy(out)
+
+
+def _collect(notes: list[tuple[dict, str]], user: dict) -> list[dict]:
+    items: dict[str, dict] = {}
+    loose_all: list[tuple[str, tuple[str, ...], str, dict]] = []
+    for m, text in notes:
+        found, loose = _scan_note(m["id"], text)
         src = {"id": m["id"], "title": m.get("title") or m["id"], "date": (m.get("created_at") or "")[:10]}
         for key, f in found.items():
             it = items.setdefault(key, {"key": key, "name": f["name"], "repo": f["repo"],
@@ -213,7 +276,6 @@ def collect() -> list[dict]:
             for t in m.get("tags") or []:
                 it["_tags"][t] = it["_tags"].get(t, 0) + 1
 
-    user = load_user()
     short = {}
     for it in items.values():
         if it["repo"]:
@@ -230,10 +292,10 @@ def collect() -> list[dict]:
         it["auto_type"] = _type(it)
         it["auto_theme"] = _theme(it)
         it["latest"] = it["sources"][0]["date"] if it["sources"] else ""
-        u = user.get(it["key"]) or {}
-        it.update(star=bool(u.get("star")), status=u.get("status") or "", memo=u.get("memo") or "",
-                  type=u.get("type") if u.get("type") in TYPES else it["auto_type"],
-                  theme=u.get("theme") if u.get("theme") in THEMES else it["auto_theme"])
+        u = _entry(user.get(it["key"]))
+        it.update(star=u["star"], status=u["status"], memo=u["memo"],
+                  type=u["type"] if u["type"] in TYPES else it["auto_type"],
+                  theme=u["theme"] if u["theme"] in THEMES else it["auto_theme"])
         out.append(it)
     out.sort(key=lambda x: (len(x["sources"]), x["latest"]), reverse=True)
     return out
@@ -241,12 +303,51 @@ def collect() -> list[dict]:
 
 # ---------- 사용자 표시(⭐·상태·메모) ----------
 
-def load_user() -> dict:
+_USER_READ_ERROR = (f"도구 창고 설정 파일(notes/{USER_FILE})을 읽지 못해 저장하지 않았습니다. "
+                    "기존 ⭐·상태·메모를 빈 설정으로 덮어쓰지 않으려고 멈췄습니다. 잠시 뒤 다시 시도하고, "
+                    f"계속되면 notes/{USER_FILE}.bak(마지막으로 저장하기 전의 정상본)으로 되돌리세요.")
+
+
+def _read_user() -> tuple[dict, str | None]:
+    """(내 표시, 원문). 파일이 아예 없으면 ({}, None). 있는데 못 읽거나 깨졌으면 UserError."""
     try:
-        data = json.loads((config.NOTES_DIR / USER_FILE).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        text = (config.NOTES_DIR / USER_FILE).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}, None
     except (OSError, ValueError):
+        raise P.UserError(_USER_READ_ERROR) from None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise P.UserError(_USER_READ_ERROR) from None
+    if not isinstance(data, dict):
+        raise P.UserError(_USER_READ_ERROR)
+    return data, text
+
+
+def load_user() -> dict:
+    """보여 주기용: 못 읽으면 표시 없이 보여 준다 (저장은 save_user가 막는다)."""
+    try:
+        return _read_user()[0]
+    except P.UserError:
         return {}
+
+
+def user_file_ok() -> bool:
+    try:
+        _read_user()
+        return True
+    except P.UserError:
+        return False
+
+
+def _entry(u) -> dict:
+    """설정 파일의 한 항목을 쓸 수 있는 값으로. 손으로 고치다 깨진 항목(글자 하나, 숫자 메모 등) 하나 때문에
+    창고 전체가 오류가 나지 않도록, 형식이 맞지 않는 값은 '표시 없음'으로 본다 (파일은 고치지 않는다)."""
+    u = u if isinstance(u, dict) else {}
+    text = lambda k: u.get(k) if isinstance(u.get(k), str) else ""
+    return {"star": u.get("star") is True, "status": text("status") if text("status") in STATUSES else "",
+            "memo": text("memo"), "type": text("type"), "theme": text("theme")}
 
 
 def save_user(key: str, star: bool | None = None, status: str | None = None, memo: str | None = None,
@@ -263,8 +364,9 @@ def save_user(key: str, star: bool | None = None, status: str | None = None, mem
     if memo is not None and len(memo) > MEMO_MAX:
         raise P.UserError(f"메모는 {MEMO_MAX}자까지 쓸 수 있습니다")
     with _lock:
-        data = load_user()
-        cur = dict(data.get(key) or {})
+        data, old = _read_user()   # 못 읽으면 여기서 멈춘다: 빈 설정으로 시작해 덮어쓰면 기존 표시가 사라진다
+        old_entry = data.get(key)
+        cur = dict(old_entry) if isinstance(old_entry, dict) else {}   # 깨진 항목이면 새로 쓴다
         for k, v in (("star", star), ("status", status), ("memo", memo), ("type", type), ("theme", theme)):
             if v is not None:
                 cur[k] = v
@@ -274,6 +376,8 @@ def save_user(key: str, star: bool | None = None, status: str | None = None, mem
         else:
             data.pop(key, None)
         config.NOTES_DIR.mkdir(parents=True, exist_ok=True)
+        if old is not None:   # 마지막 정상본을 남겨 둔다
+            P._write_atomic(config.NOTES_DIR / f"{USER_FILE}.bak", old)
         P._write_atomic(config.NOTES_DIR / USER_FILE, json.dumps(data, ensure_ascii=False, indent=2))
     return {"star": bool(cur.get("star")), "status": cur.get("status") or "", "memo": cur.get("memo") or "",
             "type": cur.get("type") or "", "theme": cur.get("theme") or ""}
@@ -314,7 +418,7 @@ def markdown(names: dict[str, str], items: list[dict] | None = None) -> str | No
             if it["desc"]:
                 out.append(f"- {it['desc']}")
             if it["memo"]:
-                out.append("- 내 메모: " + it["memo"].strip().replace("\n", "\n  "))
+                out.append("- 내 메모: " + _redact(it["memo"].strip()).replace("\n", "\n  "))
             srcs = [f"[[{names[s['id']]}]]" for s in it["sources"] if s["id"] in names]
             if srcs:
                 out.append("- 나온 노트: " + " · ".join(srcs))
@@ -372,12 +476,17 @@ def _says_more(line: str, it: dict) -> bool:
     return len(rest) >= 6
 
 
+PROMPT_MAX = 2000
+
+
 def install_prompt(keys: list[str], target: str = "claude", items: list[dict] | None = None) -> dict:
     """고른 항목 → Claude Code·Codex 채팅창에 그대로 붙여 넣는 설치 요청문 (테마별). 없어진 항목은 빼고 개수만 알린다."""
     if target not in TARGETS:
         raise P.UserError("알 수 없는 대상입니다")
     items = collect() if items is None else items
     want = list(dict.fromkeys(keys or []))
+    if len(want) > PROMPT_MAX:   # 말없이 잘라 내면 '빠진 항목 0개'로 잘못 알리게 된다
+        raise P.UserError(f"한 번에 {PROMPT_MAX}개까지 고를 수 있습니다 (지금 {len(want)}개)")
     by_key = {x["key"]: x for x in items}
     picked = [by_key[k] for k in want if k in by_key]
     if not picked:
@@ -413,7 +522,7 @@ def install_prompt(keys: list[str], target: str = "claude", items: list[dict] | 
             if desc:
                 out.append(f"- 하는 일: {desc}")
             if it["memo"]:
-                out.append("- 내 메모: " + it["memo"].strip().replace("\n", " / "))
+                out.append("- 내 메모: " + _redact(it["memo"].strip()).replace("\n", " / "))
             titles = [s["title"] for s in it["sources"][:2]]
             if titles:
                 out.append("- 소개된 영상: " + " · ".join(f"「{t}」" for t in titles))

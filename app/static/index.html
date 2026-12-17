@@ -607,12 +607,16 @@ function setList(html) {
   $("list").innerHTML = html;
 }
 
+let listSeq = 0;
 async function loadList() {
-  const params = new URLSearchParams();
-  if (searchQ) params.set("q", searchQ);
-  if (searchTag) params.set("tag", searchTag);
+  const params = new URLSearchParams(), q = searchQ, tag = searchTag, seq = ++listSeq;
+  if (q) params.set("q", q);
+  if (tag) params.set("tag", tag);
   const notes = await api(`/api/notes?${params}`);
-  if (!searchQ && !searchTag) { allNotes = notes; renderTags(); watchJobs(notes); }
+  // 검색어를 빨리 바꾸거나 지우면 앞 요청이 늦게 올 수 있다: 마지막 요청의 결과만 쓴다.
+  // (안 그러면 검색창은 비었는데 옛 검색 결과가 전체 목록·태그 목록을 덮는다)
+  if (seq !== listSeq) return;
+  if (!q && !tag) { allNotes = notes; renderTags(); watchJobs(notes); }
   lastNotes = notes;
   renderList(notes);
 }
@@ -1325,7 +1329,7 @@ function exportResultHtml(r, previous) {
   const bits = [`노트 ${r.notes}개`, r.index && "총괄 문서", r.extracts && `원문 ${r.extracts}개`,
     r.chats && `채팅이 있는 노트 ${r.chats}개`, r.graph_chat && "노트 전체 채팅", r.toolbox && `도구 창고 ${r.toolbox}개`].filter(Boolean).join(" · ");
   return `${previous ? `마지막 내보내기 (${fmtWhen(r.at)})` : "✅ 내보냈습니다"}: ${bits}<br>
-    새로 쓰거나 고친 파일 ${r.written}개 · 지운 파일 ${r.removed}개${r.skipped ? ` · 읽지 못해 건드리지 않은 파일 ${r.skipped}개` : ""}<br><code>${esc(r.folder)}</code>
+    새로 쓰거나 고친 파일 ${r.written}개 · 지운 파일 ${r.removed}개${r.skipped ? ` · 읽지 못해 건드리지 않은 파일 ${r.skipped}개` : ""}${r.held ? `<br>⚠️ 노트 정보(meta.json)를 읽지 못한 노트 ${r.held}개는 목록에서 빠졌지만, 지운 노트가 아니라서 내보낸 파일을 그대로 두었습니다.` : ""}<br><code>${esc(r.folder)}</code>
     ${!previous && r.prev_folder ? `<br>⚠️ 위치가 바뀌었습니다. 예전 위치 <code>${esc(r.prev_folder)}</code>에 내보낸 파일은 지우지 않았습니다. 필요 없으면 직접 지우세요.` : ""}`;
 }
 
@@ -1476,7 +1480,8 @@ async function showTools() {
     if (!r) return;
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([r.text], { type: "text/markdown;charset=utf-8" }));
-    a.download = `도구-설치-요청-${new Date().toISOString().slice(0, 10)}.md`;
+    const t = new Date();   // toISOString은 세계 표준시라 한국 오전 9시 전에는 전날 날짜가 된다
+    a.download = `도구-설치-요청-${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())}.md`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
@@ -1492,6 +1497,8 @@ async function showTools() {
   try { tb = await api("/api/toolbox"); }
   catch (err) { if ($("tbBody")) $("tbBody").innerHTML = `<div class="empty" style="color:var(--err)">${esc(err.message)}</div>`; return; }
   if (location.hash !== "#tools" || !$("tbBody")) return;
+  if (tb.user_ok === false) toast({ kind: "err", title: "도구 창고 설정 파일을 읽지 못했습니다",
+    body: "⭐·상태·메모가 빠진 채로 보입니다. 기존 표시를 덮어쓰지 않도록 저장도 막아 두었습니다. notes/_toolbox.json을 확인하세요." });
   const keys = new Set(tb.items.map((x) => x.key));
   for (const k of [...tbSel]) if (!keys.has(k)) tbSel.delete(k);   // 노트가 지워져 없어진 항목
   saveSel();
@@ -1616,7 +1623,17 @@ function updateSel() {
   refreshPreview();
 }
 
-function requestToolPrompt() {
+const tbSaving = new Set();   // 아직 끝나지 않은 도구 창고 저장 (메모 칸을 벗어나며 바로 복사를 누른 경우 등)
+const tbUnsaved = new Map();  // 저장이 실패한 항목 → 못 저장한 내용. 그대로 내보내면 화면과 달리 이전 메모가 들어간다
+async function requestToolPrompt() {
+  await Promise.allSettled([...tbSaving]);
+  for (const k of [...tbSel].filter((k) => tbUnsaved.has(k))) await saveTool(k, tbUnsaved.get(k), true);   // 한 번 더 저장
+  const unsaved = [...tbSel].filter((k) => tbUnsaved.has(k));
+  if (unsaved.length) {
+    const names = unsaved.map((k) => (tb.items.find((x) => x.key === k) || {}).name || k).slice(0, 3).join(", ");
+    throw new Error(`${names}${unsaved.length > 3 ? ` 외 ${unsaved.length - 3}개` : ""}의 메모·표시를 저장하지 못해 `
+                    + "요청문을 만들지 않았습니다 (그대로 만들면 이전 메모가 들어갑니다). 잠시 뒤 다시 복사해 보세요.");
+  }
   return api("/api/toolbox/prompt", { method: "POST", body: JSON.stringify({ keys: [...tbSel], target: $("tbTarget").value }) });
 }
 
@@ -1646,14 +1663,23 @@ function refreshPreview() {
   tbPrevTimer = timer;
 }
 
-async function saveTool(key, patch) {
+async function saveTool(key, patch, quiet = false) {
   const it = tb?.items.find((x) => x.key === key);
+  patch = { ...(tbUnsaved.get(key) || {}), ...patch };   // 앞서 못 저장한 내용도 함께 (다른 칸 저장이 성공해도 잃지 않게)
   try {
-    const u = await api("/api/toolbox", { method: "PUT", body: JSON.stringify({ key, ...patch }) });
+    const req = api("/api/toolbox", { method: "PUT", body: JSON.stringify({ key, ...patch }) });
+    tbSaving.add(req);
+    let u;
+    try { u = await req; tbUnsaved.delete(key); }
+    catch (e) { tbUnsaved.set(key, patch); throw e; }
+    finally { tbSaving.delete(req); }
     if (it) Object.assign(it, { star: u.star, status: u.status, memo: u.memo, type: u.type || it.auto_type,
                                 theme: u.theme || it.auto_theme });
     return it;
-  } catch (err) { toast({ kind: "err", title: "도구 창고에 저장하지 못했습니다", body: err.message }); return null; }
+  } catch (err) {
+    if (!quiet) toast({ kind: "err", title: "도구 창고에 저장하지 못했습니다", body: err.message });
+    return null;
+  }
 }
 
 const tbRowOf = (key) => [...$("tbBody").querySelectorAll(".tbrow")].find((r) => r.dataset.key === key);
@@ -1678,6 +1704,7 @@ async function onToolClick(e) {
   if (await saveTool(key, { star: !it.star })) {
     $("tbInfo").textContent = `${tb.items.length}개${tb.items.some((x) => x.star) ? ` · ⭐ ${tb.items.filter((x) => x.star).length}개` : ""}`;
     redrawTool(key);   // 순서는 다음에 거르거나 다시 열 때 바뀐다 (누르자마자 줄이 튀지 않게)
+    refreshPreview();   // ⭐이 붙은 항목은 요청문에서도 테마 안 맨 앞에 온다
   }
 }
 
@@ -1696,7 +1723,8 @@ async function onToolChange(e) {
       renderTools();
       const row = tbRowOf(key);
       if (row) { row.querySelector(".tbmore").open = true; row.scrollIntoView({ block: "center" }); }
-    } else if (el.dataset.field !== "memo") redrawTool(key);
+      refreshPreview();
+    } else if (el.dataset.field !== "memo") { redrawTool(key); refreshPreview(); }
     else {
       const row = el.closest(".tbrow"), it = tb.items.find((x) => x.key === key);
       row.querySelector(".tbmemo")?.remove();

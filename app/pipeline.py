@@ -105,20 +105,39 @@ def note_dir(nid: str) -> Path:
     return d
 
 
+def _replace(src: Path, dst: Path, tries: int = 10) -> None:
+    """os.replace + 재시도. Windows에서는 다른 쪽(채팅·목록 읽기, 바이러스 검사 등)이 파일을 잠깐 열고 있으면
+    교체가 PermissionError로 실패한다. 점점 길게 기다리며 다시 해 본다 (모두 합쳐 약 2초)."""
+    for i in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.05 * (i + 1))
+
+
+_path_locks: dict[str, threading.Lock] = {}
+_path_locks_guard = threading.Lock()
+
+
+def _path_lock(path: Path) -> threading.Lock:
+    key = os.path.normcase(os.path.abspath(path))
+    with _path_locks_guard:
+        return _path_locks.setdefault(key, threading.Lock())
+
+
 def _write_atomic(path: Path, text: str) -> None:
     """임시 파일에 쓴 뒤 교체 → 쓰는 도중 서버가 꺼져도 원래 파일이 깨지지 않는다.
     (그래서 읽기는 잠금 없이 해도 반쯤 쓴 파일을 읽지 않는다)
-    임시 파일 이름은 매번 달라서, 같은 파일을 동시에 써도 서로의 임시 파일을 덮어쓰지 않는다."""
+    임시 파일 이름은 매번 달라서, 같은 파일을 동시에 써도 서로의 임시 파일을 덮어쓰지 않는다.
+    같은 파일의 교체는 한 번에 하나씩 한다 (Windows는 같은 파일을 동시에 교체하면 서로 실패시킨다)."""
     tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     tmp.write_text(text, encoding="utf-8")
     try:
-        for _ in range(5):
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:  # Windows: 다른 쪽이 잠깐 열고 있는 경우
-                time.sleep(0.05)
-        os.replace(tmp, path)
+        with _path_lock(path):
+            _replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -161,7 +180,7 @@ def _read_cached(path: Path) -> str:
         return hit[2]
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):   # 글자 인코딩이 깨진 파일도 '없음'으로 (서버 전체가 멈추지 않게)
         return ""
     _text_cache[path] = (st.st_mtime_ns, st.st_size, text)
     return text
@@ -177,13 +196,34 @@ def list_notes() -> list[dict]:
         return []
     out = []
     for d in sorted(config.NOTES_DIR.iterdir(), reverse=True):
-        path = d / "meta.json"
-        if NOTE_ID_RE.match(d.name) and path.exists():
-            try:
-                out.append(json.loads(_read_cached(path)))   # 파일이 그대로면 다시 읽지 않음
-            except (json.JSONDecodeError, OSError):
-                continue  # 손상되었거나 방금 삭제된 노트는 건너뜀
+        if not NOTE_ID_RE.match(d.name):
+            continue
+        # 파일이 그대로면 다시 읽지 않음. 없으면 빈 글이 온다 (exists()로 따로 확인하면 노트마다 파일 확인이 한 번 더 든다)
+        text = _read_cached(d / "meta.json")
+        if not text:
+            continue
+        try:
+            meta = json.loads(text)
+        except ValueError:
+            continue  # 손상된 노트는 건너뜀 (Obsidian 내보내기는 note_dir_ids와 견줘 그 노트의 파일을 지킨다)
+        if _meta_ok(meta, d.name):
+            out.append(meta)
     return out
+
+
+def _meta_ok(meta, nid: str) -> bool:
+    """노트 정보로 쓸 수 있는지: 내용이 깨졌거나 필수 항목이 빠진 노트 하나 때문에 목록·검색·그래프가
+    통째로 오류가 나지 않도록, 이런 노트는 목록에서 빼 둔다 (파일은 그대로 두니 고치면 다시 보인다)."""
+    return (isinstance(meta, dict) and meta.get("id") == nid and isinstance(meta.get("status"), str)
+            and isinstance(meta.get("kind"), str) and isinstance(meta.get("title", ""), str))
+
+
+def note_dir_ids() -> set[str]:
+    """노트 폴더가 있는 노트 id. list_notes는 노트 정보(meta.json)를 못 읽은 노트를 건너뛰므로,
+    '목록에 없음'을 '지운 노트'로 보면 안 되는 곳(Obsidian 내보내기)은 이것과 목록을 견준다."""
+    if not config.NOTES_DIR.exists():
+        return set()
+    return {d.name for d in config.NOTES_DIR.iterdir() if NOTE_ID_RE.match(d.name) and d.is_dir()}
 
 
 def queue_position(nid: str) -> int | None:
@@ -213,24 +253,31 @@ def youtube_id(url: str) -> str | None:
 
 
 def canonical_key(url: str) -> str:
-    vid = youtube_id(url)
+    try:
+        vid = youtube_id(url)
+        u = urlparse(url)
+    except ValueError:   # 'http://[::1'처럼 해석할 수 없는 주소 (영상 설명 속 링크 등): 그대로 비교
+        return url.strip()
     if vid:
         return f"yt:{vid}"
-    u = urlparse(url)
     q = sorted((k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if not _TRACKING.match(k))
     host = u.netloc.lower().removeprefix("www.")
     return f"{host}{u.path.rstrip('/') or '/'}" + (f"?{urlencode(q)}" if q else "")
 
 
-def _notes_by_url(metas: list[dict]) -> dict[str, dict]:
-    """같은 URL이면 완료된 결과를 우선하고, 같은 우선순위 안에서는 목록 순서를 따른다."""
+_URL_RANK = {"done": 2, "error": 0}   # 나머지(대기·처리 중·한도 대기)는 1
+
+
+def _notes_by_url(metas: list[dict], include_errors: bool = False) -> dict[str, dict]:
+    """같은 URL이면 완료 > 대기·처리 중 > 실패 순으로 고르고, 같은 순위 안에서는 목록 순서(최신 먼저)를 따른다.
+    중복 등록 확인·영상 설명 링크·그래프가 모두 이 규칙을 쓴다 (실패한 중복 노트로 연결되지 않도록)."""
     by_url = {}
     for meta in metas:
-        if not meta.get("url") or meta["status"] == "error":
+        if not meta.get("url") or (meta["status"] == "error" and not include_errors):
             continue
         key = canonical_key(meta["url"])
         existing = by_url.get(key)
-        if existing is None or (meta["status"] == "done" and existing["status"] != "done"):
+        if existing is None or _URL_RANK.get(meta["status"], 1) > _URL_RANK.get(existing["status"], 1):
             by_url[key] = meta
     return by_url
 
@@ -391,17 +438,37 @@ def _first_line(text: str, n: int) -> str:
 
 # ---------- 큐 조작 ----------
 
+_worker_thread: threading.Thread | None = None
+
+
+def _start_worker_thread() -> None:
+    global _worker_thread
+    _worker_thread = threading.Thread(target=_worker, daemon=True, name="deepdive-worker")
+    _worker_thread.start()
+
+
+def worker_alive() -> bool | None:
+    """작업 처리기가 살아 있나 (서버 시작 전이면 None)."""
+    return None if _worker_thread is None else _worker_thread.is_alive()
+
+
 def enqueue(nid: str) -> bool:
     """이미 대기 중이거나 처리 중이면 다시 넣지 않는다 (더블클릭·스케줄러와 수동 재시도가 겹쳐도 한 번만 실행)."""
     with _lock:
         if nid in _pending or _running["nid"] == nid:
             return False
         _pending.append(nid)
+        if worker_alive() is False:   # 혹시라도 처리기가 멈췄으면 다시 띄운다 (안 그러면 영영 대기)
+            logging.getLogger(__name__).warning("작업 처리기가 멈춰 있어 다시 시작합니다")
+            _start_worker_thread()
     _jobs.put(nid)
     return True
 
 
 EXTRACT_NEXT = "extract.next.md"   # '추출부터 다시' 중의 새 추출본 (요약까지 성공하면 extract.md로 바뀜)
+EXTRACT_PREV = "extract.prev.md"   # 새 추출본·요약으로 바꾸는 짧은 동안 이전 추출본을 두는 곳
+SUMMARY_NEXT = "summary.next.md"   # 바꾸기 직전에 새 요약을 옆에 준비해 두는 곳
+SWAP_MARK = "reextract.swap"       # 있으면 '새 추출본·요약 준비 끝, 바꾸는 중': 꺼졌다 켜지면 마저 바꾼다
 
 
 def _extract_file(nid: str, meta: dict) -> Path:
@@ -1381,7 +1448,7 @@ def extra_links(meta: dict, metas: list[dict] | None = None) -> list[dict]:
     links = meta.get("extra_links") or []
     if not links:
         return []
-    by_key = {canonical_key(m["url"]): m for m in reversed(metas or list_notes()) if m.get("url")}
+    by_key = _notes_by_url(metas or list_notes(), include_errors=True)
     out = []
     for l in links:
         m = by_key.get(canonical_key(l["url"]))
@@ -1782,14 +1849,67 @@ def process(nid: str) -> None:
                                        partial(run_claude, prompt, cwd=d, timeout=config.CLAUDE_TIMEOUT)))
     tags = _match_known_tags(tags, known)
     _check_abort(nid)
-    _write_atomic(d / "summary.md", summary)
     done = {}
-    if extract_path.name == EXTRACT_NEXT:   # 새 추출본·요약이 모두 나왔으니 이제 바꾼다
-        os.replace(extract_path, d / "extract.md")
+    if extract_path.name == EXTRACT_NEXT:   # 새 추출본·요약이 모두 나왔으니 이제 함께 바꾼다
+        _swap_in_reextract(d, extract_path, summary)
         done = {"reextracting": None, "reextracted_at": _now()}
+    else:
+        _write_atomic(d / "summary.md", summary)
     _set_stage(nid, DONE, status="done", tags=tags, preset=preset, summarized_at=_now(), **done)
     invalidate_graph()
     _cleanup_temp(d)   # 추출 중에 못 지운 영상·이미지 임시 파일 정리
+
+
+def _swap_in_reextract(d: Path, new_extract: Path, summary: str) -> None:
+    """'추출부터 다시'의 새 추출본과 새 요약을 둘 다 바꾸거나, 하나라도 실패하면 둘 다 이전 것으로 둔다.
+    한쪽만 바뀌면 화면의 요약과 채팅이 근거로 쓰는 원문이 서로 달라진다.
+    실패하면 오류를 그대로 올려 보낸다: _fail이 이전 요약·추출본을 보여 주는 완료 상태로 두고 오류를 알린다.
+
+    바꾸는 도중 서버가 꺼질 때를 위해 순서를 정해 둔다 (다시 켤 때 _recover_reextract가 맞춘다):
+    새 요약을 옆에 준비 → 이전 추출본을 옆으로 → 표시 파일 → 추출본 교체 → 요약 교체 → 이전 추출본 지움 → 표시 지움.
+    표시가 있으면 '둘 다 준비됨'이므로 마저 바꾸고, 없으면 아직 바꾸기 전이므로 이전 것으로 되돌린다."""
+    cur, bak, staged, mark = d / "extract.md", d / EXTRACT_PREV, d / SUMMARY_NEXT, d / SWAP_MARK
+    _write_atomic(staged, summary)
+    had = cur.exists()
+    try:
+        if had:
+            _replace(cur, bak)   # 이전 추출본은 다 끝날 때까지 따로 둔다
+        _write_atomic(mark, "")
+        _replace(new_extract, cur)
+        _replace(staged, d / "summary.md")
+    except BaseException:
+        try:   # 준비한 요약·표시를 먼저 치운 뒤 이전 추출본을 되돌린다 (도중에 꺼져도 '되돌리기'로 이어진다)
+            staged.unlink(missing_ok=True)
+            mark.unlink(missing_ok=True)
+            if had:
+                _replace(bak, cur)
+        except OSError:
+            traceback.print_exc()    # 되돌리지 못해도 이전 추출본은 extract.prev.md에 남아 있고, 다시 켤 때 되돌린다
+        raise
+    try:
+        bak.unlink(missing_ok=True)
+        mark.unlink(missing_ok=True)   # 이전 추출본을 못 지웠으면 표시를 남겨, 다시 켤 때 '마저 바꾸기'로 정리한다
+    except OSError:
+        pass
+
+
+def _recover_reextract(d: Path, meta: dict) -> None:
+    """서버를 켤 때: 새 추출본·요약으로 바꾸던 중에 꺼진 노트를 한쪽으로 맞춘다 (_swap_in_reextract의 순서 참고)."""
+    cur, bak, staged, mark = d / "extract.md", d / EXTRACT_PREV, d / SUMMARY_NEXT, d / SWAP_MARK
+    if mark.exists():   # 둘 다 준비된 뒤 꺼짐 → 남은 교체를 마저 하고 노트를 완료로 둔다 (다시 추출하지 않게)
+        if (d / EXTRACT_NEXT).exists():
+            os.replace(d / EXTRACT_NEXT, cur)
+        if staged.exists():
+            os.replace(staged, d / "summary.md")
+        bak.unlink(missing_ok=True)
+        mark.unlink()
+        if meta.get("reextracting"):
+            update_meta(d.name, status="done", stage=DONE, error=None, retry_at=None, progress=None, stage_detail=None,
+                        reextracting=None, reextracted_at=_now(), summarized_at=_now())
+        return
+    staged.unlink(missing_ok=True)   # 준비만 하고 바꾸기 전에 꺼짐
+    if bak.exists():   # 이전 추출본을 옆으로 옮긴 뒤 표시를 남기기 전에(또는 되돌리던 중에) 꺼짐 → 이전 것으로
+        os.replace(bak, cur)
 
 
 # ---------- 사용량 연동 ----------
@@ -1834,16 +1954,40 @@ def _wait_for_reset(nid: str, reset_at: str, error: str | None = None) -> None:
 
 
 def _scheduler() -> None:
-    """한도 대기 중인 작업을 초기화 시각이 지나면 다시 큐에 넣는다."""
+    """한도 대기 중인 작업을 초기화 시각이 지나면 다시 큐에 넣는다. 멈춘 '처리 중' 노트도 정리한다."""
     while True:
         time.sleep(30)
         try:
-            for meta in list_notes():
+            metas = list_notes()
+            for meta in metas:
                 if meta.get("status") == "waiting" and meta.get("retry_at") \
                         and _ts(meta["retry_at"]) <= time.time():
                     retry(meta["id"])
+            _settle_orphans(metas)
         except Exception:
             traceback.print_exc()
+
+
+_unsaved_fail: dict[str, str] = {}   # 실패를 기록하지 못한 노트 → 보여 줄 오류 문구
+_orphan_seen: set[str] = set()
+
+
+def _settle_orphans(metas: list[dict]) -> None:
+    """파일에는 '대기·처리 중'인데 실제로는 대기열에도 처리 중에도 없는 노트를 실패(또는 이전 요약이 있으면 완료)로
+    돌린다. 실패를 기록하다 파일 오류가 난 경우 등에 생기며, 그대로 두면 영영 '처리 중'으로 보인다.
+    다시 시도를 누른 직후처럼 '대기'로 쓴 뒤 대기열에 넣기 전의 짧은 틈과 헷갈리지 않도록 두 번 연속 보일 때만."""
+    global _orphan_seen
+    if _shutting_down.is_set():
+        return
+    now = {m["id"] for m in metas if m.get("status") in ("queued", "running") and not is_busy(m["id"])}
+    for nid in now & _orphan_seen:
+        try:
+            _fail(nid, _unsaved_fail.get(nid) or "처리가 중간에 끊겼습니다. 다시 시도해 주세요.")
+            _unsaved_fail.pop(nid, None)
+            now.discard(nid)
+        except Exception:   # noqa: BLE001 — 이번에도 못 쓰면 다음 차례에 다시
+            traceback.print_exc()
+    _orphan_seen = now
 
 
 # ---------- 워커 ----------
@@ -1851,25 +1995,34 @@ def _scheduler() -> None:
 def _worker() -> None:
     while True:
         nid = _jobs.get()
-        with _lock:
-            # 취소됐거나(=_pending에 없음) 재시도로 중복 등록된 항목은 건너뛴다
-            if nid not in _pending:
-                _jobs.task_done()
-                continue
+        try:
+            _work_one(nid)
+        except Exception:   # noqa: BLE001 — 어떤 오류도 처리기를 멈추면 안 된다 (멈추면 뒤 작업이 영영 대기)
+            traceback.print_exc()
+        finally:
+            _jobs.task_done()
+
+
+def _work_one(nid: str) -> None:
+    with _lock:
+        # 취소됐거나(=_pending에 없음) 재시도로 중복 등록된 항목은 건너뛴다
+        if nid not in _pending:
+            return
             # 대기 목록에서 빼는 것과 '처리 중' 표시를 한 번에 한다. 사이에 틈이 있으면
             # 사용량 확인(최대 90초) 동안 취소·중단이 거부되고 삭제는 허용되는 공백이 생긴다.
-            _pending.remove(nid)
-            _running.update(nid=nid, proc=None)
+        _pending.remove(nid)
+        _running.update(nid=nid, proc=None)
+    try:
+        reset_at = _limit_reset_at(nid, read_meta(nid))
+        _check_abort(nid)   # 사용량을 확인하는 동안 취소·중단했으면 여기서 멈춘다
+        if reset_at:
+            _wait_for_reset(nid, reset_at)
+            return
+        process(nid)
+    except KeyError:
+        pass  # 처리 전·중에 삭제된 노트
+    except Exception as e:
         try:
-            reset_at = _limit_reset_at(nid, read_meta(nid))
-            _check_abort(nid)   # 사용량을 확인하는 동안 취소·중단했으면 여기서 멈춘다
-            if reset_at:
-                _wait_for_reset(nid, reset_at)
-                continue
-            process(nid)
-        except KeyError:
-            pass  # 처리 전·중에 삭제된 노트
-        except Exception as e:
             if _shutting_down.is_set():
                 pass  # 서버 종료로 끊긴 작업: running 상태 그대로 두면 다음 시작 때 이어서 처리
             elif nid in _abort:
@@ -1882,15 +2035,19 @@ def _worker() -> None:
             else:
                 traceback.print_exc()
                 _fail(nid, f"{type(e).__name__}: {e}")
-        finally:
-            with _lock:
-                _running.update(nid=None, proc=None)
-                _abort.discard(nid)
-            try:
-                _sweep_stale_temp()
-            except Exception:   # noqa: BLE001 — 정리 실패가 워커를 멈추면 안 됨
-                traceback.print_exc()
-            _jobs.task_done()
+        except Exception:   # noqa: BLE001 — 실패 기록마저 실패해도(파일 잠금 등) 다음 작업은 계속한다
+            traceback.print_exc()
+            # 노트는 '처리 중'으로 남는다: 스케줄러가 _settle_orphans에서 실패 기록을 다시 시도한다
+            _unsaved_fail[nid] = ("사용자가 중단했습니다." if nid in _abort
+                                  else str(e) if isinstance(e, RuntimeError) else f"{type(e).__name__}: {e}")
+    finally:
+        with _lock:
+            _running.update(nid=None, proc=None)
+            _abort.discard(nid)
+        try:
+            _sweep_stale_temp()
+        except Exception:   # noqa: BLE001 — 정리 실패가 워커를 멈추면 안 됨
+            traceback.print_exc()
 
 
 # yt-dlp 다운로드가 YouTube에 막힌 경우. 영상을 여러 개 연달아 받으면 YouTube가 이 PC를 봇으로 보고
@@ -2009,26 +2166,34 @@ def start_worker() -> None:
             continue
         try:
             meta = _load(d / "meta.json")
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):   # ValueError: JSON이 깨졌거나 글자 인코딩이 깨짐 → 이 노트만 건너뜀
+            continue
+        if not _meta_ok(meta, d.name):
             continue
         if meta.get("status") == "cancelled":  # 이전 버전의 '취소됨' 노트 정리
             shutil.rmtree(d, ignore_errors=True)
             continue
+        try:   # 새 추출본·요약으로 바꾸던 중에 서버가 꺼졌으면 둘을 한쪽으로 맞춘다
+            _recover_reextract(d, meta)
+        except (OSError, KeyError):
+            traceback.print_exc()
         _cleanup_temp(d, include_tmp=True)
     # 서버가 꺼졌을 때 끝나지 않은 작업은 다시 큐에 넣는다 (한도 대기는 스케줄러가 처리)
     for meta in reversed(list_notes()):
         if meta.get("status") in ("queued", "running"):
             retry(meta["id"])
-    threading.Thread(target=_worker, daemon=True, name="deepdive-worker").start()
+    _start_worker_thread()
     threading.Thread(target=_scheduler, daemon=True, name="deepdive-scheduler").start()
     threading.Thread(target=_warm_caches, daemon=True, name="deepdive-warm").start()
 
 
 def _warm_caches() -> None:
-    """서버를 켠 뒤 첫 검색·첫 노트 전체 질문이 느리지 않도록 노트 글과 낱말 수를 미리 읽어 둔다."""
+    """서버를 켠 뒤 첫 검색·첫 노트 전체 질문·첫 도구 창고가 느리지 않도록 노트 글과 낱말 수를 미리 읽어 둔다."""
     try:
         _rank_notes("미리 읽기", _graph_docs(), link_graph())
         search_notes("미리 읽기")
+        from . import toolbox   # 첫 🧰 도구 창고 열기가 느리지 않도록 요약을 미리 훑어 둔다
+        toolbox.collect()
     except Exception:   # noqa: BLE001 — 미리 읽기 실패는 무시 (필요할 때 다시 읽는다)
         traceback.print_exc()
 
@@ -2173,7 +2338,7 @@ def _build_link_graph() -> dict:
             seen.add((src, dst, kind))
             links.append({"source": src, "target": dst, "type": kind})
 
-    by_url = {canonical_key(m["url"]): m["id"] for m in reversed(metas) if m.get("url")}
+    by_url = {k: m["id"] for k, m in _notes_by_url(metas, include_errors=True).items()}
     for m in metas:
         for nid in m.get("note_ids") or []:
             add(m["id"], nid if nid in ids else None, "bundle")

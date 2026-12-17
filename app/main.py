@@ -162,7 +162,9 @@ def _get(nid: str) -> dict:
 
 def _get_idle(nid: str) -> dict:
     meta = _get(nid)
-    if meta["status"] in ("queued", "running") or pipeline.is_busy(nid):
+    # 실제 대기열·처리 중인지로 본다. 파일의 상태만 보면, 실패를 기록하지 못해 '처리 중'으로 남은 노트를
+    # 다시 시도할 수 없다 (그런 노트는 스케줄러가 곧 실패로 돌리지만, 그 전에도 다시 시도할 수 있게)
+    if pipeline.is_busy(nid):
         raise HTTPException(409, "이미 처리 중입니다")
     return meta
 
@@ -200,6 +202,13 @@ def create(body: UrlIn):
     url = body.url.strip()
     if not re.match(r"^https?://\S+$", url):
         raise HTTPException(400, "http(s)로 시작하는 URL을 입력하세요")
+    try:
+        parts = urlparse(url)
+        ok = bool(parts.hostname) and parts.port != 0   # .port: ':xyz'·':70000'처럼 잘못된 포트면 ValueError
+    except ValueError:   # 'http://[::1'처럼 대괄호·포트가 잘못된 주소
+        ok = False
+    if not ok:
+        raise HTTPException(400, "주소 형식이 올바르지 않습니다. 브라우저 주소창의 주소를 그대로 복사해 넣으세요")
     try:
         return pipeline.create_url_note(url, video_height=body.video_height, force=body.force)
     except pipeline.Duplicate as e:
@@ -380,7 +389,7 @@ class PickIn(BaseModel):
 def toolbox_list():
     """노트 요약에 나온 스킬·플러그인·MCP·GitHub 저장소 (+ 내가 붙인 ⭐·상태·메모)."""
     return {"items": toolbox.collect(), "statuses": toolbox.STATUSES, "types": toolbox.TYPES,
-            "themes": toolbox.THEMES, "theme_icons": toolbox.THEME_ICONS}
+            "themes": toolbox.THEMES, "theme_icons": toolbox.THEME_ICONS, "user_ok": toolbox.user_file_ok()}
 
 
 @app.put("/api/toolbox")
@@ -392,7 +401,7 @@ def toolbox_save(body: ToolIn):
 @app.post("/api/toolbox/prompt")
 def toolbox_prompt(body: ToolPromptIn):
     """고른 항목 → Claude Code·Codex에 붙여 넣을 설치 요청문 (테마별)."""
-    return toolbox.install_prompt(body.keys[:500], body.target)
+    return toolbox.install_prompt(body.keys, body.target)
 
 
 @app.post("/api/export/pick-folder")
