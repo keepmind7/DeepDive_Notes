@@ -160,12 +160,18 @@ def _get(nid: str) -> dict:
         raise HTTPException(404, "노트를 찾을 수 없습니다")
 
 
-def _get_idle(nid: str) -> dict:
+def _get_idle(nid: str, reextracting: bool = False) -> dict:
     meta = _get(nid)
     # 실제 대기열·처리 중인지로 본다. 파일의 상태만 보면, 실패를 기록하지 못해 '처리 중'으로 남은 노트를
     # 다시 시도할 수 없다 (그런 노트는 스케줄러가 곧 실패로 돌리지만, 그 전에도 다시 시도할 수 있게)
     if pipeline.is_busy(nid):
         raise HTTPException(409, "이미 처리 중입니다")
+    # '추출부터 다시'의 새 원문·요약 바꾸기가 덜 끝난 노트: 섞이지 않도록 끝날 때까지 다른 작업을 막는다
+    swap = pipeline.swap_state(nid)
+    if swap == "pending":
+        raise HTTPException(409, "이전 '추출부터 다시' 결과를 맞추는 중입니다. 파일 잠금이 풀리면 자동으로 끝납니다")
+    if swap == "broken" and not reextracting:
+        raise HTTPException(409, "'추출부터 다시' 결과를 맞추지 못했습니다. '추출부터 다시'를 눌러 원문·요약을 새로 만들어 주세요")
     return meta
 
 
@@ -255,6 +261,7 @@ def detail(nid: str):
         "video_id": pipeline.youtube_id(meta["url"]) if meta.get("kind") == "video" else None,
         "queue_position": pipeline.queue_position(nid),
         "busy": pipeline.is_busy(nid),   # 파일엔 '처리 중'인데 실제로는 아닌(멈춘) 노트를 화면이 알아보게
+        "swap": pipeline.swap_state(nid),   # '추출부터 다시' 결과를 맞추는 중(pending)·못 맞춤(broken)
         "summary": pipeline.read_text(nid, "summary.md"),
         "extract": pipeline.read_text(nid, "extract.md"),
         "chat": pipeline.read_chat(nid),
@@ -283,6 +290,7 @@ def note_status(nid: str):
         "video_id": pipeline.youtube_id(meta["url"]) if meta.get("kind") == "video" else None,
         "queue_position": pipeline.queue_position(nid),
         "busy": pipeline.is_busy(nid),   # 파일엔 '처리 중'인데 실제로는 아닌(멈춘) 노트를 화면이 알아보게
+        "swap": pipeline.swap_state(nid),   # '추출부터 다시' 결과를 맞추는 중(pending)·못 맞춤(broken)
         "memo_version": pipeline.memo_version(memo),
         "has_summary": has("summary.md"),
         "has_extract": has("extract.md"),
@@ -484,7 +492,7 @@ class ReextractIn(BaseModel):
 
 @app.post("/api/notes/{nid}/reextract")
 def reextract(nid: str, body: ReextractIn | None = None):
-    _get_idle(nid)
+    _get_idle(nid, reextracting=True)
     return pipeline.reextract(nid, body.video_height if body else None)
 
 

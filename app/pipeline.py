@@ -218,8 +218,11 @@ def _meta_ok(meta, nid: str) -> bool:
     """노트 정보로 쓸 수 있는지: 내용이 깨졌거나 필수 항목(id·종류·상태)이 이상한 노트 하나 때문에 목록·검색·
     그래프가 통째로 오류가 나거나 서버가 켜지지 않는 일이 없도록, 이런 노트는 목록에서 빼 둔다
     (파일은 그대로 두니 고치면 다시 보인다. 화면은 broken_notes로 알린다)."""
-    return (isinstance(meta, dict) and meta.get("id") == nid and meta.get("status") in _STATUSES
-            and meta.get("kind") in _PROCESSORS)
+    if not isinstance(meta, dict) or meta.get("id") != nid:
+        return False
+    kind, status = meta.get("kind"), meta.get("status")
+    # [] 나 {} 처럼 글자가 아닌 값은 'in'으로 견주면 오류가 난다 (TypeError: unhashable)
+    return isinstance(kind, str) and isinstance(status, str) and status in _STATUSES and kind in _PROCESSORS
 
 
 _TEXT_FIELDS = ("title", "url", "source", "channel", "created_at", "updated_at", "summarized_at", "reextracted_at",
@@ -279,8 +282,13 @@ def queue_position(nid: str) -> int | None:
 _TRACKING = re.compile(r"^(utm_\w+|si|fbclid|gclid|igshid|xmt|ref_src|ref_url|mc_cid|mc_eid|feature)$", re.I)
 
 
-def youtube_id(url: str) -> str | None:
-    u = urlparse(url)
+def youtube_id(url) -> str | None:
+    if not isinstance(url, str):   # 노트 정보의 주소가 비었거나 깨졌으면 (화면은 영상 미리보기만 뺀다)
+        return None
+    try:
+        u = urlparse(url)
+    except ValueError:             # http://[::1 처럼 해석할 수 없는 주소
+        return None
     host = u.netloc.lower()
     for prefix in ("www.", "m.", "music."):
         host = host.removeprefix(prefix)
@@ -575,7 +583,12 @@ def reextract(nid: str, video_height: int | None = None) -> dict:
         raise UserError("묶음 노트는 추출 단계가 없습니다. '다시 요약'을 쓰세요")
     extra = {"video_height": video_height} if video_height and meta.get("kind") == "video" else {}
     d = note_dir(nid)
-    if (d / SWAP_MARK).exists():   # 지난번 바꾸기가 덜 끝났으면 먼저 마저 맞춘다 (새 요청과 섞이지 않게)
+    if swap_state(nid) == "broken":
+        try:
+            _discard_broken_swap(d)
+        except OSError:
+            raise UserError("노트 파일이 잠겨 있어 아직 '추출부터 다시'를 시작할 수 없습니다. 잠시 뒤 다시 해 주세요") from None
+    elif (d / SWAP_MARK).exists():   # 지난번 바꾸기가 덜 끝났으면 먼저 마저 맞춘다 (새 요청과 섞이지 않게)
         try:
             _recover_reextract(d, meta)
         except OSError:
@@ -1973,19 +1986,38 @@ def _finish_swap(d: Path) -> None:
         traceback.print_exc()
 
 
+class SwapUnreadable(OSError):
+    """표시 파일이 깨져 어느 단계였는지 알 수 없음: 아무 파일도 건드리지 않는다 (OSError라 '나중에 다시'와 같이 다뤄진다)."""
+
+
 def _read_mark(d: Path) -> dict | None:
+    """표시 파일의 내용. 없으면 None. 내용이 깨졌으면 {"step": "unknown"}: 잘린 '되돌리는 중'을 '바꾸는 중'으로
+    잘못 읽으면 이전 원문 백업을 지우게 되므로, 내용이 빈 예전 판 표시만 '바꾸는 중'으로 본다."""
     try:
-        text = (d / SWAP_MARK).read_text(encoding="utf-8")
+        raw = (d / SWAP_MARK).read_bytes()
     except FileNotFoundError:
         return None
+    if not raw.strip():
+        return {"step": "forward"}   # 예전 판의 빈 표시 = '둘 다 준비됨, 바꾸는 중'
     try:
-        mark = json.loads(text) if text.strip() else {}
-    except ValueError:
-        mark = {}
-    mark = mark if isinstance(mark, dict) else {}
-    if mark.get("step") not in ("forward", "back", "clean"):
-        mark["step"] = "forward"   # 예전 판의 빈 표시 = '둘 다 준비됨, 바꾸는 중'
+        mark = json.loads(raw.decode("utf-8"))
+    except ValueError:   # 글자 인코딩이 깨졌거나 JSON이 잘림 (UnicodeDecodeError도 ValueError)
+        return {"step": "unknown"}
+    if not isinstance(mark, dict) or mark.get("step") not in ("forward", "back", "clean"):
+        return {"step": "unknown"}
     return mark
+
+
+def swap_state(nid: str) -> str | None:
+    """'추출부터 다시'의 바꾸기가 덜 끝났는지: None(아님) · "pending"(맞추는 중, 잠금이 풀리면 스케줄러가 끝낸다)
+    · "broken"(표시 파일이 깨져 저절로는 못 맞춤: 사용자가 '추출부터 다시'로 새로 만든다)."""
+    try:
+        mark = _read_mark(note_dir(nid))
+    except OSError:
+        return "pending"   # 표시 파일을 잠깐 못 읽음
+    if mark is None:
+        return None
+    return "broken" if mark["step"] == "unknown" else "pending"
 
 
 def _recover_reextract(d: Path, meta: dict) -> bool:
@@ -1994,6 +2026,8 @@ def _recover_reextract(d: Path, meta: dict) -> bool:
     (표시가 그대로 남아 나중에 다시 해 본다). 마저 바꿔 노트를 완료로 기록했으면 True."""
     cur, bak, staged, mark_path = d / "extract.md", d / EXTRACT_PREV, d / SUMMARY_NEXT, d / SWAP_MARK
     mark = _read_mark(d)
+    if mark is not None and mark["step"] == "unknown":
+        raise SwapUnreadable(f"표시 파일({SWAP_MARK})이 깨져 어느 단계였는지 알 수 없습니다: {d.name}")
     if mark is None or mark["step"] == "back":
         # 바꾸기 전에 꺼졌거나(표시 없음) 되돌리던 중 → 이전 추출본·요약으로
         staged.unlink(missing_ok=True)
@@ -2019,6 +2053,17 @@ def _recover_reextract(d: Path, meta: dict) -> bool:
     return finished
 
 
+def _discard_broken_swap(d: Path) -> None:
+    """깨진 표시 파일을 버리고 '추출부터 다시'를 처음부터 할 수 있게 한다. 새 원문·요약을 처음부터 다시 만들어
+    짝을 맞추므로, 덜 끝난 새 요약·추출본은 치운다. 원문이 없으면(옮겨 둔 뒤 꺼짐) 이전 원문을 되돌려 놓는다."""
+    cur, bak = d / "extract.md", d / EXTRACT_PREV
+    if bak.exists() and not cur.exists():
+        _replace(bak, cur)
+    for f in (d / SUMMARY_NEXT, d / EXTRACT_NEXT):
+        f.unlink(missing_ok=True)
+    (d / SWAP_MARK).unlink()
+
+
 def unfinished_swaps() -> list[Path]:
     """바꾸기가 덜 끝난 노트 폴더 (표시 파일이 남아 있음)."""
     if not config.NOTES_DIR.exists():
@@ -2031,13 +2076,15 @@ def _settle_swaps() -> None:
     (이전 것으로 되돌린 경우) 대기열에 넣어 다시 추출한다."""
     for d in unfinished_swaps():
         nid = d.name
-        if is_busy(nid):
+        if is_busy(nid) or swap_state(nid) == "broken":
             continue
         try:
             meta = read_meta(nid)
             _recover_reextract(d, meta)
             if read_meta(nid).get("status") in ("queued", "running"):
                 retry(nid)
+        except PermissionError as e:   # 파일이 잠겨 있음: 30초마다 다시 해 보니 한 줄만 남긴다
+            print(f"[DeepDive] '추출부터 다시' 결과 맞추기 대기 ({nid}): {e.strerror}", flush=True)
         except (OSError, KeyError, ValueError):
             traceback.print_exc()
 
@@ -2319,7 +2366,7 @@ def start_worker() -> None:
             continue
         try:   # 새 추출본·요약으로 바꾸던 중에 서버가 꺼졌으면 둘을 한쪽으로 맞춘다
             _recover_reextract(d, meta)
-        except (OSError, KeyError):
+        except (OSError, KeyError, ValueError):
             traceback.print_exc()   # 파일이 잠겨 못 맞췄으면 표시가 남는다: 대기열에 넣지 않고 스케줄러가 다시 맞춘다
         _cleanup_temp(d, include_tmp=True)
     held = {d.name for d in unfinished_swaps()}

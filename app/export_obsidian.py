@@ -361,7 +361,7 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
             text = P.read_text(m["id"], "summary.md")
         except (OSError, UnicodeDecodeError, KeyError):
             text = None
-        if text is not None:
+        if text and text.strip():   # 빈 요약(잠깐 비었거나 덜 써짐)으로 지난번에 내보낸 노트를 덮어쓰지 않는다
             summaries[m["id"]] = text
     metas = sorted((m for m in notes if m["id"] in summaries), key=lambda m: (m.get("created_at") or "", m["id"]))
     held_ids = P.note_dir_ids() - set(summaries)
@@ -402,10 +402,16 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
         if extract:
             try:
                 ext_text = P.read_text(nid, "extract.md")
-            except (OSError, UnicodeDecodeError):   # 원문을 잠깐 못 읽음: 지난번에 내보낸 원문 파일은 그대로 둔다
+            except (OSError, UnicodeDecodeError):
+                ext_text = None
+            if not (ext_text and ext_text.strip()):
+                # 원문을 잠깐 못 읽었거나, 없거나(추출부터 다시 중 이전 원문을 옮겨 둔 순간 등), 비어 있음:
+                # 지난번에 내보낸 원문 파일은 그대로 두고 노트의 원문 링크도 그 파일을 가리킨다
+                ext_text = None
                 for p, i in list(managed.items()):
                     if i == f"{nid}/extract":
                         held[p] = managed.pop(p)
+                        ext_name = Path(p).stem
         if ext_text:
             ext_name = _assign(f"{name} (원문)", ext_used, root / EXTRACT_SUBDIR, managed)
 
@@ -449,7 +455,7 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
         put(root / f"{name}.md", "\n".join(body).rstrip() + "\n", nid)
         stats["notes"] += 1
 
-        if ext_name:
+        if ext_text:   # 원문 파일을 그대로 둔 노트(ext_text 없음)는 새로 쓰지 않는다
             efm = _frontmatter({"deepdive_id": f"{nid}/extract", "source": m.get("url") or m.get("source")})
             put(root / EXTRACT_SUBDIR / f"{ext_name}.md",
                 f"{efm}> 원문 추출본 · 노트: [[{name}]]\n\n{linker.convert(ext_text.strip(), vid)}\n", f"{nid}/extract")

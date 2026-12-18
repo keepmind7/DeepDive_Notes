@@ -80,6 +80,14 @@ _SECRET_OPT = re.compile(r"(--[\w-]*(?:secret|token|api-key|apikey|password)[\w-
 _SECRET_CFG = re.compile(r"(?<![\w-])([\"']?)((?:[A-Za-z_][\w-]*?)?(?:key|token|secret|password|passwd)[\w-]*)\1"
                          r"(\s*[:=]\s*|\s+=\s*)(?![\"']?[<$])(\"[^\"\s]{8,}\"|'[^'\s]{8,}'|(?=[\w\-./+~@!#%*?]*\d)[\w\-./+~@!#%*?]{8,})",
                          re.I | re.A)
+# 이름만으로 비밀값이 분명한 항목 (password·secret·api_key·access_token 등, DB_PASSWORD·OPENAI_API_KEY 같은 앞말 포함):
+# 위의 길이·숫자 조건 없이 가린다. 따옴표 안이면 띄어쓴 값도. 'token'·'key'만 들어간 이름(max_tokens 등)은 위 규칙을 따른다.
+# 코드의 타입·환경변수 읽기(api_key: str, = process.env.X, = None)는 값이 아니라서 둔다
+_SECRET_NAMED = re.compile(
+    r"(?<![\w-])([\"']?)((?:[A-Za-z][\w-]*?[_-])?(?:password|passwd|secret|client[_-]?secret|api[_-]?key"
+    r"|access[_-]?token|auth[_-]?token|refresh[_-]?token|bearer[_-]?token|private[_-]?key))\1(\s*[:=]\s*)"
+    r"(?![\"']?[<$])(?!(?:process\.env|os\.environ|os\.getenv|getenv|env\.|none|null|true|false|str|int|bool|string"
+    r"|required|optional)\b)(\"[^\"\n]+\"|'[^'\n]+'|[\w\-./+~@!#%*?]{4,})", re.I | re.A)
 _SECRET_HDR = re.compile(r"((?:authorization|x-api-key|api-key|x-[\w-]*token)\s*:\s*)(?:(bearer|basic|token)\s+)?"
                          r"(?![<$])([^\s`\"']+)", re.I)
 
@@ -91,11 +99,18 @@ _SECRET_RAW = re.compile(r"(?<![\w-])(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_p
 _SECRET_HINT = re.compile(r"key|token|secret|passw|auth|sk-|gh[pousr]_|github_pat_|xox|AKIA|AIza", re.I)   # 이 낱말이 없는 줄(대부분)은 바로 넘긴다
 
 
+def _masked_cfg(m: re.Match) -> str:
+    """이름·구분자는 두고 값만 가린다. 값이 따옴표 안이었으면 따옴표도 남긴다 ({"api_key": "<YOUR_VALUE>"}가 JSON으로 남게)."""
+    q = m.group(4)[0] if m.group(4)[0] in "\"'" else ""
+    return f"{m.group(1)}{m.group(2)}{m.group(1)}{m.group(3)}{q}{SECRET_MARK}{q}"
+
+
 def _redact(line: str) -> str:
     if not _SECRET_HINT.search(line):
         return line
     line = _SECRET_KV.sub(lambda m: f"{m.group(1)}={SECRET_MARK}", line)
-    line = _SECRET_CFG.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(1)}{m.group(3)}{SECRET_MARK}", line)
+    line = _SECRET_CFG.sub(_masked_cfg, line)
+    line = _SECRET_NAMED.sub(_masked_cfg, line)
     line = _SECRET_OPT.sub(lambda m: f"{m.group(1)}{m.group(2)}{SECRET_MARK}", line)
     line = _SECRET_RAW.sub(SECRET_MARK, line)
     return _SECRET_HDR.sub(lambda m: f"{m.group(1)}{m.group(2) + ' ' if m.group(2) else ''}{SECRET_MARK}", line)

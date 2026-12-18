@@ -1922,9 +1922,25 @@ def test_toolbox_hides_secret_values_for_every_target(notes_dir, tmp_path_factor
     assert not [s for s in secrets if s in doc]
 
 
+@pytest.mark.parametrize("line, masked", [
+    ("password: valuePass", "password: <YOUR_VALUE>"),
+    ('password: "multi word 9988"', 'password: "<YOUR_VALUE>"'),
+    ("API_KEY = abcdefGHijkl", "API_KEY = <YOUR_VALUE>"),
+    ('{"api_key":"short7"}', '{"api_key":"<YOUR_VALUE>"}'),
+    ("DB_PASSWORD: hunter", "DB_PASSWORD: <YOUR_VALUE>"),
+    ("client_secret = 'abc'", "client_secret = '<YOUR_VALUE>'"),
+    ("access-token: tok_1", "access-token: <YOUR_VALUE>"),
+])
+def test_toolbox_masks_clearly_named_secrets_without_length_rule(line, masked):
+    from app import toolbox as T
+    assert T.redact_text(line) == masked and T.redact_text(masked) == masked
+
+
 @pytest.mark.parametrize("line", ["context token: 128k 지원", "max_tokens = 4096", "tokenizer = tiktoken.get_encoding",
                                   "apiKey: process.env.API_KEY", "Key: 설명이매우길어서여덟글자넘음",
-                                  'api_key: "<YOUR_KEY>"', "GITHUB_TOKEN = $GITHUB_TOKEN", '"keywords": ["mcp", "claude"]'])
+                                  'api_key: "<YOUR_KEY>"', "GITHUB_TOKEN = $GITHUB_TOKEN", '"keywords": ["mcp", "claude"]',
+                                  "def f(api_key: str = None)", "secret: true", "secretary: Kim",
+                                  "password: 비밀번호를 넣으세요", "API_KEY = os.environ['API_KEY']"])
 def test_toolbox_secret_masking_leaves_ordinary_text(line):
     from app import toolbox as T
     assert T._redact(line) == line
@@ -1987,7 +2003,8 @@ def test_obsidian_export_keeps_files_when_note_list_misses_a_readable_note(notes
     assert (root / "에이 노트.md").exists() and (root / X.EXTRACT_SUBDIR / "에이 노트 (원문).md").exists()
 
 
-@pytest.mark.parametrize("missing", ["summary-gone", "summary-unreadable", "extract-unreadable"])
+@pytest.mark.parametrize("missing", ["summary-gone", "summary-unreadable", "summary-empty", "extract-unreadable",
+                                     "extract-gone", "extract-empty"])
 def test_obsidian_export_keeps_files_when_summary_or_extract_is_briefly_unreadable(notes_dir, tmp_path_factory,
                                                                                    monkeypatch, missing):
     """노트 정보는 멀쩡한데 요약(또는 원문)만 잠깐 못 읽어도 지난번에 내보낸 파일을 지우지 않는다."""
@@ -1998,18 +2015,26 @@ def test_obsidian_export_keeps_files_when_summary_or_extract_is_briefly_unreadab
     root = vault / X.SUBDIR
     X.export(str(vault))
     real = P.read_text
-    target = "extract.md" if missing == "extract-unreadable" else "summary.md"
+    target = "extract.md" if missing.startswith("extract") else "summary.md"
+    note_before = (root / "에이 노트.md").read_text(encoding="utf-8")
 
     def flaky(nid, name):
         if nid == a and name == target:
-            if missing == "summary-gone":
+            if missing.endswith("-gone"):
                 return None
+            if missing.endswith("-empty"):
+                return ""
             raise PermissionError("잠김")
         return real(nid, name)
     monkeypatch.setattr(P, "read_text", flaky)
     r = X.export(str(vault))
     assert r["removed"] == 0 and r["held"] == 1
     assert (root / "에이 노트.md").exists() and (root / X.EXTRACT_SUBDIR / "에이 노트 (원문).md").exists()
+    assert "에이 본문" in (root / X.EXTRACT_SUBDIR / "에이 노트 (원문).md").read_text(encoding="utf-8")
+    if target == "summary.md":   # 빈 요약으로 지난번 노트를 덮어쓰지 않는다
+        assert (root / "에이 노트.md").read_text(encoding="utf-8") == note_before
+    else:                        # 원문만 못 읽었으면 노트는 새로 쓰되 원문 링크는 그대로 둔 원문 파일을 가리킨다
+        assert "[[에이 노트 (원문)|원문 추출본]]" in (root / "에이 노트.md").read_text(encoding="utf-8")
     monkeypatch.setattr(P, "read_text", real)
     r = X.export(str(vault))   # 다시 읽히면 같은 파일을 이어서 다룬다 (이름에 (2)가 붙지 않음)
     assert r["held"] == 0 and not list(root.rglob("*(2)*"))
@@ -2090,6 +2115,66 @@ def test_startup_swap_recovery_blocked_by_locked_file_waits_instead_of_redownloa
     meta = P.read_meta(nid)
     assert meta["status"] == "done" and not meta.get("reextracting") and meta["tags"] == ["새태그"]
     assert not any((d / n).exists() for n in (P.EXTRACT_PREV, P.SUMMARY_NEXT, P.SWAP_MARK, P.EXTRACT_NEXT))
+
+
+def test_pending_swap_blocks_retry_and_is_shown_as_recovering(notes_dir, monkeypatch):
+    """잠금 때문에 맞추기를 기다리는 노트는 '멈춤'이 아니라 '맞추는 중'으로 보이고, 그동안 다시 시도·다시 요약을
+    받지 않는다 (받으면 새 원문과 이전 요약이 섞인 채 다른 작업이 시작됨). 잠금이 풀리면 스케줄러가 끝낸다."""
+    nid = make_note(kind="article", url="https://e.com/x", status="running", reextracting=True)["id"]
+    d = notes_dir / nid
+    for name, text in {"extract.md": "새", "summary.md": "옛", P.EXTRACT_PREV: "옛", P.SUMMARY_NEXT: "새",
+                       P.SWAP_MARK: '{"step": "forward"}'}.items():
+        (d / name).write_text(text, encoding="utf-8")
+    real = P._replace
+
+    def locked(src, dst, tries=10):
+        if Path(dst).name == "summary.md":
+            raise PermissionError("summary.md 잠김")
+        return real(src, dst, tries)
+    monkeypatch.setattr(P, "_replace", locked)
+    _start_without_threads(monkeypatch)
+    c = client()
+    n = c.get(f"/api/notes/{nid}").json()
+    assert n["swap"] == "pending" and n["busy"] is False
+    assert c.get(f"/api/notes/{nid}/status").json()["swap"] == "pending"
+    for path, body in [("retry", None), ("resummarize", {"preset": "default"}), ("reextract", {})]:
+        r = c.post(f"/api/notes/{nid}/{path}", json=body)
+        assert r.status_code == 409 and "맞추는 중" in r.json()["detail"], path
+    assert not P.is_busy(nid) and (d / P.SWAP_MARK).exists()
+    monkeypatch.setattr(P, "_replace", real)   # 잠금이 풀림
+    P._scheduler_tick()
+    assert c.get(f"/api/notes/{nid}").json()["swap"] is None and P.read_meta(nid)["status"] == "done"
+    assert (d / "summary.md").read_text(encoding="utf-8") == "새"
+
+
+@pytest.mark.parametrize("mark", [b"\xff\xfe\x00\x81", b'{"step": "ba', b'{"step": "sideways"}', b"[1, 2]"])
+@pytest.mark.parametrize("files", [
+    {"extract.md": "새", "summary.md": "옛", P.EXTRACT_PREV: "옛"},                       # 되돌리던 중
+    {"summary.md": "옛", P.EXTRACT_PREV: "옛", P.SUMMARY_NEXT: "새", P.EXTRACT_NEXT: "새"},   # 원문을 옮겨 둔 순간
+])
+def test_broken_swap_marker_touches_nothing_and_reextract_starts_over(notes_dir, monkeypatch, mark, files):
+    """표시 파일이 깨져 어느 단계였는지 모르면 (잘린 '되돌리는 중'을 '바꾸는 중'으로 읽으면 이전 원문 백업을 지움)
+    서버는 켜지되 아무 파일도 건드리지 않고, 화면은 '추출부터 다시'만 받는다. 누르면 원문을 되돌려 놓고 새로 만든다."""
+    nid = make_note(kind="article", url="https://e.com/x", status="running", reextracting=True)["id"]
+    d = notes_dir / nid
+    for name, text in files.items():
+        (d / name).write_text(text, encoding="utf-8")
+    (d / P.SWAP_MARK).write_bytes(mark)
+    before = {f.name: f.read_bytes() for f in d.iterdir() if f.name != "meta.json"}
+    monkeypatch.setitem(P._PROCESSORS, "article", lambda *a: pytest.fail("저절로 다시 내려받으면 안 됨"))
+    _start_without_threads(monkeypatch)
+    for _ in range(2):
+        P._scheduler_tick()
+    assert {f.name: f.read_bytes() for f in d.iterdir() if f.name != "meta.json"} == before
+    assert not P.is_busy(nid)
+    c = client()
+    assert c.get(f"/api/notes/{nid}").json()["swap"] == "broken"
+    r = c.post(f"/api/notes/{nid}/retry")
+    assert r.status_code == 409 and "추출부터 다시" in r.json()["detail"]
+    r = c.post(f"/api/notes/{nid}/reextract", json={})
+    assert r.status_code == 200 and r.json()["reextracting"] is True and P.is_busy(nid)
+    assert not (d / P.SWAP_MARK).exists() and not (d / P.SUMMARY_NEXT).exists() and not (d / P.EXTRACT_NEXT).exists()
+    assert (d / "extract.md").exists() and (d / "summary.md").read_text(encoding="utf-8") == "옛"
 
 
 def test_crash_while_rolling_back_failed_swap_restores_previous_on_restart(notes_dir, monkeypatch):
@@ -2189,13 +2274,29 @@ def test_broken_optional_field_does_not_break_lists(notes_dir, field, value):
 
 def test_unknown_kind_or_status_does_not_stop_startup(notes_dir, monkeypatch):
     ok = make_note(kind="article", url="https://e.com/ok", status="queued")["id"]
-    for i, (k, st) in enumerate([("weird", "queued"), ("article", "weird")]):
+    for i, (k, st) in enumerate([("weird", "queued"), ("article", "weird"), ([], "queued"), ({}, "queued"),
+                                 ("article", ["queued"])]):
         nid = f"20261201-000000-bbb{i}"
         (notes_dir / nid).mkdir()
         (notes_dir / nid / "meta.json").write_text(json.dumps({"id": nid, "kind": k, "status": st}), encoding="utf-8")
     P._text_cache.clear()
     _start_without_threads(monkeypatch)
     assert P.is_busy(ok) and [m["id"] for m in P.list_notes()] == [ok]
+
+
+@pytest.mark.parametrize("url", [None, 5, "http://[::1", ""])
+def test_video_note_with_broken_url_still_opens(notes_dir, url):
+    """영상 노트의 주소가 비었거나 깨져도 노트는 열린다 (영상 미리보기만 빠짐)."""
+    nid = make_note(kind="video", url="https://youtu.be/abcdefghijk", status="done")["id"]
+    path = notes_dir / nid / "meta.json"
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    meta["url"] = url
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    P._text_cache.clear()
+    c = client()
+    r = c.get(f"/api/notes/{nid}")
+    assert r.status_code == 200 and r.json()["video_id"] is None
+    assert c.get(f"/api/notes/{nid}/status").status_code == 200 and c.get("/api/notes").status_code == 200
 
 
 def test_scheduler_keeps_going_past_a_note_with_broken_retry_time(notes_dir, monkeypatch):

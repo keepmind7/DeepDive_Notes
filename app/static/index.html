@@ -1019,6 +1019,7 @@ async function fetchNote(id, light) {
   const st = await api(`/api/notes/${id}/status`);
   const same = st.status === prev.status && st.stage === prev.stage && st.title === prev.title
     && st.has_summary === !!prev.summary && st.has_extract === !!prev.extract && st.memo_version === prev.memo_version
+    && st.swap === prev.swap
     && JSON.stringify(st.tags || []) === JSON.stringify(prev.tags || []);
   if (!same) return api(`/api/notes/${id}`);
   const { has_summary: _s, has_extract: _e, ...rest } = st;
@@ -1043,7 +1044,7 @@ async function refresh(light = false) {
   noteData = n;
   setSwitching(false);
   const key = JSON.stringify([n.status, n.stage, n.stage_detail, n.title, n.error, n.queue_position, n.retry_at,
-    n.summarized_at, n.tags, n.steps, !!n.summary, !!n.extract, n.download, n.completed_note, n.busy]);
+    n.summarized_at, n.tags, n.steps, !!n.summary, !!n.extract, n.download, n.completed_note, n.busy, n.swap]);
   if (key !== lastRender) {
     const listChanged = !lastRender || JSON.parse(lastRender)[0] !== n.status || JSON.parse(lastRender)[3] !== n.title;
     renderNote(n); lastRender = key; tickProgress();
@@ -1077,7 +1078,17 @@ function renderNote(n) {
       }).join(" · ")}</div>` : "";
 
   let status = "";
-  if (n.completed_note) {
+  if (n.swap === "pending") {
+    // '추출부터 다시'의 새 원문·요약 바꾸기가 덜 끝남 (파일이 잠겨 기다리는 중): 멈춘 작업이 아니니 다시 시도를 보이지 않는다
+    status = `<div class="status"><div class="spinner"></div><div class="body"><strong>🔄 이전 '추출부터 다시' 결과를 맞추는 중입니다</strong>
+      <div class="detail" style="margin:4px 0 0">파일 잠금이 풀리면 자동으로 끝납니다. 그 전까지 아래 원문과 요약은 서로 다른 판일 수 있습니다.</div></div></div>`;
+  } else if (n.swap === "broken") {
+    status = `<div class="status error"><strong>'추출부터 다시' 결과를 맞추지 못했습니다</strong>
+      <div class="detail" style="margin:4px 0 0">진행 기록 파일이 깨져 어느 단계였는지 알 수 없어, 파일을 건드리지 않고 그대로 두었습니다.
+      '추출부터 다시'를 누르면 원문과 요약을 처음부터 새로 만들어 짝을 맞춥니다.</div>
+      <div class="actions"><button class="btn ghost sm" data-act="reextract">⟲ 추출부터 다시</button>
+      <button class="btn ghost sm danger" data-act="delete">삭제</button></div></div>`;
+  } else if (n.completed_note) {
     status = `<div class="status duplicate"><strong>이미 분석한 콘텐츠입니다.</strong>
       <span>${esc(n.completed_note.title)}</span>
       <button class="btn sm" data-open="${esc(n.completed_note.id)}">완료된 노트 열기</button>
@@ -1115,7 +1126,7 @@ function renderNote(n) {
     </div><span class="actions">${act}</span></div>`;
   }
 
-  const canResum = n.extract && !["queued", "running"].includes(n.status);
+  const canResum = n.extract && !n.swap && !["queued", "running"].includes(n.status);   // 맞추는 중엔 위 안내 상자가 대신
   const presetOpts = presets.filter((p) => n.kind === "bundle" || p.scope === "note")
     .map((p) => `<option value="${p.key}" ${p.key === (n.preset || "default") ? "selected" : ""}>${esc(p.label)}</option>`).join("");
   const toolbar = n.summary || n.extract ? `<div class="toolbar">
