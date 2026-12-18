@@ -1890,24 +1890,28 @@ _TOOLS_SECRET = """## 설치
 - `claude mcp add tok -e TOKEN=tok-plain-111 -- npx tok-mcp` — 앞에 다른 글자가 없는 이름
 - `claude mcp add --transport sse q https://q.example.com/sse?token=url-tok-222` — 주소 속 토큰
 - `claude mcp add quo -- npx quo-mcp --api-key "quoted-key-333"` — 따옴표로 감싼 값
+- `claude mcp add sp -- npx sp-mcp --api-key  "two-space-777"` — 공백 두 칸
+- [cfg](https://github.com/example/cfg-mcp) — 설정 예: API_KEY = "cfg-key-444" 와 {"api_key": "json-key-555"}, password: yaml9pass66
 """
 
 
 def test_toolbox_hides_secret_values_for_every_target(notes_dir, tmp_path_factory):
     from app import export_obsidian as X, toolbox as T
-    nid = _done_note(notes_dir, "MCP 영상", "x")
+    nid = _done_note(notes_dir, "MCP 영상 TOKEN=title-tok-888", "x")   # 제목에 들어간 값도
     (notes_dir / nid / "summary.md").write_text(_TOOLS_SECRET, encoding="utf-8")
     items = T.collect()
     keys = {x["key"] for x in items}
     assert {"mcp:notion", "mcp:zap", "mcp:gh", "gh:example/brave-mcp"} <= keys
-    secrets = ("secret_abc123", "sk-live-xyz789", "brv-real-key", "tok-plain-111", "url-tok-222", "quoted-key-333")
+    secrets = ("secret_abc123", "sk-live-xyz789", "brv-real-key", "tok-plain-111", "url-tok-222", "quoted-key-333",
+               "two-space-777", "cfg-key-444", "json-key-555", "yaml9pass66")
     dumped = json.dumps(items, ensure_ascii=False)
     assert not [s for s in secrets if s in dumped]
+    secrets += ("title-tok-888",)   # 노트 제목은 화면에 그대로 보이고, 내보내는 글에서 가린다
     memo_key = "sk-ant-memo0123456789abcdef"   # 직접 쓴 메모에 붙여 넣은 키: 화면엔 그대로, 내보낼 때만 가린다
-    T.save_user("mcp:notion", memo=f"내 키 {memo_key} 로 씀")
+    T.save_user("mcp:notion", memo=f"내 키 {memo_key} 로 씀\npassword: memo9pass99")
     items = T.collect()
-    assert next(x for x in items if x["key"] == "mcp:notion")["memo"] == f"내 키 {memo_key} 로 씀"
-    secrets += (memo_key,)
+    assert next(x for x in items if x["key"] == "mcp:notion")["memo"].startswith(f"내 키 {memo_key} 로 씀")
+    secrets += (memo_key, "memo9pass99")
     assert "NOTION_TOKEN=<YOUR_VALUE>" in dumped and "Bearer <YOUR_VALUE>" in dumped and "<YOUR_TOKEN>" in dumped
     for target in T.TARGETS:
         text = T.install_prompt(sorted(keys), target, items)["text"]
@@ -1916,6 +1920,14 @@ def test_toolbox_hides_secret_values_for_every_target(notes_dir, tmp_path_factor
     X.export(str(vault))
     doc = (vault / X.SUBDIR / f"{X.TOOLBOX_NAME}.md").read_text(encoding="utf-8")
     assert not [s for s in secrets if s in doc]
+
+
+@pytest.mark.parametrize("line", ["context token: 128k 지원", "max_tokens = 4096", "tokenizer = tiktoken.get_encoding",
+                                  "apiKey: process.env.API_KEY", "Key: 설명이매우길어서여덟글자넘음",
+                                  'api_key: "<YOUR_KEY>"', "GITHUB_TOKEN = $GITHUB_TOKEN", '"keywords": ["mcp", "claude"]'])
+def test_toolbox_secret_masking_leaves_ordinary_text(line):
+    from app import toolbox as T
+    assert T._redact(line) == line
 
 
 def test_toolbox_prompt_does_not_silently_drop_items(notes_dir):
@@ -1975,6 +1987,35 @@ def test_obsidian_export_keeps_files_when_note_list_misses_a_readable_note(notes
     assert (root / "에이 노트.md").exists() and (root / X.EXTRACT_SUBDIR / "에이 노트 (원문).md").exists()
 
 
+@pytest.mark.parametrize("missing", ["summary-gone", "summary-unreadable", "extract-unreadable"])
+def test_obsidian_export_keeps_files_when_summary_or_extract_is_briefly_unreadable(notes_dir, tmp_path_factory,
+                                                                                   monkeypatch, missing):
+    """노트 정보는 멀쩡한데 요약(또는 원문)만 잠깐 못 읽어도 지난번에 내보낸 파일을 지우지 않는다."""
+    from app import export_obsidian as X
+    a = _done_note(notes_dir, "에이 노트", "에이 본문")
+    _done_note(notes_dir, "비 노트", "비 본문")
+    vault = tmp_path_factory.mktemp("vault")
+    root = vault / X.SUBDIR
+    X.export(str(vault))
+    real = P.read_text
+    target = "extract.md" if missing == "extract-unreadable" else "summary.md"
+
+    def flaky(nid, name):
+        if nid == a and name == target:
+            if missing == "summary-gone":
+                return None
+            raise PermissionError("잠김")
+        return real(nid, name)
+    monkeypatch.setattr(P, "read_text", flaky)
+    r = X.export(str(vault))
+    assert r["removed"] == 0 and r["held"] == 1
+    assert (root / "에이 노트.md").exists() and (root / X.EXTRACT_SUBDIR / "에이 노트 (원문).md").exists()
+    monkeypatch.setattr(P, "read_text", real)
+    r = X.export(str(vault))   # 다시 읽히면 같은 파일을 이어서 다룬다 (이름에 (2)가 붙지 않음)
+    assert r["held"] == 0 and not list(root.rglob("*(2)*"))
+
+
+_BACK = '{"step": "back"}'
 # 새 추출본·요약으로 바꾸는 도중 서버가 꺼진 각 지점의 파일 상태 (_swap_in_reextract의 순서대로)
 _SWAP_CRASH = {
     "새 요약만 준비":     ({"extract.md": "옛", "summary.md": "옛", "SN": "새", "EN": "새"}, "옛"),
@@ -1983,6 +2024,10 @@ _SWAP_CRASH = {
     "추출본 바꿈":        ({"extract.md": "새", "summary.md": "옛", "PREV": "옛", "SN": "새", "MARK": ""}, "새"),
     "요약 바꿈":          ({"extract.md": "새", "summary.md": "새", "PREV": "옛", "MARK": ""}, "새"),
     "옛 추출본 지움":     ({"extract.md": "새", "summary.md": "새", "MARK": ""}, "새"),
+    # 실패해서 되돌리던 중에 꺼진 경우: 표시가 '되돌리는 중'이면 어느 지점이든 이전 것으로
+    "되돌리기 시작":      ({"extract.md": "새", "summary.md": "옛", "PREV": "옛", "SN": "새", "MARK": _BACK}, "옛"),
+    "새 요약 치움":       ({"extract.md": "새", "summary.md": "옛", "PREV": "옛", "MARK": _BACK}, "옛"),
+    "옛 추출본 되돌림":   ({"extract.md": "옛", "summary.md": "옛", "MARK": _BACK}, "옛"),
 }
 
 
@@ -2005,8 +2050,94 @@ def test_startup_after_crash_mid_reextract_swap_keeps_extract_and_summary_matche
     meta = P.read_meta(nid)
     if want == "새":   # 다 준비된 뒤라 마저 바꾸고 끝낸다 (영상을 다시 받지 않게)
         assert meta["status"] == "done" and not meta.get("reextracting") and not P.is_busy(nid)
+    elif files.get("MARK") == _BACK:   # 실패해서 되돌리던 중이었으니 이전 것으로 두고 다시 추출한다
+        assert meta.get("reextracting") and P.is_busy(nid)
     else:              # 바꾸기 전이라 이전 것으로 두고, 준비해 둔 새 추출본으로 요약부터 다시 한다
         assert meta.get("reextracting") and (d / P.EXTRACT_NEXT).exists() and P.is_busy(nid)
+
+
+def _start_without_threads(monkeypatch):
+    monkeypatch.setattr(P, "acquire_instance_lock", lambda: None)
+    monkeypatch.setattr(P, "_start_worker_thread", lambda: None)
+    monkeypatch.setattr(P.threading, "Thread", lambda *a, **k: type("T", (), {"start": lambda self: None})())
+    P.start_worker()
+
+
+def test_startup_swap_recovery_blocked_by_locked_file_waits_instead_of_redownloading(notes_dir, monkeypatch):
+    """다시 켤 때 요약 파일이 잠겨 마저 바꾸지 못하면, 대기열에 넣지 않고(영상을 다시 받지 않고) 그대로 두었다가
+    스케줄러가 다시 맞춘다. 그동안 '처리 중' 정리도 이 노트를 실패로 돌리지 않는다."""
+    nid = make_note(kind="article", url="https://e.com/x", status="running", reextracting=True, tags=["옛"])["id"]
+    d = notes_dir / nid
+    for name, text in {"summary.md": "옛", P.EXTRACT_PREV: "옛", P.SUMMARY_NEXT: "새", P.EXTRACT_NEXT: "새",
+                       P.SWAP_MARK: '{"step": "forward", "tags": ["새태그"], "preset": "default"}'}.items():
+        (d / name).write_text(text, encoding="utf-8")
+    real = P._replace
+
+    def locked(src, dst, tries=10):
+        if Path(dst).name == "summary.md":
+            raise PermissionError("summary.md 잠김")
+        return real(src, dst, tries)
+    monkeypatch.setattr(P, "_replace", locked)
+    monkeypatch.setitem(P._PROCESSORS, "article", lambda *a: pytest.fail("다시 내려받으면 안 됨"))
+    _start_without_threads(monkeypatch)
+    assert not P.is_busy(nid) and (d / P.SWAP_MARK).exists() and (d / P.SUMMARY_NEXT).exists()
+    for _ in range(3):   # 잠긴 동안: 표시를 남긴 채 기다린다
+        P._scheduler_tick()
+    assert P.read_meta(nid)["status"] == "running" and (d / P.SWAP_MARK).exists()
+    monkeypatch.setattr(P, "_replace", real)   # 잠금이 풀림
+    P._scheduler_tick()
+    assert (d / "extract.md").read_text(encoding="utf-8") == "새" and (d / "summary.md").read_text(encoding="utf-8") == "새"
+    meta = P.read_meta(nid)
+    assert meta["status"] == "done" and not meta.get("reextracting") and meta["tags"] == ["새태그"]
+    assert not any((d / n).exists() for n in (P.EXTRACT_PREV, P.SUMMARY_NEXT, P.SWAP_MARK, P.EXTRACT_NEXT))
+
+
+def test_crash_while_rolling_back_failed_swap_restores_previous_on_restart(notes_dir, monkeypatch):
+    """요약 교체가 실패해 되돌리던 중 이전 추출본 되돌리기까지 실패(또는 꺼짐)해도, 이전 추출본을 지우지 않고
+    다시 켤 때 이전 추출본·요약으로 맞춘다."""
+    nid, d = _reextract_setup(notes_dir, monkeypatch)
+    real = P._replace
+
+    def bad(src, dst, tries=10):
+        if Path(dst).name == "summary.md" or Path(src).name == P.EXTRACT_PREV:
+            raise PermissionError("잠김")
+        return real(src, dst, tries)
+    monkeypatch.setattr(P, "_replace", bad)
+    with pytest.raises(PermissionError):
+        P.process(nid)
+    assert (d / P.EXTRACT_PREV).read_text(encoding="utf-8") == "옛 추출본"   # 백업은 남아 있다
+    monkeypatch.setattr(P, "_replace", real)
+    P._fail(nid, "잠김")    # 표시가 남아 있으니 실패 기록이 추출본을 건드리지 않는다
+    with P._lock:
+        P._pending.clear()
+    _start_without_threads(monkeypatch)
+    assert (d / "extract.md").read_text(encoding="utf-8") == "옛 추출본"
+    assert (d / "summary.md").read_text(encoding="utf-8") == "옛 요약"
+    assert not any((d / n).exists() for n in (P.EXTRACT_PREV, P.SUMMARY_NEXT, P.SWAP_MARK))
+
+
+def test_swap_marker_and_backup_are_kept_until_done_is_recorded(notes_dir, monkeypatch):
+    """둘 다 바꾼 뒤 완료 기록이 실패하면 백업·표시를 남겨 두고, 스케줄러가 완료(새 태그 포함)를 마저 기록한다."""
+    nid, d = _reextract_setup(notes_dir, monkeypatch)
+    real_set_stage = P._set_stage
+
+    def bad_set_stage(nid_, stage, **kw):
+        if stage == P.DONE:
+            raise PermissionError("meta.json 잠김")
+        return real_set_stage(nid_, stage, **kw)
+    monkeypatch.setattr(P, "_set_stage", bad_set_stage)
+    with pytest.raises(PermissionError):
+        P.process(nid)
+    assert (d / P.SWAP_MARK).exists() and (d / P.EXTRACT_PREV).exists()
+    P._fail(nid, "meta.json 잠김")
+    assert P.read_meta(nid).get("reextracting")   # 표시가 있는 동안은 '추출부터 다시 중'을 지우지 않는다
+    with P._lock:
+        P._pending.clear()
+    P._scheduler_tick()
+    meta = P.read_meta(nid)
+    assert meta["status"] == "done" and not meta.get("reextracting") and not meta.get("error") and meta["tags"] == ["새태그"]
+    assert (d / "extract.md").read_text(encoding="utf-8") == "새 추출본" and (d / "summary.md").read_text(encoding="utf-8") == "새 요약"
+    assert not (d / P.SWAP_MARK).exists() and not (d / P.EXTRACT_PREV).exists()
 
 
 def test_broken_note_files_do_not_take_down_the_app(notes_dir, monkeypatch):
@@ -2030,6 +2161,60 @@ def test_broken_note_files_do_not_take_down_the_app(notes_dir, monkeypatch):
         assert c.get(url).status_code == 200, url
     for nid, raw in broken.items():   # 깨진 파일은 지우지 않는다 (고치면 다시 보인다)
         assert (notes_dir / nid / "meta.json").read_bytes() == raw
+    assert c.get("/api/broken-notes").json() == sorted(broken)   # 화면이 알릴 수 있게
+
+
+@pytest.mark.parametrize("field, value", [
+    ("tags", 5), ("created_at", 123), ("url", 7), ("extra_links", [{"x": 1}, "y"]),
+    ("note_ids", [["x"], {"a": 1}]), ("title", ["제목"]), ("duration", "길다")])
+def test_broken_optional_field_does_not_break_lists(notes_dir, field, value):
+    """선택 항목 하나가 깨진 노트도 목록에 보이고, 목록·검색·그래프·도구 창고·노트 화면이 오류를 내지 않는다."""
+    _done_note(notes_dir, "멀쩡한 노트", "본문")
+    bad = _done_note(notes_dir, "깨진 노트", "본문", tags=["태그"])
+    path = notes_dir / bad / "meta.json"
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    meta[field] = value
+    if field == "note_ids":
+        meta["kind"] = "bundle"
+    path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    raw = path.read_bytes()
+    P._text_cache.clear()
+    P.invalidate_graph()
+    assert bad in {m["id"] for m in P.list_notes()}
+    c = client()
+    for url in ["/api/notes", "/api/notes?q=노트", "/api/notes?tag=태그", "/api/graph", "/api/toolbox", f"/api/notes/{bad}"]:
+        assert c.get(url).status_code == 200, url
+    assert path.read_bytes() == raw   # 파일은 고치지 않는다
+
+
+def test_unknown_kind_or_status_does_not_stop_startup(notes_dir, monkeypatch):
+    ok = make_note(kind="article", url="https://e.com/ok", status="queued")["id"]
+    for i, (k, st) in enumerate([("weird", "queued"), ("article", "weird")]):
+        nid = f"20261201-000000-bbb{i}"
+        (notes_dir / nid).mkdir()
+        (notes_dir / nid / "meta.json").write_text(json.dumps({"id": nid, "kind": k, "status": st}), encoding="utf-8")
+    P._text_cache.clear()
+    _start_without_threads(monkeypatch)
+    assert P.is_busy(ok) and [m["id"] for m in P.list_notes()] == [ok]
+
+
+def test_scheduler_keeps_going_past_a_note_with_broken_retry_time(notes_dir, monkeypatch):
+    """재시도 시각이 깨진 노트 하나가 있어도 다른 한도 대기 작업과 '처리 중' 정리는 계속된다."""
+    bad = make_note(url="https://e.com/bad", status="waiting", retry_at="abc")["id"]
+    ok = make_note(url="https://e.com/ok", status="waiting", retry_at="2020-01-01T00:00:00")["id"]
+    stuck = make_note(url="https://e.com/stuck", status="running")["id"]
+    real_retry, called = P.retry, []
+
+    def flaky_retry(nid, **kw):
+        called.append(nid)
+        if nid == ok:
+            raise PermissionError("meta.json 잠김")   # 한 노트의 재시도가 실패해도 다음으로
+        return real_retry(nid, **kw)
+    monkeypatch.setattr(P, "retry", flaky_retry)
+    P._scheduler_tick()
+    P._scheduler_tick()
+    assert bad in called and ok in called          # 깨진 재시도 시각은 바로 다시 시도
+    assert P.read_meta(stuck)["status"] == "error"  # 멈춘 '처리 중' 정리도 계속됨
 
 
 def test_toolbox_survives_broken_entries_in_user_file(notes_dir):
@@ -2073,5 +2258,8 @@ def test_note_left_running_after_failure_cannot_be_recorded_is_recovered(notes_d
     assert meta["status"] == "error" and "페이지가 사라짐" in meta["error"] and nid not in P._unsaved_fail
 
     P.update_meta(nid, status="running", error=None)   # 스케줄러가 돌기 전에도 다시 시도는 받는다
+    c = client()
+    for url in (f"/api/notes/{nid}", f"/api/notes/{nid}/status"):   # 화면이 '멈춤'을 알아보고 다시 시도 버튼을 보여 준다
+        assert c.get(url).json()["busy"] is False
     monkeypatch.setattr(P, "enqueue", lambda n: True)
-    assert client().post(f"/api/notes/{nid}/retry").status_code == 200
+    assert c.post(f"/api/notes/{nid}/retry").status_code == 200

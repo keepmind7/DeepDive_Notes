@@ -195,6 +195,12 @@ def notes(q: str = "", tag: str = ""):
     return pipeline.search_notes(q, tag)
 
 
+@app.get("/api/broken-notes")
+def broken_notes():
+    """노트 정보(meta.json)가 깨져 목록에서 뺀 노트 폴더 이름."""
+    return pipeline.broken_notes()
+
+
 # ---------- 생성 ----------
 
 @app.post("/api/notes")
@@ -248,6 +254,7 @@ def detail(nid: str):
         "completed_note": pipeline.completed_note_for(meta),
         "video_id": pipeline.youtube_id(meta["url"]) if meta.get("kind") == "video" else None,
         "queue_position": pipeline.queue_position(nid),
+        "busy": pipeline.is_busy(nid),   # 파일엔 '처리 중'인데 실제로는 아닌(멈춘) 노트를 화면이 알아보게
         "summary": pipeline.read_text(nid, "summary.md"),
         "extract": pipeline.read_text(nid, "extract.md"),
         "chat": pipeline.read_chat(nid),
@@ -275,6 +282,7 @@ def note_status(nid: str):
         **meta,
         "video_id": pipeline.youtube_id(meta["url"]) if meta.get("kind") == "video" else None,
         "queue_position": pipeline.queue_position(nid),
+        "busy": pipeline.is_busy(nid),   # 파일엔 '처리 중'인데 실제로는 아닌(멈춘) 노트를 화면이 알아보게
         "memo_version": pipeline.memo_version(memo),
         "has_summary": has("summary.md"),
         "has_extract": has("extract.md"),

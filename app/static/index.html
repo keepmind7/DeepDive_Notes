@@ -1043,7 +1043,7 @@ async function refresh(light = false) {
   noteData = n;
   setSwitching(false);
   const key = JSON.stringify([n.status, n.stage, n.stage_detail, n.title, n.error, n.queue_position, n.retry_at,
-    n.summarized_at, n.tags, n.steps, !!n.summary, !!n.extract, n.download, n.completed_note]);
+    n.summarized_at, n.tags, n.steps, !!n.summary, !!n.extract, n.download, n.completed_note, n.busy]);
   if (key !== lastRender) {
     const listChanged = !lastRender || JSON.parse(lastRender)[0] !== n.status || JSON.parse(lastRender)[3] !== n.title;
     renderNote(n); lastRender = key; tickProgress();
@@ -1093,6 +1093,12 @@ function renderNote(n) {
       ${n.error ? `<br>마지막 오류: ${esc(n.error)}` : ""}</div></div>
       <span class="actions"><button class="btn ghost sm" data-act="retry">지금 다시 시도</button>
       <button class="btn ghost sm" data-act="cancel">취소</button></span></div>`;
+  } else if (["queued", "running"].includes(n.status) && n.busy === false) {
+    // 파일에는 '대기·처리 중'인데 실제 대기열에도 처리 중에도 없음 (실패 기록이 실패한 경우 등)
+    status = `<div class="status error"><strong>처리가 멈춘 것 같습니다</strong>
+      <div class="detail" style="margin:4px 0 0">실제로 진행 중인 작업이 아닙니다. 1분쯤 뒤 자동으로 실패로 정리되며, 지금 바로 다시 시도할 수도 있습니다.</div>
+      <div class="actions"><button class="btn ghost sm" data-act="retry">다시 시도</button>
+      <button class="btn ghost sm danger" data-act="delete">삭제</button></div></div>`;
   } else if (n.status !== "done") {
     const q = !n.queue_position ? "" : n.queue_position === 1 ? " (다음 차례)" : ` (앞에 ${n.queue_position - 1}개 작업 대기)`;
     const running = n.status === "running";
@@ -1329,7 +1335,7 @@ function exportResultHtml(r, previous) {
   const bits = [`노트 ${r.notes}개`, r.index && "총괄 문서", r.extracts && `원문 ${r.extracts}개`,
     r.chats && `채팅이 있는 노트 ${r.chats}개`, r.graph_chat && "노트 전체 채팅", r.toolbox && `도구 창고 ${r.toolbox}개`].filter(Boolean).join(" · ");
   return `${previous ? `마지막 내보내기 (${fmtWhen(r.at)})` : "✅ 내보냈습니다"}: ${bits}<br>
-    새로 쓰거나 고친 파일 ${r.written}개 · 지운 파일 ${r.removed}개${r.skipped ? ` · 읽지 못해 건드리지 않은 파일 ${r.skipped}개` : ""}${r.held ? `<br>⚠️ 노트 정보(meta.json)를 읽지 못한 노트 ${r.held}개는 목록에서 빠졌지만, 지운 노트가 아니라서 내보낸 파일을 그대로 두었습니다.` : ""}<br><code>${esc(r.folder)}</code>
+    새로 쓰거나 고친 파일 ${r.written}개 · 지운 파일 ${r.removed}개${r.skipped ? ` · 읽지 못해 건드리지 않은 파일 ${r.skipped}개` : ""}${r.held ? `<br>⚠️ 노트 정보·요약·원문을 잠깐 읽지 못한 노트 ${r.held}개는 이번에 새로 쓰지 못했지만, 지운 노트가 아니라서 지난번에 내보낸 파일을 그대로 두었습니다.` : ""}<br><code>${esc(r.folder)}</code>
     ${!previous && r.prev_folder ? `<br>⚠️ 위치가 바뀌었습니다. 예전 위치 <code>${esc(r.prev_folder)}</code>에 내보낸 파일은 지우지 않았습니다. 필요 없으면 직접 지우세요.` : ""}`;
 }
 
@@ -1663,16 +1669,25 @@ function refreshPreview() {
   tbPrevTimer = timer;
 }
 
-async function saveTool(key, patch, quiet = false) {
+// 같은 도구의 저장은 앞 저장이 끝난 뒤에 보낸다. 메모를 빠르게 두 번 고치면 두 요청이 동시에 나가
+// 늦게 도착한 앞 요청(이전 메모)이 새 메모를 덮어쓸 수 있다. 기다리는 저장도 tbSaving에 넣어,
+// 복사·저장이 마지막 메모까지 저장된 뒤에 요청문을 만들게 한다.
+const tbChain = new Map();   // 도구 → 그 도구의 마지막 저장
+function saveTool(key, patch, quiet = false) {
+  const run = (tbChain.get(key) || Promise.resolve()).then(() => saveToolNow(key, patch, quiet));
+  tbChain.set(key, run);
+  tbSaving.add(run);
+  run.finally(() => { tbSaving.delete(run); if (tbChain.get(key) === run) tbChain.delete(key); });
+  return run;
+}
+
+async function saveToolNow(key, patch, quiet) {
   const it = tb?.items.find((x) => x.key === key);
   patch = { ...(tbUnsaved.get(key) || {}), ...patch };   // 앞서 못 저장한 내용도 함께 (다른 칸 저장이 성공해도 잃지 않게)
   try {
-    const req = api("/api/toolbox", { method: "PUT", body: JSON.stringify({ key, ...patch }) });
-    tbSaving.add(req);
     let u;
-    try { u = await req; tbUnsaved.delete(key); }
+    try { u = await api("/api/toolbox", { method: "PUT", body: JSON.stringify({ key, ...patch }) }); tbUnsaved.delete(key); }
     catch (e) { tbUnsaved.set(key, patch); throw e; }
-    finally { tbSaving.delete(req); }
     if (it) Object.assign(it, { star: u.star, status: u.status, memo: u.memo, type: u.type || it.auto_type,
                                 theme: u.theme || it.auto_theme });
     return it;
@@ -2861,6 +2876,11 @@ api("/api/presets").then((p) => { presets = p; if (noteData) { lastRender = ""; 
 api("/api/settings").then((s) => { uploadMaxMb = s.upload_max_mb || uploadMaxMb; }).catch(() => {});
 setNav(navMode, false);
 loadList().then(() => { if (location.hash.length > 1) route(); });
+// 노트 정보(meta.json)가 깨져 목록에서 뺀 노트가 있으면 알린다 (파일은 그대로라 고치면 다시 보인다)
+api("/api/broken-notes").then((ids) => {
+  if (ids.length) toast({ kind: "err", timeout: 0, title: `노트 정보가 깨진 노트 ${ids.length}개를 목록에서 뺐습니다`,
+    body: `notes 폴더의 ${ids.slice(0, 5).join(", ")}${ids.length > 5 ? ` 외 ${ids.length - 5}개` : ""} 안 meta.json을 확인해 주세요. 파일은 지우지 않았습니다.` });
+}).catch(() => {});
 setTimeout(pollList, 10000);
 // 조회할 때마다 서버가 claude·agy를 한 번씩 실행하므로, 화면이 보일 때만 5분마다 조회한다
 // (탭을 숨겨 두는 동안은 쉬고, 다시 보면 5분이 지났을 때만 새로 조회)

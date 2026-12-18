@@ -147,7 +147,7 @@ def _load(path: Path) -> dict:
 
 
 def read_meta(nid: str) -> dict:
-    return _load(note_dir(nid) / "meta.json")
+    return _clean_meta(_load(note_dir(nid) / "meta.json"))
 
 
 def update_meta(nid: str, **fields) -> dict:
@@ -207,15 +207,58 @@ def list_notes() -> list[dict]:
         except ValueError:
             continue  # 손상된 노트는 건너뜀 (Obsidian 내보내기는 note_dir_ids와 견줘 그 노트의 파일을 지킨다)
         if _meta_ok(meta, d.name):
-            out.append(meta)
+            out.append(_clean_meta(meta))
     return out
 
 
+_STATUSES = ("queued", "running", "waiting", "done", "error", "cancelled")
+
+
 def _meta_ok(meta, nid: str) -> bool:
-    """노트 정보로 쓸 수 있는지: 내용이 깨졌거나 필수 항목이 빠진 노트 하나 때문에 목록·검색·그래프가
-    통째로 오류가 나지 않도록, 이런 노트는 목록에서 빼 둔다 (파일은 그대로 두니 고치면 다시 보인다)."""
-    return (isinstance(meta, dict) and meta.get("id") == nid and isinstance(meta.get("status"), str)
-            and isinstance(meta.get("kind"), str) and isinstance(meta.get("title", ""), str))
+    """노트 정보로 쓸 수 있는지: 내용이 깨졌거나 필수 항목(id·종류·상태)이 이상한 노트 하나 때문에 목록·검색·
+    그래프가 통째로 오류가 나거나 서버가 켜지지 않는 일이 없도록, 이런 노트는 목록에서 빼 둔다
+    (파일은 그대로 두니 고치면 다시 보인다. 화면은 broken_notes로 알린다)."""
+    return (isinstance(meta, dict) and meta.get("id") == nid and meta.get("status") in _STATUSES
+            and meta.get("kind") in _PROCESSORS)
+
+
+_TEXT_FIELDS = ("title", "url", "source", "channel", "created_at", "updated_at", "summarized_at", "reextracted_at",
+                "preset", "error", "stage", "stage_detail", "stage_started_at")
+
+
+def _clean_meta(meta: dict) -> dict:
+    """선택 항목이 깨졌으면(태그가 숫자, 주소가 숫자, 링크에 주소가 없음 등) 그 항목만 없는 것으로 본다.
+    노트는 그대로 보여 주고, 파일은 고치지 않는다 (다음에 앱이 그 항목을 쓸 때 올바른 값으로 바뀐다)."""
+    if not isinstance(meta, dict):
+        return meta
+    for k in _TEXT_FIELDS:
+        if k in meta and meta[k] is not None and not isinstance(meta[k], str):
+            meta[k] = None
+    if meta.get("title") is None:
+        meta.pop("title", None)
+    for k in ("tags", "note_ids", "steps"):
+        v = meta.get(k)
+        if k in meta and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
+            meta[k] = [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+    if "extra_links" in meta:
+        v = meta["extra_links"]
+        meta["extra_links"] = [x for x in v if isinstance(x, dict) and isinstance(x.get("url"), str)] \
+            if isinstance(v, list) else []
+    if meta.get("retry_at") is not None:
+        try:
+            _ts(meta["retry_at"])
+        except (TypeError, ValueError, AttributeError, OSError, OverflowError):
+            meta["retry_at"] = "2000-01-01T00:00:00"   # 깨진 재시도 시각 → 바로 다시 시도
+    if "duration" in meta and not isinstance(meta["duration"], (int, float)):
+        meta["duration"] = None
+    return meta
+
+
+def broken_notes() -> list[str]:
+    """노트 폴더는 있는데 노트 정보가 깨져 목록에서 뺀 노트 (화면이 알리고 폴더 이름을 보여 준다).
+    막 만들어지는 중이라 아직 노트 정보가 없는 폴더는 뺀다."""
+    listed = {m["id"] for m in list_notes()}
+    return sorted(nid for nid in note_dir_ids() - listed if (config.NOTES_DIR / nid / "meta.json").exists())
 
 
 def note_dir_ids() -> set[str]:
@@ -468,7 +511,7 @@ def enqueue(nid: str) -> bool:
 EXTRACT_NEXT = "extract.next.md"   # '추출부터 다시' 중의 새 추출본 (요약까지 성공하면 extract.md로 바뀜)
 EXTRACT_PREV = "extract.prev.md"   # 새 추출본·요약으로 바꾸는 짧은 동안 이전 추출본을 두는 곳
 SUMMARY_NEXT = "summary.next.md"   # 바꾸기 직전에 새 요약을 옆에 준비해 두는 곳
-SWAP_MARK = "reextract.swap"       # 있으면 '새 추출본·요약 준비 끝, 바꾸는 중': 꺼졌다 켜지면 마저 바꾼다
+SWAP_MARK = "reextract.swap"       # 바꾸는 단계(바꾸는 중·되돌리는 중·정리 중)를 적어 둔다: 꺼졌다 켜지면 이어서 맞춘다
 
 
 def _extract_file(nid: str, meta: dict) -> Path:
@@ -476,8 +519,13 @@ def _extract_file(nid: str, meta: dict) -> Path:
 
 
 def _drop_reextract(nid: str) -> dict:
-    """끝내지 못한 '추출부터 다시'를 버린다 (이전 추출본·요약은 그대로)."""
-    (note_dir(nid) / EXTRACT_NEXT).unlink(missing_ok=True)
+    """끝내지 못한 '추출부터 다시'를 버린다 (이전 추출본·요약은 그대로).
+    바꾸기가 덜 끝난 노트(표시 파일이 있음)는 건드리지 않는다: extract.next.md가 이미 준비된 새 추출본일 수 있고,
+    _recover_reextract가 마저 맞출 때 '추출부터 다시 중'이라는 표시도 필요하다."""
+    d = note_dir(nid)
+    if (d / SWAP_MARK).exists():
+        return {}
+    (d / EXTRACT_NEXT).unlink(missing_ok=True)
     return {"reextracting": None}
 
 
@@ -527,6 +575,11 @@ def reextract(nid: str, video_height: int | None = None) -> dict:
         raise UserError("묶음 노트는 추출 단계가 없습니다. '다시 요약'을 쓰세요")
     extra = {"video_height": video_height} if video_height and meta.get("kind") == "video" else {}
     d = note_dir(nid)
+    if (d / SWAP_MARK).exists():   # 지난번 바꾸기가 덜 끝났으면 먼저 마저 맞춘다 (새 요청과 섞이지 않게)
+        try:
+            _recover_reextract(d, meta)
+        except OSError:
+            raise UserError("지난번 '추출부터 다시'의 파일을 아직 정리하지 못했습니다. 잠시 뒤 다시 해 주세요") from None
     for f in [d / EXTRACT_NEXT, *d.glob("chunk-*.md")]:
         f.unlink(missing_ok=True)
     has_old = (d / "extract.md").exists()
@@ -1817,6 +1870,9 @@ _PROCESSORS = {
 
 def process(nid: str) -> None:
     d = note_dir(nid)
+    if (d / SWAP_MARK).exists():   # 지난번 바꾸기가 덜 끝났으면 먼저 맞춘다 (마저 바꿨으면 이 작업도 끝)
+        if _recover_reextract(d, read_meta(nid)):
+            return
     meta = update_meta(nid, status="running", error=None, retry_at=None)
     extract_path = _extract_file(nid, meta)   # '추출부터 다시' 중이면 extract.next.md
     # 재시도·다시 요약 시 이미 추출본이 있으면 추출을 건너뛴다
@@ -1850,66 +1906,140 @@ def process(nid: str) -> None:
     tags = _match_known_tags(tags, known)
     _check_abort(nid)
     done = {}
-    if extract_path.name == EXTRACT_NEXT:   # 새 추출본·요약이 모두 나왔으니 이제 함께 바꾼다
-        _swap_in_reextract(d, extract_path, summary)
+    swapped = extract_path.name == EXTRACT_NEXT
+    if swapped:   # 새 추출본·요약이 모두 나왔으니 이제 함께 바꾼다
+        _swap_in_reextract(d, extract_path, summary, {"tags": tags, "preset": preset})
         done = {"reextracting": None, "reextracted_at": _now()}
     else:
         _write_atomic(d / "summary.md", summary)
     _set_stage(nid, DONE, status="done", tags=tags, preset=preset, summarized_at=_now(), **done)
+    if swapped:   # 완료를 기록한 뒤에야 이전 추출본과 표시를 지운다
+        _finish_swap(d)
     invalidate_graph()
     _cleanup_temp(d)   # 추출 중에 못 지운 영상·이미지 임시 파일 정리
 
 
-def _swap_in_reextract(d: Path, new_extract: Path, summary: str) -> None:
+def _swap_in_reextract(d: Path, new_extract: Path, summary: str, record: dict) -> None:
     """'추출부터 다시'의 새 추출본과 새 요약을 둘 다 바꾸거나, 하나라도 실패하면 둘 다 이전 것으로 둔다.
     한쪽만 바뀌면 화면의 요약과 채팅이 근거로 쓰는 원문이 서로 달라진다.
     실패하면 오류를 그대로 올려 보낸다: _fail이 이전 요약·추출본을 보여 주는 완료 상태로 두고 오류를 알린다.
 
-    바꾸는 도중 서버가 꺼질 때를 위해 순서를 정해 둔다 (다시 켤 때 _recover_reextract가 맞춘다):
-    새 요약을 옆에 준비 → 이전 추출본을 옆으로 → 표시 파일 → 추출본 교체 → 요약 교체 → 이전 추출본 지움 → 표시 지움.
-    표시가 있으면 '둘 다 준비됨'이므로 마저 바꾸고, 없으면 아직 바꾸기 전이므로 이전 것으로 되돌린다."""
+    도중에 서버가 꺼질 때를 위해 지금 단계를 표시 파일(reextract.swap)에 적어 두고, 다시 켤 때
+    _recover_reextract가 그 단계에 맞춰 이어서 맞춘다:
+      표시 없음(새 요약만 준비) → '바꾸는 중'(이전 추출본을 옆에 두고 둘 다 바꿈) → 완료 기록 → '정리 중'(_finish_swap)
+      실패하면 '되돌리는 중'으로 바꾼 뒤 새 요약을 치우고 이전 추출본을 되돌린다.
+    record(태그·요약 관점)는 '바꾸는 중'에 꺼져 다시 켤 때 완료를 기록하는 데 쓴다.
+    이전 추출본(extract.prev.md)과 표시는 완료를 기록한 뒤 _finish_swap이 지운다."""
     cur, bak, staged, mark = d / "extract.md", d / EXTRACT_PREV, d / SUMMARY_NEXT, d / SWAP_MARK
     _write_atomic(staged, summary)
     had = cur.exists()
     try:
         if had:
             _replace(cur, bak)   # 이전 추출본은 다 끝날 때까지 따로 둔다
-        _write_atomic(mark, "")
+        _write_mark(d, "forward", record)
         _replace(new_extract, cur)
         _replace(staged, d / "summary.md")
     except BaseException:
-        try:   # 준비한 요약·표시를 먼저 치운 뒤 이전 추출본을 되돌린다 (도중에 꺼져도 '되돌리기'로 이어진다)
-            staged.unlink(missing_ok=True)
-            mark.unlink(missing_ok=True)
-            if had:
-                _replace(bak, cur)
-        except OSError:
-            traceback.print_exc()    # 되돌리지 못해도 이전 추출본은 extract.prev.md에 남아 있고, 다시 켤 때 되돌린다
+        _roll_back_swap(d, had)
         raise
-    try:
-        bak.unlink(missing_ok=True)
-        mark.unlink(missing_ok=True)   # 이전 추출본을 못 지웠으면 표시를 남겨, 다시 켤 때 '마저 바꾸기'로 정리한다
-    except OSError:
-        pass
 
 
-def _recover_reextract(d: Path, meta: dict) -> None:
-    """서버를 켤 때: 새 추출본·요약으로 바꾸던 중에 꺼진 노트를 한쪽으로 맞춘다 (_swap_in_reextract의 순서 참고)."""
+def _write_mark(d: Path, step: str, record: dict | None = None) -> None:
+    _write_atomic(d / SWAP_MARK, json.dumps({"step": step, **(record or {})}, ensure_ascii=False))
+
+
+def _roll_back_swap(d: Path, had: bool = True) -> None:
+    """새 요약·추출본을 치우고 이전 추출본으로 되돌린다. 먼저 표시를 '되돌리는 중'으로 바꾸므로, 그 뒤 어디서
+    꺼지거나 실패해도 다시 켤 때 이전 것으로 마저 되돌린다. 표시조차 못 바꾸면 아무것도 건드리지 않는다
+    (그때는 표시가 '바꾸는 중'이거나 없으므로, 다시 켤 때 그 단계대로 한쪽으로 맞춘다)."""
     cur, bak, staged, mark = d / "extract.md", d / EXTRACT_PREV, d / SUMMARY_NEXT, d / SWAP_MARK
-    if mark.exists():   # 둘 다 준비된 뒤 꺼짐 → 남은 교체를 마저 하고 노트를 완료로 둔다 (다시 추출하지 않게)
+    try:
+        _write_mark(d, "back")
+        staged.unlink(missing_ok=True)
+        if had and bak.exists():
+            _replace(bak, cur)
+        mark.unlink(missing_ok=True)
+    except OSError:
+        traceback.print_exc()   # 표시가 남아 있으니 스케줄러·다음 시작 때 다시 되돌린다
+
+
+def _finish_swap(d: Path) -> None:
+    """완료를 기록한 뒤 이전 추출본과 표시를 지운다. 못 지우면 '정리 중' 표시가 남고 나중에 다시 지운다."""
+    try:
+        _write_mark(d, "clean")
+        (d / EXTRACT_PREV).unlink(missing_ok=True)
+        (d / SWAP_MARK).unlink(missing_ok=True)
+    except OSError:
+        traceback.print_exc()
+
+
+def _read_mark(d: Path) -> dict | None:
+    try:
+        text = (d / SWAP_MARK).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    try:
+        mark = json.loads(text) if text.strip() else {}
+    except ValueError:
+        mark = {}
+    mark = mark if isinstance(mark, dict) else {}
+    if mark.get("step") not in ("forward", "back", "clean"):
+        mark["step"] = "forward"   # 예전 판의 빈 표시 = '둘 다 준비됨, 바꾸는 중'
+    return mark
+
+
+def _recover_reextract(d: Path, meta: dict) -> bool:
+    """덜 끝난 새 추출본·요약 바꾸기를 표시 파일의 단계에 맞춰 한쪽으로 맞춘다 (_swap_in_reextract 참고).
+    서버를 켤 때, 작업을 시작하기 전, 스케줄러가 부른다. 파일이 잠겨 있으면 OSError를 올려 보낸다
+    (표시가 그대로 남아 나중에 다시 해 본다). 마저 바꿔 노트를 완료로 기록했으면 True."""
+    cur, bak, staged, mark_path = d / "extract.md", d / EXTRACT_PREV, d / SUMMARY_NEXT, d / SWAP_MARK
+    mark = _read_mark(d)
+    if mark is None or mark["step"] == "back":
+        # 바꾸기 전에 꺼졌거나(표시 없음) 되돌리던 중 → 이전 추출본·요약으로
+        staged.unlink(missing_ok=True)
+        if bak.exists():
+            _replace(bak, cur)
+        if mark is not None:
+            mark_path.unlink()
+        return False
+    finished = False
+    if mark["step"] == "forward":   # 둘 다 준비된 뒤 꺼짐 → 남은 교체를 마저 하고 완료로 기록 (다시 추출하지 않게)
         if (d / EXTRACT_NEXT).exists():
-            os.replace(d / EXTRACT_NEXT, cur)
+            _replace(d / EXTRACT_NEXT, cur)
         if staged.exists():
-            os.replace(staged, d / "summary.md")
-        bak.unlink(missing_ok=True)
-        mark.unlink()
+            _replace(staged, d / "summary.md")
         if meta.get("reextracting"):
+            keep = {k: mark[k] for k in ("tags", "preset") if k in mark}
             update_meta(d.name, status="done", stage=DONE, error=None, retry_at=None, progress=None, stage_detail=None,
-                        reextracting=None, reextracted_at=_now(), summarized_at=_now())
-        return
-    staged.unlink(missing_ok=True)   # 준비만 하고 바꾸기 전에 꺼짐
-    if bak.exists():   # 이전 추출본을 옆으로 옮긴 뒤 표시를 남기기 전에(또는 되돌리던 중에) 꺼짐 → 이전 것으로
-        os.replace(bak, cur)
+                        reextracting=None, reextracted_at=_now(), summarized_at=_now(), **keep)
+            invalidate_graph()
+            finished = True
+    bak.unlink(missing_ok=True)   # '정리 중'이면 지우기만 남았다
+    mark_path.unlink()
+    return finished
+
+
+def unfinished_swaps() -> list[Path]:
+    """바꾸기가 덜 끝난 노트 폴더 (표시 파일이 남아 있음)."""
+    if not config.NOTES_DIR.exists():
+        return []
+    return [m.parent for m in config.NOTES_DIR.glob(f"*/{SWAP_MARK}") if NOTE_ID_RE.match(m.parent.name)]
+
+
+def _settle_swaps() -> None:
+    """스케줄러: 서버를 켤 때 파일이 잠겨 못 맞춘 노트를 다시 맞춘다. 맞춘 뒤 아직 '대기·처리 중'이면
+    (이전 것으로 되돌린 경우) 대기열에 넣어 다시 추출한다."""
+    for d in unfinished_swaps():
+        nid = d.name
+        if is_busy(nid):
+            continue
+        try:
+            meta = read_meta(nid)
+            _recover_reextract(d, meta)
+            if read_meta(nid).get("status") in ("queued", "running"):
+                retry(nid)
+        except (OSError, KeyError, ValueError):
+            traceback.print_exc()
 
 
 # ---------- 사용량 연동 ----------
@@ -1957,14 +2087,26 @@ def _scheduler() -> None:
     """한도 대기 중인 작업을 초기화 시각이 지나면 다시 큐에 넣는다. 멈춘 '처리 중' 노트도 정리한다."""
     while True:
         time.sleep(30)
+        _scheduler_tick()
+
+
+def _scheduler_tick() -> None:
+    """노트 하나가 오류를 내도(재시도 시각이 깨짐 등) 나머지 노트와 다음 정리는 계속한다."""
+    try:
+        metas = list_notes()
+    except Exception:   # noqa: BLE001
+        traceback.print_exc()
+        return
+    for meta in metas:
         try:
-            metas = list_notes()
-            for meta in metas:
-                if meta.get("status") == "waiting" and meta.get("retry_at") \
-                        and _ts(meta["retry_at"]) <= time.time():
-                    retry(meta["id"])
-            _settle_orphans(metas)
-        except Exception:
+            if meta.get("status") == "waiting" and meta.get("retry_at") and _ts(meta["retry_at"]) <= time.time():
+                retry(meta["id"])
+        except Exception:   # noqa: BLE001
+            traceback.print_exc()
+    for step in (_settle_swaps, lambda: _settle_orphans(metas)):
+        try:
+            step()
+        except Exception:   # noqa: BLE001
             traceback.print_exc()
 
 
@@ -1979,7 +2121,9 @@ def _settle_orphans(metas: list[dict]) -> None:
     global _orphan_seen
     if _shutting_down.is_set():
         return
-    now = {m["id"] for m in metas if m.get("status") in ("queued", "running") and not is_busy(m["id"])}
+    swapping = {d.name for d in unfinished_swaps()}   # 바꾸기가 덜 끝난 노트는 _settle_swaps가 맞춘 뒤 다시 넣는다
+    now = {m["id"] for m in metas if m.get("status") in ("queued", "running") and not is_busy(m["id"])
+           and m["id"] not in swapping}
     for nid in now & _orphan_seen:
         try:
             _fail(nid, _unsaved_fail.get(nid) or "처리가 중간에 끊겼습니다. 다시 시도해 주세요.")
@@ -2176,11 +2320,12 @@ def start_worker() -> None:
         try:   # 새 추출본·요약으로 바꾸던 중에 서버가 꺼졌으면 둘을 한쪽으로 맞춘다
             _recover_reextract(d, meta)
         except (OSError, KeyError):
-            traceback.print_exc()
+            traceback.print_exc()   # 파일이 잠겨 못 맞췄으면 표시가 남는다: 대기열에 넣지 않고 스케줄러가 다시 맞춘다
         _cleanup_temp(d, include_tmp=True)
+    held = {d.name for d in unfinished_swaps()}
     # 서버가 꺼졌을 때 끝나지 않은 작업은 다시 큐에 넣는다 (한도 대기는 스케줄러가 처리)
     for meta in reversed(list_notes()):
-        if meta.get("status") in ("queued", "running"):
+        if meta.get("status") in ("queued", "running") and meta["id"] not in held:
             retry(meta["id"])
     _start_worker_thread()
     threading.Thread(target=_scheduler, daemon=True, name="deepdive-scheduler").start()

@@ -73,8 +73,13 @@ _REPO_ARG = re.compile(r"(?:npx skills add|codex plugin marketplace add)\s+"
 SECRET_MARK = "<YOUR_VALUE>"   # 설치 명령은 ASCII 글자까지만 잡으므로 자리표시도 ASCII로
 _SECRET_KV = re.compile(r"(?<![\w-])((?:[A-Za-z_][\w-]*?)?(?:key|token|secret|password|passwd)[\w-]*)="
                         r"(?![\"']?[<$])(\"[^\"]*\"|'[^']*'|[^\s`\"'&]+)", re.I)   # TOKEN=값, ?token=값 포함
-_SECRET_OPT = re.compile(r"(--[\w-]*(?:secret|token|api-key|apikey|password)[\w-]*)([ =])(?![\"']?[<$])(?!-)"
-                         r"(\"[^\"]*\"|'[^']*'|[^\s`\"']+)", re.I)   # --api-key 값, --api-key "값"
+_SECRET_OPT = re.compile(r"(--[\w-]*(?:secret|token|api-key|apikey|password)[\w-]*)(\s*=\s*|\s+)(?![\"']?[<$])(?!-)"
+                         r"(\"[^\"]*\"|'[^']*'|[^\s`\"']+)", re.I)   # --api-key 값, --api-key  "값", --token = 값
+# 설정 파일·JSON·YAML 모양: API_KEY = "값", {"api_key": "값"}, password: 값. 글 속 'token: 128k' 같은 말을
+# 가리지 않도록 값이 8자 이상일 때만. 따옴표 없는 값은 숫자가 섞인 영문·기호일 때만 (process.env.X 같은 코드는 둔다)
+_SECRET_CFG = re.compile(r"(?<![\w-])([\"']?)((?:[A-Za-z_][\w-]*?)?(?:key|token|secret|password|passwd)[\w-]*)\1"
+                         r"(\s*[:=]\s*|\s+=\s*)(?![\"']?[<$])(\"[^\"\s]{8,}\"|'[^'\s]{8,}'|(?=[\w\-./+~@!#%*?]*\d)[\w\-./+~@!#%*?]{8,})",
+                         re.I | re.A)
 _SECRET_HDR = re.compile(r"((?:authorization|x-api-key|api-key|x-[\w-]*token)\s*:\s*)(?:(bearer|basic|token)\s+)?"
                          r"(?![<$])([^\s`\"']+)", re.I)
 
@@ -90,9 +95,15 @@ def _redact(line: str) -> str:
     if not _SECRET_HINT.search(line):
         return line
     line = _SECRET_KV.sub(lambda m: f"{m.group(1)}={SECRET_MARK}", line)
+    line = _SECRET_CFG.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(1)}{m.group(3)}{SECRET_MARK}", line)
     line = _SECRET_OPT.sub(lambda m: f"{m.group(1)}{m.group(2)}{SECRET_MARK}", line)
     line = _SECRET_RAW.sub(SECRET_MARK, line)
     return _SECRET_HDR.sub(lambda m: f"{m.group(1)}{m.group(2) + ' ' if m.group(2) else ''}{SECRET_MARK}", line)
+
+
+def redact_text(text: str) -> str:
+    """내보내는 글 전체를 마지막으로 한 번 더 훑는다 (노트 제목·설명 등 명령 밖에 들어간 값까지)."""
+    return "\n".join(_redact(line) for line in text.split("\n"))
 
 
 _MCP_NAME = re.compile(r"(?:claude|codex) mcp add\s+(?:-{1,2}[\w-]+(?:[ =](?!-)[^\s]+)?\s+)*([\w.][\w.-]*)")
@@ -425,7 +436,7 @@ def markdown(names: dict[str, str], items: list[dict] | None = None) -> str | No
             if it["installs"]:
                 out += ["", "```bash", *map(_cmd_text, it["installs"]), "```"]
             out.append("")
-    return "\n".join(out).rstrip() + "\n"
+    return redact_text("\n".join(out).rstrip() + "\n")
 
 
 # ---------- Claude Code·Codex에 붙여 넣을 설치 요청문 ----------
@@ -530,4 +541,4 @@ def install_prompt(keys: list[str], target: str = "claude", items: list[dict] | 
                 label = "노트에 나온 설치 명령" if target == "claude" else "노트에 나온 설치 명령 (참고용)"
                 out += [f"- {label}:", "  ```", *(f"  {_prompt_command(c, target)}" for c in it["installs"]), "  ```"]
             out.append("")
-    return {"text": "\n".join(out).rstrip() + "\n", "count": len(picked), "missing": len(want) - len(picked)}
+    return {"text": redact_text("\n".join(out).rstrip() + "\n"), "count": len(picked), "missing": len(want) - len(picked)}

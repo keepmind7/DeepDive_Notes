@@ -352,12 +352,21 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
     # 파일 목록에도 남겨, 다음 내보내기 때 다시 이어서 관리한다.
     # 노트 목록은 한 번만 읽고, '폴더는 있는데 목록에 없는 노트'를 모두 보호한다. 따로 한 번 더 읽어
     # 확인하면 두 번 사이에 결과가 달라질 수 있다 (처음엔 읽히고 두 번째에 잠깐 못 읽는 경우).
+    # 요약을 잠깐 못 읽은 노트(파일이 잠김 등)도 마찬가지: 노트 폴더가 남아 있는데 이번에 내보내지 못한 노트는
+    # 모두 보호한다. 지우는 것은 지운 노트·바뀐 제목·끈 선택지의 파일뿐이다.
     notes = P.list_notes()
-    held_ids = P.note_dir_ids() - {m["id"] for m in notes}
+    summaries = {}
+    for m in notes:
+        try:
+            text = P.read_text(m["id"], "summary.md")
+        except (OSError, UnicodeDecodeError, KeyError):
+            text = None
+        if text is not None:
+            summaries[m["id"]] = text
+    metas = sorted((m for m in notes if m["id"] in summaries), key=lambda m: (m.get("created_at") or "", m["id"]))
+    held_ids = P.note_dir_ids() - set(summaries)
     held = {p: i for p, i in managed.items() if i.split("/")[0] in held_ids}
     managed = {p: i for p, i in managed.items() if p not in held}
-    metas = sorted((m for m in notes if (config.NOTES_DIR / m["id"] / "summary.md").exists()),
-                   key=lambda m: (m.get("created_at") or "", m["id"]))
     used: set[str] = set()
     # 총괄 문서·노트 전체 채팅 이름을 먼저 잡는다. 같은 이름의 사용자 파일이 있으면 " (2)"로 피한다
     index_name = _assign(INDEX_NAME, used, root, managed)
@@ -374,7 +383,7 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
 
     keep: dict[Path, str] = {}
     stats = {"notes": 0, "extracts": 0, "chats": 0, "graph_chat": False, "written": 0, "removed": 0,
-             "skipped": len(unreadable), "held": len({i.split("/")[0] for i in held.values()})}
+             "skipped": len(unreadable), "held": 0}
 
     def put(path: Path, text: str, did: str) -> None:
         # _assign이 고른 이름이라 path는 새 파일이거나 이 앱이 쓴 파일이다. 혹시 모를 경우를 위해 한 번 더 막는다
@@ -387,10 +396,16 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
     for m in metas:
         nid, name = m["id"], names[m["id"]]
         vid = P.youtube_id(m["url"]) if m.get("kind") == "video" and m.get("url") else None
-        summary = P.read_text(nid, "summary.md") or ""
+        summary = summaries[nid]
         memo = (P.read_text(nid, "memo.md") or "").strip()
-        ext_text = P.read_text(nid, "extract.md") if extract else None
-        ext_name = None
+        ext_text, ext_name = None, None
+        if extract:
+            try:
+                ext_text = P.read_text(nid, "extract.md")
+            except (OSError, UnicodeDecodeError):   # 원문을 잠깐 못 읽음: 지난번에 내보낸 원문 파일은 그대로 둔다
+                for p, i in list(managed.items()):
+                    if i == f"{nid}/extract":
+                        held[p] = managed.pop(p)
         if ext_text:
             ext_name = _assign(f"{name} (원문)", ext_used, root / EXTRACT_SUBDIR, managed)
 
@@ -480,6 +495,7 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
     if ext_dir.exists() and not any(ext_dir.iterdir()):
         ext_dir.rmdir()
 
+    stats["held"] = len({i.split("/")[0] for i in held.values()})
     files = {_rel(root, p): did for p, did in {**held, **keep}.items()}
     return {**stats, "folder": str(root), "at": datetime.now().isoformat(timespec="seconds")}, files
 
