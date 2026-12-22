@@ -357,6 +357,8 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
     notes = P.list_notes()
     summaries = {}
     for m in notes:
+        if P.swap_state(m["id"]):   # '추출부터 다시' 결과를 맞추는 중·맞추지 못함: 원문·요약이 서로 다른 판일 수 있다
+            continue
         try:
             text = P.read_text(m["id"], "summary.md")
         except (OSError, UnicodeDecodeError, KeyError):
@@ -367,6 +369,26 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
     held_ids = P.note_dir_ids() - set(summaries)
     held = {p: i for p, i in managed.items() if i.split("/")[0] in held_ids}
     managed = {p: i for p, i in managed.items() if p not in held}
+    # 원문도 먼저 다 읽어, 그대로 둘 원문 파일을 이름을 정하기 전에 확정한다. 노트를 차례로 처리하며 정하면
+    # 앞 노트(예: 제목을 B로 바꾼 A)가 뒤 노트 B의 그대로 둘 원문 파일 이름을 먼저 가져가 덮어쓴다.
+    ext_texts: dict[str, str] = {}
+    kept_ext: dict[str, str] = {}   # 원문을 못 읽어 지난번 원문 파일을 그대로 두는 노트 → 그 파일 이름
+    if extract:
+        for m in metas:
+            nid = m["id"]
+            try:
+                text = P.read_text(nid, "extract.md")
+            except (OSError, UnicodeDecodeError):
+                text = None
+            if text and text.strip():
+                ext_texts[nid] = text
+                continue
+            # 원문을 잠깐 못 읽었거나, 없거나(추출부터 다시 중 이전 원문을 옮겨 둔 순간 등), 비어 있음:
+            # 지난번에 내보낸 원문 파일은 그대로 두고 노트의 원문 링크도 그 파일을 가리킨다
+            for p, i in list(managed.items()):
+                if i == f"{nid}/extract":
+                    held[p] = managed.pop(p)
+                    kept_ext[nid] = Path(p).stem
     used: set[str] = set()
     # 총괄 문서·노트 전체 채팅 이름을 먼저 잡는다. 같은 이름의 사용자 파일이 있으면 " (2)"로 피한다
     index_name = _assign(INDEX_NAME, used, root, managed)
@@ -374,7 +396,7 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
     toolbox_name = _assign(TOOLBOX_NAME, used, root, managed)
     names = {m["id"]: _assign(safe_name(m.get("title"), m["id"]), used, root, managed) for m in metas}
     linker = _Linker(names, metas)
-    ext_used: set[str] = set()
+    ext_used = {n.lower() for n in kept_ext.values()}
     graph = P.link_graph()
     refs: dict[str, list[str]] = {}
     for l in graph["links"]:
@@ -398,20 +420,7 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
         vid = P.youtube_id(m["url"]) if m.get("kind") == "video" and m.get("url") else None
         summary = summaries[nid]
         memo = (P.read_text(nid, "memo.md") or "").strip()
-        ext_text, ext_name = None, None
-        if extract:
-            try:
-                ext_text = P.read_text(nid, "extract.md")
-            except (OSError, UnicodeDecodeError):
-                ext_text = None
-            if not (ext_text and ext_text.strip()):
-                # 원문을 잠깐 못 읽었거나, 없거나(추출부터 다시 중 이전 원문을 옮겨 둔 순간 등), 비어 있음:
-                # 지난번에 내보낸 원문 파일은 그대로 두고 노트의 원문 링크도 그 파일을 가리킨다
-                ext_text = None
-                for p, i in list(managed.items()):
-                    if i == f"{nid}/extract":
-                        held[p] = managed.pop(p)
-                        ext_name = Path(p).stem
+        ext_text, ext_name = ext_texts.get(nid), kept_ext.get(nid)
         if ext_text:
             ext_name = _assign(f"{name} (원문)", ext_used, root / EXTRACT_SUBDIR, managed)
 

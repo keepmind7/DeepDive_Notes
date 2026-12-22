@@ -258,7 +258,7 @@ def detail(nid: str):
     return {
         **meta,
         "completed_note": pipeline.completed_note_for(meta),
-        "video_id": pipeline.youtube_id(meta["url"]) if meta.get("kind") == "video" else None,
+        "video_id": pipeline.youtube_id(meta.get("url")) if meta.get("kind") == "video" else None,
         "queue_position": pipeline.queue_position(nid),
         "busy": pipeline.is_busy(nid),   # 파일엔 '처리 중'인데 실제로는 아닌(멈춘) 노트를 화면이 알아보게
         "swap": pipeline.swap_state(nid),   # '추출부터 다시' 결과를 맞추는 중(pending)·못 맞춤(broken)
@@ -287,7 +287,7 @@ def note_status(nid: str):
             return False
     return {
         **meta,
-        "video_id": pipeline.youtube_id(meta["url"]) if meta.get("kind") == "video" else None,
+        "video_id": pipeline.youtube_id(meta.get("url")) if meta.get("kind") == "video" else None,
         "queue_position": pipeline.queue_position(nid),
         "busy": pipeline.is_busy(nid),   # 파일엔 '처리 중'인데 실제로는 아닌(멈춘) 노트를 화면이 알아보게
         "swap": pipeline.swap_state(nid),   # '추출부터 다시' 결과를 맞추는 중(pending)·못 맞춤(broken)

@@ -1052,7 +1052,8 @@ async function refresh(light = false) {
   }
   renderExtras(n);
   renderChat(n);
-  if (["queued", "running", "waiting"].includes(n.status))
+  // 결과를 맞추는 중이면 상태와 상관없이 계속 확인한다 (이전 원문으로 되돌리는 경우는 상태가 이미 '완료'다)
+  if (["queued", "running", "waiting"].includes(n.status) || n.swap === "pending")
     pollTimer = setTimeout(() => refresh(true), n.progress === "download" ? 1500 : n.status === "waiting" ? 30000 : 3000);
 }
 

@@ -75,19 +75,24 @@ _SECRET_KV = re.compile(r"(?<![\w-])((?:[A-Za-z_][\w-]*?)?(?:key|token|secret|pa
                         r"(?![\"']?[<$])(\"[^\"]*\"|'[^']*'|[^\s`\"'&]+)", re.I)   # TOKEN=값, ?token=값 포함
 _SECRET_OPT = re.compile(r"(--[\w-]*(?:secret|token|api-key|apikey|password)[\w-]*)(\s*=\s*|\s+)(?![\"']?[<$])(?!-)"
                          r"(\"[^\"]*\"|'[^']*'|[^\s`\"']+)", re.I)   # --api-key 값, --api-key  "값", --token = 값
+# 따옴표 없는 값의 글자: 띄어쓰기·따옴표·쉼표·세미콜론·닫는 괄호가 나올 때까지의 ASCII 글자 ($·^·& 같은 기호 포함).
+# 기호 하나에서 끊으면 앞부분만 가리고 뒷부분이 드러난다
+_VAL = r"(?:(?![\"'`,;)}\]])[!-~])"
+_VAL_CFG = r"(?:(?![\"'`,;:)}\]<>])[!-~])"   # 아래 넓은 규칙은 ':'에서 끊는다 (key: https://… 같은 주소를 값으로 보지 않게)
 # 설정 파일·JSON·YAML 모양: API_KEY = "값", {"api_key": "값"}, password: 값. 글 속 'token: 128k' 같은 말을
 # 가리지 않도록 값이 8자 이상일 때만. 따옴표 없는 값은 숫자가 섞인 영문·기호일 때만 (process.env.X 같은 코드는 둔다)
 _SECRET_CFG = re.compile(r"(?<![\w-])([\"']?)((?:[A-Za-z_][\w-]*?)?(?:key|token|secret|password|passwd)[\w-]*)\1"
-                         r"(\s*[:=]\s*|\s+=\s*)(?![\"']?[<$])(\"[^\"\s]{8,}\"|'[^'\s]{8,}'|(?=[\w\-./+~@!#%*?]*\d)[\w\-./+~@!#%*?]{8,})",
+                         rf"(\s*[:=]\s*|\s+=\s*)(?![\"']?[<$])(\"[^\"\s]{{8,}}\"|'[^'\s]{{8,}}'|(?={_VAL_CFG}*\d){_VAL_CFG}{{8,}})",
                          re.I | re.A)
 # 이름만으로 비밀값이 분명한 항목 (password·secret·api_key·access_token 등, DB_PASSWORD·OPENAI_API_KEY 같은 앞말 포함):
-# 위의 길이·숫자 조건 없이 가린다. 따옴표 안이면 띄어쓴 값도. 'token'·'key'만 들어간 이름(max_tokens 등)은 위 규칙을 따른다.
-# 코드의 타입·환경변수 읽기(api_key: str, = process.env.X, = None)는 값이 아니라서 둔다
+# 위의 길이·숫자 조건 없이 값 전체를 가린다 (한 글자여도). 따옴표 안이면 띄어쓴 값도. 'token'·'key'만 들어간 이름(max_tokens 등)은
+# 위 규칙을 따른다. 코드의 타입·환경변수 읽기(api_key: str, = process.env.X, = None)와 자리표시(<…>, $VAR, ${…}, {{…}},
+# [여기에 입력], (선택))는 값이 아니라서 둔다. 한글 설명(password: 비밀번호를 넣으세요)도 ASCII가 아니라 그대로 남는다
 _SECRET_NAMED = re.compile(
     r"(?<![\w-])([\"']?)((?:[A-Za-z][\w-]*?[_-])?(?:password|passwd|secret|client[_-]?secret|api[_-]?key"
     r"|access[_-]?token|auth[_-]?token|refresh[_-]?token|bearer[_-]?token|private[_-]?key))\1(\s*[:=]\s*)"
-    r"(?![\"']?[<$])(?!(?:process\.env|os\.environ|os\.getenv|getenv|env\.|none|null|true|false|str|int|bool|string"
-    r"|required|optional)\b)(\"[^\"\n]+\"|'[^'\n]+'|[\w\-./+~@!#%*?]{4,})", re.I | re.A)
+    r"(?![\"']?[<${(\[])(?!(?:process\.env|os\.environ|os\.getenv|getenv|env\.|none|null|true|false|str|int|bool|string"
+    rf"|required|optional)\b)(\"[^\"\n]+\"|'[^'\n]+'|{_VAL}+)", re.I | re.A)
 _SECRET_HDR = re.compile(r"((?:authorization|x-api-key|api-key|x-[\w-]*token)\s*:\s*)(?:(bearer|basic|token)\s+)?"
                          r"(?![<$])([^\s`\"']+)", re.I)
 
@@ -109,8 +114,8 @@ def _redact(line: str) -> str:
     if not _SECRET_HINT.search(line):
         return line
     line = _SECRET_KV.sub(lambda m: f"{m.group(1)}={SECRET_MARK}", line)
+    line = _SECRET_NAMED.sub(_masked_cfg, line)   # 이름이 분명한 쪽 먼저: 넓은 규칙이 값의 앞부분만 가리면 뒷부분이 남는다
     line = _SECRET_CFG.sub(_masked_cfg, line)
-    line = _SECRET_NAMED.sub(_masked_cfg, line)
     line = _SECRET_OPT.sub(lambda m: f"{m.group(1)}{m.group(2)}{SECRET_MARK}", line)
     line = _SECRET_RAW.sub(SECRET_MARK, line)
     return _SECRET_HDR.sub(lambda m: f"{m.group(1)}{m.group(2) + ' ' if m.group(2) else ''}{SECRET_MARK}", line)
