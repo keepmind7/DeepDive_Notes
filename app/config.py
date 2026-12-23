@@ -67,9 +67,11 @@ AGY_FILE_MAX_MB = float(os.environ.get("AGY_FILE_MAX_MB", "95"))
 # 남은 사용량이 이 비율(%) 이하이면 작업을 시작하지 않고 초기화 시각까지 대기
 LIMIT_PAUSE_PCT = float(os.environ.get("LIMIT_PAUSE_PCT", "3"))
 
-# YouTube가 연속 요청을 봇으로 보고 막으면(봇 확인·403·429) 이만큼(분) 기다렸다 자동으로 다시 시도, 최대 횟수
+# YouTube가 막으면(봇 확인·403·429) 이만큼(분) 기다렸다 자동으로 다시 시도, 최대 횟수
 YT_BLOCK_WAIT_MIN = float(os.environ.get("YT_BLOCK_WAIT_MIN", "20"))
 YT_BLOCK_RETRIES = int(os.environ.get("YT_BLOCK_RETRIES", "3"))
+# 영상 파일을 받다가 처음 403으로 거부되면 이만큼(초)만 기다렸다 다시 해 본다 (보통 금방 풀림). 그다음부터는 위의 분 단위
+YT_403_FIRST_WAIT_SEC = float(os.environ.get("YT_403_FIRST_WAIT_SEC", "90"))
 # 영상·글을 받는 도중 연결이 끊기면(WinError 10054 등) 이만큼(분) 기다렸다 자동으로 다시 시도, 최대 횟수
 NET_RETRY_WAIT_MIN = float(os.environ.get("NET_RETRY_WAIT_MIN", "2"))
 NET_RETRIES = int(os.environ.get("NET_RETRIES", "3"))

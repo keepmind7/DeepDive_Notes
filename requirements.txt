@@ -10,5 +10,6 @@ certifi>=2026.10.19   # 신뢰가 철회된 인증서 제거 (GHSA-6q48-6c7w-9gw
 anyio>=4.14.2         # GHSA-82r6-8w77-94w6
 idna>=3.15            # 긴 도메인 이름 처리 자원 과다 사용 (GHSA-65pc-fj4g-8rjx)
 # yt-dlp는 유튜브 변경을 따라가려면 자주 올려야 하므로 상한을 두지 않는다
-# (다운로드가 갑자기 실패하면: py -m pip install --user -U yt-dlp)
-yt-dlp>=2026.11.23
+# [default]: YouTube 영상 주소 풀이 스크립트(yt-dlp-ejs, Node.js로 실행)를 함께 설치. yt-dlp-ejs는 yt-dlp 판마다
+# 맞는 판이 정해져 있어, 올릴 때도 [default]를 붙인다: py -m pip install --user -U "yt-dlp[default]"
+yt-dlp[default]>=2026.12.12

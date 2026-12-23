@@ -226,7 +226,8 @@ def create(body: UrlIn):
     except pipeline.Duplicate as e:
         m = e.meta
         raise HTTPException(409, {"message": str(e),
-                                  "existing": {"id": m["id"], "title": m.get("title"), "status": m.get("status")}})
+                                  "existing": {"id": m["id"], "title": pipeline._title_of(m), "status": m.get("status"),
+                                               "swap": e.swap}})
 
 
 @app.post("/api/notes/text")
@@ -253,7 +254,9 @@ def weekly_report(body: ReportIn):
 
 @app.get("/api/notes/{nid}")
 def detail(nid: str):
-    meta = _get(nid)
+    with pipeline.swap_lock:   # 노트 정보·상태·요약·원문이 한 판이 되게 ('추출부터 다시'의 바꾸기와 겹치지 않게) 함께 읽는다
+        meta = _get(nid)
+        swap, summary, extract = pipeline.read_pair(nid)
     memo = (pipeline.read_text(nid, "memo.md") or "").rstrip()
     return {
         **meta,
@@ -261,9 +264,9 @@ def detail(nid: str):
         "video_id": pipeline.youtube_id(meta.get("url")) if meta.get("kind") == "video" else None,
         "queue_position": pipeline.queue_position(nid),
         "busy": pipeline.is_busy(nid),   # 파일엔 '처리 중'인데 실제로는 아닌(멈춘) 노트를 화면이 알아보게
-        "swap": pipeline.swap_state(nid),   # '추출부터 다시' 결과를 맞추는 중(pending)·못 맞춤(broken)
-        "summary": pipeline.read_text(nid, "summary.md"),
-        "extract": pipeline.read_text(nid, "extract.md"),
+        "swap": swap,   # '추출부터 다시' 결과를 맞추는 중(pending)·못 맞춤(broken)
+        "summary": summary,
+        "extract": extract,
         "chat": pipeline.read_chat(nid),
         "memo": memo or None,
         "memo_version": pipeline.memo_version(memo),
@@ -475,7 +478,11 @@ def trash_empty():
 
 @app.post("/api/notes/{nid}/retry")
 def retry(nid: str):
-    _get_idle(nid)
+    # 깨진 표시 파일 노트의 '추출부터 다시'가 (YouTube 차단·한도 등으로) 기다리는 중이면 '지금 다시 시도'로 이어 간다.
+    # 기다리는 중일 때만: 깨진 노트가 처리되는 건 사용자가 누른 '추출부터 다시'뿐이고, 그때 남은 extract.next.md를
+    # 지우고 시작하므로 그 뒤의 파일만 있다. (깨지기 전의 덜 만든 extract.next.md로 요약하면 안 된다)
+    meta = _get(nid)
+    _get_idle(nid, reextracting=meta.get("status") == "waiting" and bool(meta.get("reextracting")))
     # 직접 누른 다시 시도는 YouTube 차단 자동 재시도 횟수를 처음부터 다시 센다 (스케줄러의 재시도는 이어서 셈)
     return pipeline.retry(nid, **dict.fromkeys(pipeline.RETRY_COUNTERS))
 

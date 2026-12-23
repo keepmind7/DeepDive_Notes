@@ -12,6 +12,7 @@ import re
 import threading
 
 from . import config, pipeline as P
+from .redact import redact_text
 
 USER_FILE = "_toolbox.json"
 STATUSES = ("", "써 볼 것", "쓰는 중", "써 봄", "안 맞음")
@@ -68,64 +69,6 @@ _PLUGIN = re.compile(r"(?:install|add)\s+([\w.][\w.-]*)(?:@|\s+(?:--marketplace|
 _MARKET_FIRST = re.compile(r"codex plugin add\s+(?:--marketplace|-m)[ =]+([\w.-]+)\s+([\w.][\w.-]*)")
 _REPO_ARG = re.compile(r"(?:npx skills add|codex plugin marketplace add)\s+"
                        r"([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9_.-]+)(?=@|\s|$)")
-# 설치 명령·설명 줄에 들어 있는 키·토큰 값. 창고 화면·Obsidian 문서·설치 요청문(Claude·Codex 모두)에
-# 원래 값이 남지 않도록 노트에서 읽을 때 바로 가린다. 이미 자리표시(<…>, $VAR)인 값은 그대로 둔다.
-SECRET_MARK = "<YOUR_VALUE>"   # 설치 명령은 ASCII 글자까지만 잡으므로 자리표시도 ASCII로
-_SECRET_KV = re.compile(r"(?<![\w-])((?:[A-Za-z_][\w-]*?)?(?:key|token|secret|password|passwd)[\w-]*)="
-                        r"(?![\"']?[<$])(\"[^\"]*\"|'[^']*'|[^\s`\"'&]+)", re.I)   # TOKEN=값, ?token=값 포함
-_SECRET_OPT = re.compile(r"(--[\w-]*(?:secret|token|api-key|apikey|password)[\w-]*)(\s*=\s*|\s+)(?![\"']?[<$])(?!-)"
-                         r"(\"[^\"]*\"|'[^']*'|[^\s`\"']+)", re.I)   # --api-key 값, --api-key  "값", --token = 값
-# 따옴표 없는 값의 글자: 띄어쓰기·따옴표·쉼표·세미콜론·닫는 괄호가 나올 때까지의 ASCII 글자 ($·^·& 같은 기호 포함).
-# 기호 하나에서 끊으면 앞부분만 가리고 뒷부분이 드러난다
-_VAL = r"(?:(?![\"'`,;)}\]])[!-~])"
-_VAL_CFG = r"(?:(?![\"'`,;:)}\]<>])[!-~])"   # 아래 넓은 규칙은 ':'에서 끊는다 (key: https://… 같은 주소를 값으로 보지 않게)
-# 설정 파일·JSON·YAML 모양: API_KEY = "값", {"api_key": "값"}, password: 값. 글 속 'token: 128k' 같은 말을
-# 가리지 않도록 값이 8자 이상일 때만. 따옴표 없는 값은 숫자가 섞인 영문·기호일 때만 (process.env.X 같은 코드는 둔다)
-_SECRET_CFG = re.compile(r"(?<![\w-])([\"']?)((?:[A-Za-z_][\w-]*?)?(?:key|token|secret|password|passwd)[\w-]*)\1"
-                         rf"(\s*[:=]\s*|\s+=\s*)(?![\"']?[<$])(\"[^\"\s]{{8,}}\"|'[^'\s]{{8,}}'|(?={_VAL_CFG}*\d){_VAL_CFG}{{8,}})",
-                         re.I | re.A)
-# 이름만으로 비밀값이 분명한 항목 (password·secret·api_key·access_token 등, DB_PASSWORD·OPENAI_API_KEY 같은 앞말 포함):
-# 위의 길이·숫자 조건 없이 값 전체를 가린다 (한 글자여도). 따옴표 안이면 띄어쓴 값도. 'token'·'key'만 들어간 이름(max_tokens 등)은
-# 위 규칙을 따른다. 코드의 타입·환경변수 읽기(api_key: str, = process.env.X, = None)와 자리표시(<…>, $VAR, ${…}, {{…}},
-# [여기에 입력], (선택))는 값이 아니라서 둔다. 한글 설명(password: 비밀번호를 넣으세요)도 ASCII가 아니라 그대로 남는다
-_SECRET_NAMED = re.compile(
-    r"(?<![\w-])([\"']?)((?:[A-Za-z][\w-]*?[_-])?(?:password|passwd|secret|client[_-]?secret|api[_-]?key"
-    r"|access[_-]?token|auth[_-]?token|refresh[_-]?token|bearer[_-]?token|private[_-]?key))\1(\s*[:=]\s*)"
-    r"(?![\"']?[<${(\[])(?!(?:process\.env|os\.environ|os\.getenv|getenv|env\.|none|null|true|false|str|int|bool|string"
-    rf"|required|optional)\b)(\"[^\"\n]+\"|'[^'\n]+'|{_VAL}+)", re.I | re.A)
-_SECRET_HDR = re.compile(r"((?:authorization|x-api-key|api-key|x-[\w-]*token)\s*:\s*)(?:(bearer|basic|token)\s+)?"
-                         r"(?![<$])([^\s`\"']+)", re.I)
-
-
-# 이름 없이 값만 적힌 흔한 키 모양 (메모에 붙여 넣은 키 등): OpenAI·Anthropic sk-, GitHub ghp_·github_pat_,
-# Slack xoxb-, AWS AKIA, Google AIza
-_SECRET_RAW = re.compile(r"(?<![\w-])(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abpors]-[\w-]{10,}"
-                         r"|AKIA[0-9A-Z]{16}|AIza[\w-]{30,})")
-_SECRET_HINT = re.compile(r"key|token|secret|passw|auth|sk-|gh[pousr]_|github_pat_|xox|AKIA|AIza", re.I)   # 이 낱말이 없는 줄(대부분)은 바로 넘긴다
-
-
-def _masked_cfg(m: re.Match) -> str:
-    """이름·구분자는 두고 값만 가린다. 값이 따옴표 안이었으면 따옴표도 남긴다 ({"api_key": "<YOUR_VALUE>"}가 JSON으로 남게)."""
-    q = m.group(4)[0] if m.group(4)[0] in "\"'" else ""
-    return f"{m.group(1)}{m.group(2)}{m.group(1)}{m.group(3)}{q}{SECRET_MARK}{q}"
-
-
-def _redact(line: str) -> str:
-    if not _SECRET_HINT.search(line):
-        return line
-    line = _SECRET_KV.sub(lambda m: f"{m.group(1)}={SECRET_MARK}", line)
-    line = _SECRET_NAMED.sub(_masked_cfg, line)   # 이름이 분명한 쪽 먼저: 넓은 규칙이 값의 앞부분만 가리면 뒷부분이 남는다
-    line = _SECRET_CFG.sub(_masked_cfg, line)
-    line = _SECRET_OPT.sub(lambda m: f"{m.group(1)}{m.group(2)}{SECRET_MARK}", line)
-    line = _SECRET_RAW.sub(SECRET_MARK, line)
-    return _SECRET_HDR.sub(lambda m: f"{m.group(1)}{m.group(2) + ' ' if m.group(2) else ''}{SECRET_MARK}", line)
-
-
-def redact_text(text: str) -> str:
-    """내보내는 글 전체를 마지막으로 한 번 더 훑는다 (노트 제목·설명 등 명령 밖에 들어간 값까지)."""
-    return "\n".join(_redact(line) for line in text.split("\n"))
-
-
 _MCP_NAME = re.compile(r"(?:claude|codex) mcp add\s+(?:-{1,2}[\w-]+(?:[ =](?!-)[^\s]+)?\s+)*([\w.][\w.-]*)")
 _ASK = re.compile(r"(?:https?://)?github\.com/\S+?[^\n]*?설치해\s?(?:줘|주세요)")   # Claude에게 '<주소> 설치해 줘'
 _LINKED = r"\[([^\]\n]{1,80})\]\(\s*{url}/?\s*\)\s*(?:[—–]|-{1,2}|:)\s*(.+)"   # [이름](주소) — 설명
@@ -172,7 +115,7 @@ def _scan(text: str) -> tuple[dict, list[tuple[str, tuple[str, ...], str]]]:
         if raw.lstrip().startswith("```"):
             in_code = not in_code
             continue
-        line = _redact(raw.strip())
+        line = redact_text(raw.strip())   # 키·토큰 값이 창고 화면·문서·요청문 어디에도 남지 않게 읽을 때 바로 가린다
         # 같은 줄이 '하는 일'과 출처에도 쓰이므로 원문을 창고에 담기 전에 옵션 값을 뺀다.
         if "codex mcp add" in line and re.search(r"\s--(?:env|oauth-client-secret)[ =]", line):
             server = _MCP_NAME.search(line)
@@ -250,8 +193,9 @@ def collect() -> list[dict]:
     """모든 완료 노트(묶음·리포트 제외)의 요약에서 도구를 모은다. 많이 나온 순 → 최근 순.
     돌려받은 목록은 복사본이라 고쳐도 된다."""
     notes = []
+    held = {d.name for d in P.unfinished_swaps()}   # '추출부터 다시' 결과를 맞추지 못한 노트의 요약은 어느 판인지 몰라 뺀다 (맞추면 다시 나온다)
     for m in P.list_notes():
-        if m.get("kind") == "bundle" or m.get("status") != "done":
+        if m.get("kind") == "bundle" or m.get("status") != "done" or m["id"] in held:
             continue
         text = P._read_cached(config.NOTES_DIR / m["id"] / "summary.md")
         if text:
@@ -449,7 +393,7 @@ def markdown(names: dict[str, str], items: list[dict] | None = None) -> str | No
             if it["desc"]:
                 out.append(f"- {it['desc']}")
             if it["memo"]:
-                out.append("- 내 메모: " + _redact(it["memo"].strip()).replace("\n", "\n  "))
+                out.append("- 내 메모: " + redact_text(it["memo"].strip()).replace("\n", "\n  "))
             srcs = [f"[[{names[s['id']]}]]" for s in it["sources"] if s["id"] in names]
             if srcs:
                 out.append("- 나온 노트: " + " · ".join(srcs))
@@ -553,7 +497,7 @@ def install_prompt(keys: list[str], target: str = "claude", items: list[dict] | 
             if desc:
                 out.append(f"- 하는 일: {desc}")
             if it["memo"]:
-                out.append("- 내 메모: " + _redact(it["memo"].strip()).replace("\n", " / "))
+                out.append("- 내 메모: " + redact_text(it["memo"].strip()).replace("\n", " / "))
             titles = [s["title"] for s in it["sources"][:2]]
             if titles:
                 out.append("- 소개된 영상: " + " · ".join(f"「{t}」" for t in titles))

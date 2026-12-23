@@ -355,31 +355,37 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
     # 요약을 잠깐 못 읽은 노트(파일이 잠김 등)도 마찬가지: 노트 폴더가 남아 있는데 이번에 내보내지 못한 노트는
     # 모두 보호한다. 지우는 것은 지운 노트·바뀐 제목·끈 선택지의 파일뿐이다.
     notes = P.list_notes()
-    summaries = {}
+    summaries, ext_read = {}, {}
     for m in notes:
-        if P.swap_state(m["id"]):   # '추출부터 다시' 결과를 맞추는 중·맞추지 못함: 원문·요약이 서로 다른 판일 수 있다
-            continue
-        try:
-            text = P.read_text(m["id"], "summary.md")
-        except (OSError, UnicodeDecodeError, KeyError):
-            text = None
-        if text and text.strip():   # 빈 요약(잠깐 비었거나 덜 써짐)으로 지난번에 내보낸 노트를 덮어쓰지 않는다
+        # 한 노트의 요약과 원문은 '추출부터 다시'의 바꾸기와 겹치지 않게 잠금 안에서 함께 읽는다.
+        # (요약만 먼저 다 읽고 원문을 나중에 읽으면, 그사이 바꾸기가 끝난 노트는 이전 요약과 새 원문이 짝지어진다)
+        with P.swap_lock:
+            if P.swap_state(m["id"]):   # '추출부터 다시' 결과를 맞추는 중·맞추지 못함: 원문·요약이 서로 다른 판일 수 있다
+                continue
+            try:
+                text = P.read_text(m["id"], "summary.md")
+            except (OSError, UnicodeDecodeError, KeyError):
+                text = None
+            if not (text and text.strip()):   # 빈 요약(잠깐 비었거나 덜 써짐)으로 지난번에 내보낸 노트를 덮어쓰지 않는다
+                continue
             summaries[m["id"]] = text
+            if extract:
+                try:
+                    ext_read[m["id"]] = P.read_text(m["id"], "extract.md")
+                except (OSError, UnicodeDecodeError, KeyError):
+                    ext_read[m["id"]] = None
     metas = sorted((m for m in notes if m["id"] in summaries), key=lambda m: (m.get("created_at") or "", m["id"]))
     held_ids = P.note_dir_ids() - set(summaries)
     held = {p: i for p, i in managed.items() if i.split("/")[0] in held_ids}
     managed = {p: i for p, i in managed.items() if p not in held}
-    # 원문도 먼저 다 읽어, 그대로 둘 원문 파일을 이름을 정하기 전에 확정한다. 노트를 차례로 처리하며 정하면
+    # 그대로 둘 원문 파일은 이름을 정하기 전에 확정한다. 노트를 차례로 처리하며 정하면
     # 앞 노트(예: 제목을 B로 바꾼 A)가 뒤 노트 B의 그대로 둘 원문 파일 이름을 먼저 가져가 덮어쓴다.
     ext_texts: dict[str, str] = {}
     kept_ext: dict[str, str] = {}   # 원문을 못 읽어 지난번 원문 파일을 그대로 두는 노트 → 그 파일 이름
     if extract:
         for m in metas:
             nid = m["id"]
-            try:
-                text = P.read_text(nid, "extract.md")
-            except (OSError, UnicodeDecodeError):
-                text = None
+            text = ext_read.get(nid)
             if text and text.strip():
                 ext_texts[nid] = text
                 continue

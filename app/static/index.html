@@ -532,6 +532,15 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// 제목·날짜가 깨진 노트 하나 때문에 목록·상세·검색·그래프가 통째로 멈추지 않게 한다. 노트를 받는 곳(목록·상세·그래프·
+// 휴지통)에서 fixNote로 한 번 바로잡고, 화면에는 titleOf·dateOf로 보인다: 제목이 없으면 노트 id, 날짜가 깨졌으면 '날짜 모름'
+const titleOf = (n) => (typeof n?.title === "string" && n.title.trim() ? n.title : "") || n?.id || "제목 없음";
+const dateOf = (v, from = 0, to = 10) => typeof v === "string" && /^\d{4}-\d\d-\d\d/.test(v) ? v.slice(from, to).replace("T", " ") : "날짜 모름";
+const fixNote = (n) => {
+  n.title = titleOf(n);
+  if ("tags" in n) n.tags = Array.isArray(n.tags) ? n.tags.filter((t) => typeof t === "string") : [];
+  return n;
+};
 const pad2 = (n) => String(n).padStart(2, "0");
 const fmtSec = (s) => { s = Math.max(0, Math.round(s)); return s < 60 ? `${s}초` : `${Math.floor(s / 60)}분 ${s % 60}초`; };
 const fmtWhen = (iso) => { const d = new Date(iso); return isNaN(d) ? iso : `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
@@ -584,10 +593,11 @@ const noteVid = (n) => n?.video_id || null;   // 서버가 영상 노트에만 �
 const kindIcon = (n) => n.kind === "bundle" && n.preset === "weekly" ? "📊" : KIND_ICON[n.kind] || "📰";
 
 function noteItem(n) {
-  const selectable = n.status === "done" && n.kind !== "bundle";
+  const selectable = n.status === "done" && n.kind !== "bundle" && !n.swap;
   const cls = [n.completed_note ? "duplicate" : n.status, n.id === current && !selectMode ? "active" : "", selectMode && !selectable ? "disabled" : ""].join(" ");
-  const when = n.created_at.slice(5, 16).replace("T", " ");
-  const label = n.completed_note ? "이미 분석함 · " : n.status === "done" ? "" : n.status === "waiting" && n.retry_at
+  const when = dateOf(n.created_at, 5, 16);
+  const label = n.completed_note ? "이미 분석함 · " : n.status === "done" && n.swap
+    ? (n.swap === "broken" ? "결과를 맞추지 못함 · " : "결과 맞추는 중 · ") : n.status === "done" ? "" : n.status === "waiting" && n.retry_at
     ? `${WAIT_KIND[n.stage]?.short || "한도 대기"} (${fmtWhen(n.retry_at)} 재시도) · ` : `${STATUS_LABEL[n.status] || n.status} · `;
   return `<button class="item ${cls}" data-id="${n.id}">
     ${selectMode ? `<input type="checkbox" class="cb" tabindex="-1" ${selected.has(n.id) ? "checked" : ""} ${selectable ? "" : "disabled"}>` : ""}
@@ -612,7 +622,7 @@ async function loadList() {
   const params = new URLSearchParams(), q = searchQ, tag = searchTag, seq = ++listSeq;
   if (q) params.set("q", q);
   if (tag) params.set("tag", tag);
-  const notes = await api(`/api/notes?${params}`);
+  const notes = (await api(`/api/notes?${params}`)).map(fixNote);
   // 검색어를 빨리 바꾸거나 지우면 앞 요청이 늦게 올 수 있다: 마지막 요청의 결과만 쓴다.
   // (안 그러면 검색창은 비었는데 옛 검색 결과가 전체 목록·태그 목록을 덮는다)
   if (seq !== listSeq) return;
@@ -634,7 +644,9 @@ function renderList(notes = lastNotes) {
       ["⏳ 대기", notes.filter((n) => ["queued", "waiting"].includes(n.status)).reverse()],   // 먼저 넣은 것부터
       ["⚠️ 실패", notes.filter((n) => n.status === "error" && !n.completed_note)],
       ["이미 분석한 콘텐츠", notes.filter((n) => n.completed_note)],
-      ["✅ 분석 완료", notes.filter((n) => n.status === "done")],
+      // '추출부터 다시'의 원문·요약 바꾸기가 덜 끝난 노트: 원문과 요약이 다른 판일 수 있어 '분석 완료'와 따로 보인다
+      ["🔄 결과 맞추는 중", notes.filter((n) => n.status === "done" && n.swap)],
+      ["✅ 분석 완료", notes.filter((n) => n.status === "done" && !n.swap)],
     ].filter(([, list]) => list.length);
   }
   setList(notes.length
@@ -784,7 +796,7 @@ function renderQuick() {
   qo.idx = Math.min(qo.idx, Math.max(0, qo.items.length - 1));
   $("qoList").innerHTML = qo.items.length ? qo.items.map((it, i) => `<div class="qoi ${i === qo.idx ? "on" : ""}" data-i="${i}">
       <span class="qt">${it.cmd ? esc(it.title) : `${kindIcon(it)} ${esc(it.title)}`}</span>
-      <span class="qs">${it.cmd ? "명령" : [(it.tags || []).map((t) => "#" + esc(t)).join(" "), it.created_at.slice(5, 10).replace("-", "/")].filter(Boolean).join(" · ")}</span>
+      <span class="qs">${it.cmd ? "명령" : [(it.tags || []).map((t) => "#" + esc(t)).join(" "), dateOf(it.created_at, 5, 10).replace("-", "/")].filter(Boolean).join(" · ")}</span>
     </div>`).join("") : `<div class="empty">찾는 노트가 없습니다.</div>`;
   $("qoList").querySelector(".on")?.scrollIntoView({ block: "nearest" });
 }
@@ -905,14 +917,14 @@ $("urlForm").addEventListener("submit", async (e) => {
           const ex = err.detail.existing;
           if (urls.length === 1) {
             // 취소·Esc는 언제나 '아무것도 안 함'. 새로 분석(다운로드·사용량 소모)은 명시적으로 한 번 더 확인한다.
-            const prompt = ex.status === "done" ? "완료된 노트를 열까요?" : "등록된 노트를 열까요?";
-            if (confirm(`${err.detail.message}\n"${ex.title}"\n\n${prompt}`)) { await open(ex.id); }
+            const prompt = ex.status === "done" && !ex.swap ? "완료된 노트를 열까요?" : "등록된 노트를 열까요?";
+            if (confirm(`${err.detail.message}\n"${titleOf(ex)}"\n\n${prompt}`)) { await open(ex.id); }
             else if (confirm("그래도 새로 분석할까요?\n\n새 노트를 만들고 처음부터 다시 분석합니다 (영상은 다시 내려받고 구독 사용량을 씁니다).")) {
               try {
                 created.push(await api("/api/notes", { method: "POST", body: JSON.stringify({ url, video_height: height, force: true }) }));
               } catch (err2) { errors.push(`${url}: ${err2.message}`); }
             }
-          } else dups.push(`${ex.status === "done" ? "이미 분석함" : "이미 등록됨"} · ${ex.title}`);
+          } else dups.push(`${ex.swap === "broken" ? "이미 등록됨 (원문·요약을 다시 맞춰야 함)" : ex.status === "done" && !ex.swap ? "이미 분석함" : "이미 등록됨"} · ${titleOf(ex)}`);
         } else errors.push(`${url}: ${err.message}`);
       }
     }
@@ -1015,13 +1027,14 @@ function showLoadError(err) {
 // light: 진행 상황 주기 확인에서만 true (채팅 답변 뒤·메모 완료 뒤 등은 늘 전체를 받는다)
 async function fetchNote(id, light) {
   const prev = noteData?.id === id ? noteData : null;
-  if (!light || !prev || !["queued", "running", "waiting"].includes(prev.status)) return api(`/api/notes/${id}`);
-  const st = await api(`/api/notes/${id}/status`);
+  const full = async () => fixNote(await api(`/api/notes/${id}`));
+  if (!light || !prev || !["queued", "running", "waiting"].includes(prev.status)) return full();
+  const st = fixNote(await api(`/api/notes/${id}/status`));
   const same = st.status === prev.status && st.stage === prev.stage && st.title === prev.title
     && st.has_summary === !!prev.summary && st.has_extract === !!prev.extract && st.memo_version === prev.memo_version
     && st.swap === prev.swap
     && JSON.stringify(st.tags || []) === JSON.stringify(prev.tags || []);
-  if (!same) return api(`/api/notes/${id}`);
+  if (!same) return full();
   const { has_summary: _s, has_extract: _e, ...rest } = st;
   return { ...prev, ...rest };
 }
@@ -1044,9 +1057,10 @@ async function refresh(light = false) {
   noteData = n;
   setSwitching(false);
   const key = JSON.stringify([n.status, n.stage, n.stage_detail, n.title, n.error, n.queue_position, n.retry_at,
-    n.summarized_at, n.tags, n.steps, !!n.summary, !!n.extract, n.download, n.completed_note, n.busy, n.swap]);
+    n.summarized_at, n.tags, n.steps, !!n.summary, !!n.extract, n.download, n.completed_note, n.busy, !!n.reextracting, n.swap]);
   if (key !== lastRender) {
-    const listChanged = !lastRender || JSON.parse(lastRender)[0] !== n.status || JSON.parse(lastRender)[3] !== n.title;
+    const was = lastRender && JSON.parse(lastRender);
+    const listChanged = !was || was[0] !== n.status || was[3] !== n.title || (was.at(-1) ?? null) !== (n.swap ?? null);
     renderNote(n); lastRender = key; tickProgress();
     if (listChanged) loadList();   // 목록은 상태·제목이 바뀔 때만 (그 밖에는 10초 주기 갱신)
   }
@@ -1068,7 +1082,7 @@ function renderNote(n) {
     n.channel && `채널 ${esc(n.channel)}`,
     n.duration && `길이 ${Math.floor(n.duration / 60)}분 ${n.duration % 60}초`,
     n.summarized_at && presetLabel(n.preset) && `요약 관점: ${esc(presetLabel(n.preset))}`,
-    `등록 ${n.created_at.replace("T", " ")}`,
+    `등록 ${dateOf(n.created_at, 0, 19)}`,
     ...(n.tags || []).map((t) => `<span class="chip">#${esc(t)}</span>`),
     `<button class="btn ghost xs" data-act="tags" title="태그 직접 고치기 (다시 요약해도 유지됩니다)">🏷 ${n.tags?.length ? "태그 수정" : "태그 추가"}</button>`,
   ].filter(Boolean).map((b) => `<span>${b}</span>`).join("");
@@ -1079,11 +1093,14 @@ function renderNote(n) {
       }).join(" · ")}</div>` : "";
 
   let status = "";
+  // 표시 파일이 깨진 노트가 '추출부터 다시'를 하는 중인지. 파일엔 '처리 중'인데 실제로는 아니면(서버가 꺼져 끊김) 하는 중이 아니다
+  const redoing = ["queued", "running"].includes(n.status) ? n.busy !== false : n.status === "waiting" && !!n.reextracting;
   if (n.swap === "pending") {
     // '추출부터 다시'의 새 원문·요약 바꾸기가 덜 끝남 (파일이 잠겨 기다리는 중): 멈춘 작업이 아니니 다시 시도를 보이지 않는다
     status = `<div class="status"><div class="spinner"></div><div class="body"><strong>🔄 이전 '추출부터 다시' 결과를 맞추는 중입니다</strong>
       <div class="detail" style="margin:4px 0 0">파일 잠금이 풀리면 자동으로 끝납니다. 그 전까지 아래 원문과 요약은 서로 다른 판일 수 있습니다.</div></div></div>`;
-  } else if (n.swap === "broken") {
+  } else if (n.swap === "broken" && !redoing) {
+    // 다시 추출하는 중이면 아래의 평소 진행 표시를 보인다. 아니면 상태가 무엇이든 '추출부터 다시'만 안내한다 ('다시 시도'는 서버가 막는다)
     status = `<div class="status error"><strong>'추출부터 다시' 결과를 맞추지 못했습니다</strong>
       <div class="detail" style="margin:4px 0 0">진행 기록 파일이 깨져 어느 단계였는지 알 수 없어, 파일을 건드리지 않고 그대로 두었습니다.
       '추출부터 다시'를 누르면 원문과 요약을 처음부터 새로 만들어 짝을 맞춥니다.</div>
@@ -1091,7 +1108,7 @@ function renderNote(n) {
       <button class="btn ghost sm danger" data-act="delete">삭제</button></div></div>`;
   } else if (n.completed_note) {
     status = `<div class="status duplicate"><strong>이미 분석한 콘텐츠입니다.</strong>
-      <span>${esc(n.completed_note.title)}</span>
+      <span>${esc(titleOf(n.completed_note))}</span>
       <button class="btn sm" data-open="${esc(n.completed_note.id)}">완료된 노트 열기</button>
       <details><summary>이번 시도의 실패 사유</summary><pre>${esc(n.error)}</pre>
       <button class="btn ghost sm" data-act="retry">다시 시도</button></details></div>`;
@@ -1330,12 +1347,13 @@ async function renderTrash() {
     const d = Math.ceil((new Date(iso).getTime() + r.days * 86400000 - Date.now()) / 86400000);
     return d > 0 ? ` · ${d}일 뒤 완전히 삭제` : " · 다음 서버 시작 때 완전히 삭제";
   };
+  r.notes.forEach(fixNote);
   $("trashInfo").textContent = r.days > 0 ? `지운 노트는 ${r.days}일이 지나면 완전히 지워집니다. 그 전에는 메모·채팅까지 그대로 복구할 수 있습니다.`
     : "지운 노트는 직접 비울 때까지 남아 있습니다.";
   $("trashEmptyBtn").hidden = !r.notes.length;
   $("trashBody").innerHTML = r.notes.length ? r.notes.map((n) => `<div class="trow">${kindIcon(n)}
       <div class="tti"><b title="${esc(n.title)}">${esc(n.title)}</b>
-        <small>${n.deleted_at ? `지운 때 ${fmtWhen(n.deleted_at)}` : ""}${n.created_at ? ` · 등록 ${esc(n.created_at.slice(0, 10))}` : ""}${left(n.deleted_at)}</small></div>
+        <small>${n.deleted_at ? `지운 때 ${fmtWhen(n.deleted_at)}` : ""}${n.created_at ? ` · 등록 ${esc(dateOf(n.created_at))}` : ""}${left(n.deleted_at)}</small></div>
       <button class="btn ghost xs" data-restore="${esc(n.id)}">↩ 복구</button>
       <button class="btn ghost xs danger" data-purge="${esc(n.id)}" data-title="${esc(n.title)}">완전히 삭제</button></div>`).join("")
     : `<div class="empty">휴지통이 비어 있습니다.</div>`;
@@ -1890,7 +1908,7 @@ function memoCardHtml(n) {
 function linksCardHtml(L) {
   if (!L) return "";
   const via = { memo: "메모 링크", bundle: "묶음", ref: "설명·댓글 링크" };
-  const row = (x, extra) => `<a class="lrow" data-open="${x.id}">${kindIcon(x)} <span>${esc(x.title)}</span><em>${extra}</em></a>`;
+  const row = (x, extra) => `<a class="lrow" data-open="${x.id}">${kindIcon(x)} <span>${esc(titleOf(x))}</span><em>${extra}</em></a>`;
   const sec = (title, list, extra) => list.length
     ? `<div class="lsec"><h4>${title}<span>${list.length}</span></h4>${list.map((x) => row(x, extra(x))).join("")}</div>` : "";
   const body = sec("↩ 이 노트를 가리키는 노트 (백링크)", L.back, (x) => via[x.via])
@@ -1913,7 +1931,7 @@ function ytLinksCardHtml(n) {
   const noteBtn = (l) => {
     if (!l.note) return `<button class="btn ghost xs" data-act="mklink" data-url="${esc(l.url)}" title="이 링크의 내용을 새 노트로 만듭니다 (유튜브면 영상 분석)">＋ 노트로 만들기</button>`;
     const st = l.note.status === "done" ? "📄 노트 열기" : l.note.status === "error" ? "⚠️ 노트(실패)" : "⏳ 노트(처리 중)";
-    return `<a class="btn ghost xs" data-open="${l.note.id}" title="${esc(l.note.title)}">${st}</a>`;
+    return `<a class="btn ghost xs" data-open="${l.note.id}" title="${esc(titleOf(l.note))}">${st}</a>`;
   };
   const rows = L.map((l) => `<div class="xrow"><div class="xt">
       <a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.text || hostOf(l.url))}</a>
@@ -2195,6 +2213,7 @@ async function showGraph(focusId = current) {
   try {
     const [g] = await Promise.all([api("/api/graph"), loadD3()]);
     if (location.hash !== "#graph") return;    // 기다리는 사이 다른 화면으로 이동
+    g.nodes.forEach(fixNote);
     graphData = g;
     drawGraph();
   } catch (err) {
@@ -2266,7 +2285,7 @@ function drawGraph() {
     node.classed("hl", (n) => near.has(n.id));
     link.classed("hl", (l) => l.source.id === d.id || l.target.id === d.id);
     const kindLabel = d.type === "tag" ? `태그 · 노트 ${d.count}개`
-      : `${kindIcon(d)} ${d.type === "bundle" ? "묶음·리포트 노트" : "노트"} · ${d.created_at.slice(0, 10)}`
+      : `${kindIcon(d)} ${d.type === "bundle" ? "묶음·리포트 노트" : "노트"} · ${dateOf(d.created_at)}`
         + (d.status !== "done" ? ` · ${STATUS_LABEL[d.status] || d.status}` : "");
     tip.innerHTML = `<b>${esc(d.type === "tag" ? "#" + d.title : d.title)}</b><div>${esc(kindLabel)}</div>`
       + (d.tags?.length ? `<div>${d.tags.map((t) => "#" + esc(t)).join(" ")}</div>` : "")
@@ -2361,7 +2380,7 @@ function peekGraphNode(id) {
   svg.selectAll(".gl").classed("hl", false);
 }
 const srcHtml = (list) => list?.length
-  ? `<div class="msrc">참고한 노트 ${list.length}개: ${list.map((s) => `<a class="wl" data-open="${esc(s.id)}" data-src="${esc(s.id)}">${esc(s.title)}</a>`).join("")}</div>`
+  ? `<div class="msrc">참고한 노트 ${list.length}개: ${list.map((s) => `<a class="wl" data-open="${esc(s.id)}" data-src="${esc(s.id)}">${esc(titleOf(s))}</a>`).join("")}</div>`
   : "";
 const graphChatView = () => ({ id: "graph", kind: "graph", extract: true, chat: graphChat });
 const chatTarget = () => current || (inGraph ? "graph" : null);
@@ -2415,19 +2434,24 @@ const pendingHtml = (s) => `<div class="msg assistant pending" id="pending">${pe
 
 // 답변이 실패·중단된 질문은 노트별로 기억해 둔다 (다른 노트를 보다가 실패해도 돌아왔을 때 보이도록)
 const chatErrors = {};
+const Q_HINT = $("q").placeholder;
 
 function renderChat(n) {
-  const ready = !!n.extract, s = streams[n.id], fail = chatErrors[n.id];
+  // '추출부터 다시' 결과를 맞추지 못한 노트는 원문·요약이 서로 다른 판일 수 있어 질문을 받지 않는다 (서버도 거절한다)
+  const ready = !!n.extract && !n.swap, s = streams[n.id], fail = chatErrors[n.id];
+  const why = n.swap === "broken" ? "원문과 요약을 맞추지 못한 노트라 지금은 질문할 수 없습니다. '추출부터 다시'를 하면 질문할 수 있습니다."
+    : n.swap ? "원문과 요약을 맞추는 중입니다. 끝나면 질문할 수 있습니다." : "분석이 끝나면 질문할 수 있습니다.";
   $("q").disabled = !ready;
-  $("sendBtn").disabled = !ready;
+  $("q").placeholder = ready || !n.swap ? Q_HINT : why;
+  $("sendBtn").disabled = !ready && !s;   // 답변 중이면 '중단'은 언제나 누를 수 있게
   $("sendBtn").textContent = s ? "■ 중단" : "전송";
   $("sendBtn").title = s ? "답변 작성을 멈춥니다" : "";
-  const key = `${n.id}:${n.chat.length}:${s ? "s" : ""}:${fail ? fail.at : ""}`;
+  const key = `${n.id}:${n.chat.length}:${s ? "s" : ""}:${fail ? fail.at : ""}:${ready ? "" : why}`;
   if ($("msgs").dataset.key === key) return;    // 바뀐 게 없으면 다시 그리지 않음 (스트리밍 중 덮어쓰기 방지)
   $("msgs").dataset.key = key;
   chatLog = n.chat.slice();
   if (!n.chat.length && !s && !fail) {
-    $("msgs").innerHTML = `<div class="hint">${!ready ? "분석이 끝나면 질문할 수 있습니다."
+    $("msgs").innerHTML = `<div class="hint">${!ready ? why
       : n.kind === "graph" ? "저장한 노트 전체에서 관련 노트를 찾아 답합니다. 답에 쓴 노트는 그래프에 테두리로 표시됩니다.<br>예: 지금까지 본 AI 에이전트 관련 내용 정리해줘 / 프롬프트 작성 팁이 나온 노트는?"
       : n.kind === "bundle" ? "예: 공통으로 강조하는 트렌드는? / 서로 다른 주장을 표로 비교해줘" : "예: 핵심 주장의 근거가 뭐야? / 언급된 도구들을 정리해줘"}</div>`;
     return;
@@ -2596,7 +2620,7 @@ function offerDesktopNotify() {
 async function pollList() {
   try {
     if (!selectMode) await loadList();
-    if (searchQ || searchTag || selectMode) { allNotes = await api("/api/notes"); watchJobs(allNotes); }
+    if (searchQ || searchTag || selectMode) { allNotes = (await api("/api/notes")).map(fixNote); watchJobs(allNotes); }
     if (noteData?.id === current && noteData?.status === "error") {
       const row = allNotes.find((n) => n.id === current);
       if (row && JSON.stringify(row.completed_note || null) !== JSON.stringify(noteData.completed_note || null)) await refresh();

@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse
 
 from . import config
 from .clis import _run, kill_tree, run_agy, run_claude, stream_claude
+from .redact import redact_text
 
 NOTE_ID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
 
@@ -82,8 +83,10 @@ class NotCancellable(Exception):
 
 class Duplicate(Exception):
     def __init__(self, meta: dict):
-        super().__init__("이미 분석한 콘텐츠입니다." if meta["status"] == "done" else "이미 등록된 콘텐츠입니다.")
-        self.meta = meta
+        self.meta, self.swap = meta, swap_state(meta["id"])
+        super().__init__({"pending": "이미 등록된 콘텐츠이며, '추출부터 다시' 결과를 맞추는 중입니다.",
+                          "broken": "이미 등록된 콘텐츠이며, 원문과 요약을 다시 맞춰야 합니다 (노트를 열어 '추출부터 다시')."}.get(self.swap)
+                         or ("이미 분석한 콘텐츠입니다." if meta["status"] == "done" else "이미 등록된 콘텐츠입니다."))
 
 
 class Aborted(Exception):
@@ -161,7 +164,7 @@ def update_meta(nid: str, **fields) -> dict:
             fields.pop("tags", None)   # 사용자가 고친 태그도 다시 요약할 때 덮어쓰지 않음
         meta.update(fields, updated_at=_now())
         _write_atomic(path, json.dumps(meta, ensure_ascii=False, indent=2))
-        return meta
+        return _clean_meta(meta)
 
 
 _text_cache: dict[Path, tuple[int, int, str]] = {}
@@ -226,7 +229,20 @@ def _meta_ok(meta, nid: str) -> bool:
 
 
 _TEXT_FIELDS = ("title", "url", "source", "channel", "created_at", "updated_at", "summarized_at", "reextracted_at",
-                "preset", "error", "stage", "stage_detail", "stage_started_at")
+                "preset", "error", "stage", "stage_detail", "stage_started_at", "deleted_at")
+_DATE_FIELDS = ("created_at", "updated_at", "summarized_at", "reextracted_at", "deleted_at")
+
+
+_TZ_TAIL = re.compile(r"\d(?:Z|[+-]\d\d:?\d\d)$")
+
+
+def _local_time(iso) -> datetime | None:
+    """시각 글자 → 이 PC 시각 (시간대 없이). 시각이 아니면 None."""
+    try:
+        t = datetime.fromisoformat(iso)
+        return t.astimezone().replace(tzinfo=None) if t.tzinfo else t
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
 
 
 def _clean_meta(meta: dict) -> dict:
@@ -238,7 +254,18 @@ def _clean_meta(meta: dict) -> dict:
         if k in meta and meta[k] is not None and not isinstance(meta[k], str):
             meta[k] = None
     if meta.get("title") is None:
-        meta.pop("title", None)
+        meta["title"] = str(meta.get("id") or "")
+    for k in _DATE_FIELDS:   # 시간대가 붙은 시각(…+09:00, …Z)은 앱이 쓰는 이 PC 시각으로 (안 그러면 서로 견줄 때 오류)
+        if meta.get(k) and _TZ_TAIL.search(meta[k]):
+            t = _local_time(meta[k])
+            meta[k] = t.isoformat(timespec="seconds") if t else meta[k]
+    for k in RETRY_COUNTERS:   # 자동 재시도 횟수가 깨졌으면 처음부터 센다
+        v = meta.get(k)
+        if v is not None and (type(v) is not int or v < 0):
+            meta[k] = 0
+    if "retry_log" in meta:
+        v = meta["retry_log"]
+        meta["retry_log"] = [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
     for k in ("tags", "note_ids", "steps"):
         v = meta.get(k)
         if k in meta and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
@@ -316,7 +343,11 @@ def canonical_key(url: str) -> str:
     return f"{host}{u.path.rstrip('/') or '/'}" + (f"?{urlencode(q)}" if q else "")
 
 
-_URL_RANK = {"done": 2, "error": 0}   # 나머지(대기·처리 중·한도 대기)는 1
+def _url_rank(meta: dict) -> int:
+    """완료 2 > 대기·처리 중·한도 대기 1 > 실패 0. '추출부터 다시' 결과를 맞추지 못한 노트는 완료로 치지 않는다."""
+    if meta["status"] == "error":
+        return 0
+    return 2 if meta["status"] == "done" and not swap_state(meta["id"]) else 1
 
 
 def _notes_by_url(metas: list[dict], include_errors: bool = False) -> dict[str, dict]:
@@ -328,7 +359,7 @@ def _notes_by_url(metas: list[dict], include_errors: bool = False) -> dict[str, 
             continue
         key = canonical_key(meta["url"])
         existing = by_url.get(key)
-        if existing is None or _URL_RANK.get(meta["status"], 1) > _URL_RANK.get(existing["status"], 1):
+        if existing is None or _url_rank(meta) > _url_rank(existing):
             by_url[key] = meta
     return by_url
 
@@ -341,8 +372,8 @@ def completed_note_for(meta: dict, by_url: dict[str, dict] | None = None) -> dic
     if meta["status"] != "error" or not meta.get("url"):
         return None
     match = find_duplicate(meta["url"]) if by_url is None else by_url.get(canonical_key(meta["url"]))
-    if match and match["status"] == "done":
-        return {"id": match["id"], "title": match["title"]}
+    if match and match["status"] == "done" and not swap_state(match["id"]):
+        return {"id": match["id"], "title": _title_of(match)}
     return None
 
 
@@ -442,11 +473,12 @@ def create_bundle(note_ids: list[str], preset: str = "compare", title: str = "")
     for nid in note_ids:
         try:
             m = read_meta(nid)
-            extract = read_text(nid, "extract.md")
+            swap, summary, extract = read_pair(nid)
         except (KeyError, FileNotFoundError):
             continue  # 그사이 삭제된 노트
-        if m.get("kind") != "bundle" and extract:
-            notes.append((m, extract, read_text(nid, "summary.md")))
+        # 바꾸기가 덜 끝난 노트는 원문과 요약이 서로 다른 판일 수 있어 묶지 않는다
+        if m.get("kind") != "bundle" and extract and not swap:
+            notes.append((m, extract, summary))
     if len(notes) < p["min_notes"]:
         raise UserError(f"묶을 수 있는 완료된 노트가 부족합니다 (최소 {p['min_notes']}개)")
     use_extract = not p["use_summaries"] and sum(len(e) for _, e, _ in notes) <= config.BUNDLE_MAX_CHARS
@@ -455,9 +487,9 @@ def create_bundle(note_ids: list[str], preset: str = "compare", title: str = "")
         # 영상 설명란·댓글(강의 광고 등이 섞임)은 비교·리포트 원문에서 뺀다
         body = re.sub(r"^# .*\n", "", strip_video_extras(extract) if use_extract else (summary or extract),
                       count=1).strip()
-        parts.append(f"## [{i}] {m['title']}\n\n- 출처: {m.get('url') or m.get('source') or ''}\n"
-                     f"- 등록: {m['created_at'][:10]}\n\n{body}")
-    first = notes[0][0]["title"]
+        parts.append(f"## [{i}] {_title_of(m)}\n\n- 출처: {m.get('url') or m.get('source') or ''}\n"
+                     f"- 등록: {_day_of(m)}\n\n{body}")
+    first = _title_of(notes[0][0])
     title = title or f"{p['label']}: {first[:30]}" + (f" 외 {len(notes) - 1}개" if len(notes) > 1 else "")
     doc = (f"# {title}\n\n- 묶은 노트: {len(notes)}개 ({'각 노트의 원문 추출본' if use_extract else '각 노트의 요약본'})"
            "\n\n---\n\n" + "\n\n---\n\n".join(parts) + "\n")
@@ -474,12 +506,26 @@ def create_weekly_report(days: int = 7) -> dict:
     # summarized_at이 없는 예전 버전 노트는 등록일로 대신한다.
     metas = [m for m in list_notes()
              if m.get("status") == "done" and m.get("kind") != "bundle"
-             and datetime.fromisoformat(m.get("summarized_at") or m["created_at"]) >= since]
+             and (_finished_at(m) or since) > since and not swap_state(m["id"])]
     if not metas:
         raise UserError(f"최근 {days}일 동안 완료된 노트가 없습니다")
     metas.reverse()  # 오래된 것부터
     title = f"트렌드 리포트 ({since:%m/%d}~{datetime.now():%m/%d}, {len(metas)}개)"
     return create_bundle([m["id"] for m in metas], preset="weekly", title=title)
+
+
+def _title_of(m: dict) -> str:
+    """노트 정보의 제목이 깨져 빠진 노트(_clean_meta)는 id로 대신한다."""
+    return m.get("title") or m["id"]
+
+
+def _day_of(m: dict) -> str:
+    return (m.get("created_at") or "")[:10] or "날짜 모름"
+
+
+def _finished_at(m: dict) -> datetime | None:
+    """요약이 끝난 시각 (예전 노트는 등록일). 둘 다 깨진 노트는 None."""
+    return _local_time(m.get("summarized_at")) or _local_time(m.get("created_at"))
 
 
 def _first_line(text: str, n: int) -> str:
@@ -520,6 +566,24 @@ EXTRACT_NEXT = "extract.next.md"   # '추출부터 다시' 중의 새 추출본 
 EXTRACT_PREV = "extract.prev.md"   # 새 추출본·요약으로 바꾸는 짧은 동안 이전 추출본을 두는 곳
 SUMMARY_NEXT = "summary.next.md"   # 바꾸기 직전에 새 요약을 옆에 준비해 두는 곳
 SWAP_MARK = "reextract.swap"       # 바꾸는 단계(바꾸는 중·되돌리는 중·정리 중)를 적어 둔다: 꺼졌다 켜지면 이어서 맞춘다
+# 원문·요약을 바꾸는 동안(_swap_in_reextract 등)은 이 잠금을 잡는다. 한 노트의 요약과 원문을 함께 읽는 쪽
+# (Obsidian 내보내기·노트 전체 채팅)도 이 잠금 안에서 표시 파일 확인과 두 파일 읽기를 한꺼번에 한다:
+# 그렇지 않으면 요약을 읽고 원문을 읽는 사이에 바꾸기가 끝나 이전 요약과 새 원문이 짝지어진다.
+swap_lock = threading.RLock()
+
+
+def _holding_swap_lock(fn):
+    def wrapped(*args, **kwargs):
+        with swap_lock:
+            return fn(*args, **kwargs)
+    wrapped.__name__, wrapped.__doc__ = fn.__name__, fn.__doc__
+    return wrapped
+
+
+@_holding_swap_lock
+def read_pair(nid: str) -> tuple[str | None, str | None, str | None]:
+    """(바꾸기 상태, 요약, 원문)을 한꺼번에 읽는다: 읽는 사이에 바꾸기가 끝나 이전 원문과 새 요약이 섞이지 않게."""
+    return swap_state(nid), read_text(nid, "summary.md"), read_text(nid, "extract.md")
 
 
 def _extract_file(nid: str, meta: dict) -> Path:
@@ -558,7 +622,7 @@ def resummarize(nid: str, preset: str) -> dict:
         raise UserError("이 요약 관점은 묶음 노트에서만 쓸 수 있습니다")
     if not read_text(nid, "extract.md"):
         raise UserError("추출본이 없어 다시 요약할 수 없습니다")
-    return retry(nid, preset=preset, refresh_extras=None, **_drop_reextract(nid))
+    return retry(nid, preset=preset, refresh_extras=None, **_drop_reextract(nid), **dict.fromkeys(RETRY_COUNTERS))
 
 
 def refresh_video_extras(nid: str) -> dict:
@@ -569,7 +633,7 @@ def refresh_video_extras(nid: str) -> dict:
         raise UserError("유튜브 영상 노트에서만 쓸 수 있습니다")
     if not read_text(nid, "extract.md"):
         raise UserError("추출본이 아직 없습니다. 처리가 끝난 뒤에 해 주세요")
-    return retry(nid, refresh_extras=True, **_drop_reextract(nid))
+    return retry(nid, refresh_extras=True, **_drop_reextract(nid), **dict.fromkeys(RETRY_COUNTERS))
 
 
 def reextract(nid: str, video_height: int | None = None) -> dict:
@@ -597,7 +661,9 @@ def reextract(nid: str, video_height: int | None = None) -> dict:
     has_old = broken or (d / "extract.md").exists()
     if not has_old:   # 이전 추출본이 없으면 바꿀 것도 없으니 바로 extract.md에 만든다
         (d / "summary.md").unlink(missing_ok=True)
-    return retry(nid, reextracting=True if has_old else None, refresh_extras=None, **extra)
+    # 직접 시작한 새 추출이라 지난 작업의 자동 재시도 횟수는 처음부터 센다
+    return retry(nid, reextracting=True if has_old else None, refresh_extras=None, **extra,
+                 **dict.fromkeys(RETRY_COUNTERS))
 
 
 def _unlink_quietly(path: Path) -> None:
@@ -779,8 +845,10 @@ def list_trash() -> list[dict]:
         if not NOTE_ID_RE.match(d.name):
             continue
         try:
-            m = _load(d / "meta.json")
-        except (OSError, json.JSONDecodeError):
+            m = _clean_meta(_load(d / "meta.json"))
+        except (OSError, ValueError):   # ValueError: JSON이나 글자 인코딩이 깨짐
+            m = None
+        if not isinstance(m, dict) or m.get("id") != d.name:   # 정보가 깨졌어도 목록에는 보이고 완전히 지울 수 있게
             m = {"id": d.name, "title": d.name, "kind": "text"}
         out.append({k: m.get(k) for k in ("id", "title", "kind", "preset", "tags", "url", "source",
                                          "created_at", "deleted_at", "status")})
@@ -824,11 +892,9 @@ def empty_trash(older_than_days: float | None = None) -> dict:
     n = 0
     for m in list_trash():
         if cutoff is not None:
-            try:
-                if datetime.fromisoformat(m.get("deleted_at") or "") > cutoff:
-                    continue
-            except ValueError:
-                continue   # 지운 시각을 모르면 자동으로는 지우지 않는다
+            at = _local_time(m.get("deleted_at"))
+            if at is None or at > cutoff:   # 지운 시각을 모르면 자동으로는 지우지 않는다
+                continue
         shutil.rmtree(_trash_dir() / m["id"], ignore_errors=True)
         n += 1
     return {"purged": n}
@@ -1084,6 +1150,12 @@ def _retry_sleep(n: int) -> float:
     return min(3 * (n + 1), 30)
 
 
+# YouTube는 영상 주소를 풀려면 JavaScript를 실행해야 한다 (yt-dlp 2025.11부터 외부 실행기 필요, 없으면 일부 형식이 빠지고
+# 경고). 이 PC에 이미 있는 Node.js를 쓴다. 풀이 스크립트는 pip 패키지 yt-dlp-ejs(yt-dlp[default]에 포함)에서 읽고,
+# GitHub에서 받아 오는 설정(remote_components)은 켜지 않는다. Node가 없으면 yt-dlp가 경고만 하고 전처럼 받는다.
+_YTDLP_JS = {"js_runtimes": {"node": {}}}
+
+
 def _download_video(url: str, d: Path, nid: str, height: int) -> tuple[dict, Path, Path | None]:
     import imageio_ffmpeg
     import yt_dlp
@@ -1112,6 +1184,7 @@ def _download_video(url: str, d: Path, nid: str, height: int) -> tuple[dict, Pat
         "fragment_retries": 10,
         "retry_sleep_functions": {"http": _retry_sleep, "fragment": _retry_sleep},
         "socket_timeout": 30,
+        **_YTDLP_JS,
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -1394,7 +1467,7 @@ MAX_EXTRA_LINKS = 40
 
 
 def _brief_error(e: Exception) -> str:
-    return re.sub(r"\x1b\[[0-9;]*m", "", f"{e}" or type(e).__name__).strip()[:300]
+    return redact_text(re.sub(r"\x1b\[[0-9;]*m", "", f"{e}" or type(e).__name__).strip())[:300]
 
 
 def _plain_md(text: str) -> str:
@@ -1456,7 +1529,7 @@ def _fetch_video_extras(url: str) -> dict:
     고정 댓글과 채널 주인이 쓴 댓글(최대 3개)만 고른다. 댓글 읽기가 막혀도 설명은 가져온다."""
     import yt_dlp
 
-    base = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True, "socket_timeout": 30}
+    base = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True, "socket_timeout": 30, **_YTDLP_JS}
     n = str(max(1, config.VIDEO_COMMENTS))
     comment_opts = {"getcomments": True,
                     "extractor_args": {"youtube": {"comment_sort": ["top"], "max_comments": [n, n, "0", "0"]}}}
@@ -1937,6 +2010,7 @@ def process(nid: str) -> None:
     _cleanup_temp(d)   # 추출 중에 못 지운 영상·이미지 임시 파일 정리
 
 
+@_holding_swap_lock
 def _swap_in_reextract(d: Path, new_extract: Path, summary: str, record: dict) -> None:
     """'추출부터 다시'의 새 추출본과 새 요약을 둘 다 바꾸거나, 하나라도 실패하면 둘 다 이전 것으로 둔다.
     한쪽만 바뀌면 화면의 요약과 채팅이 근거로 쓰는 원문이 서로 달라진다.
@@ -1962,6 +2036,7 @@ def _swap_in_reextract(d: Path, new_extract: Path, summary: str, record: dict) -
         raise
 
 
+@_holding_swap_lock
 def _overwrite_broken_pair(d: Path, new_extract: Path, summary: str) -> None:
     """표시 파일이 깨진 노트에 새로 만든 원문·요약을 넣는다. 깨진 표시와 이전 원문 백업은 완료를 기록한 뒤
     _finish_swap이 지운다: 그 전에 실패하거나 꺼지면 표시가 깨진 채 남아 계속 '맞추지 못했습니다'로 보이고
@@ -1975,6 +2050,7 @@ def _write_mark(d: Path, step: str, record: dict | None = None) -> None:
     _write_atomic(d / SWAP_MARK, json.dumps({"step": step, **(record or {})}, ensure_ascii=False))
 
 
+@_holding_swap_lock
 def _roll_back_swap(d: Path, had: bool = True) -> None:
     """새 요약·추출본을 치우고 이전 추출본으로 되돌린다. 먼저 표시를 '되돌리는 중'으로 바꾸므로, 그 뒤 어디서
     꺼지거나 실패해도 다시 켤 때 이전 것으로 마저 되돌린다. 표시조차 못 바꾸면 아무것도 건드리지 않는다
@@ -1990,6 +2066,7 @@ def _roll_back_swap(d: Path, had: bool = True) -> None:
         traceback.print_exc()   # 표시가 남아 있으니 스케줄러·다음 시작 때 다시 되돌린다
 
 
+@_holding_swap_lock
 def _finish_swap(d: Path) -> None:
     """완료를 기록한 뒤 이전 추출본과 표시를 지운다. 못 지우면 '정리 중' 표시가 남고 나중에 다시 지운다."""
     try:
@@ -2034,6 +2111,7 @@ def swap_state(nid: str) -> str | None:
     return "broken" if mark["step"] == "unknown" else "pending"
 
 
+@_holding_swap_lock
 def _recover_reextract(d: Path, meta: dict) -> bool:
     """덜 끝난 새 추출본·요약 바꾸기를 표시 파일의 단계에 맞춰 한쪽으로 맞춘다 (_swap_in_reextract 참고).
     서버를 켤 때, 작업을 시작하기 전, 스케줄러가 부른다. 파일이 잠겨 있으면 OSError를 올려 보낸다
@@ -2130,9 +2208,14 @@ def _limit_reset_at(nid: str, meta: dict, fresh: bool = False) -> str | None:
     return max(resets, key=_ts) if resets else None
 
 
+def _error_text(msg: str) -> str:
+    """노트에 남길 오류 글. 오류에 든 주소의 토큰·인증 정보는 가린다 (자른 뒤에 가리면 잘린 값이 남을 수 있어 먼저 가린다)."""
+    return redact_text(msg)[:2000]
+
+
 def _wait_for_reset(nid: str, reset_at: str, error: str | None = None) -> None:
     retry_at = datetime.fromtimestamp(_ts(reset_at) + 60).isoformat(timespec="seconds")
-    update_meta(nid, status="waiting", stage=LIMIT, progress=None, retry_at=retry_at, error=error)
+    update_meta(nid, status="waiting", stage=LIMIT, progress=None, retry_at=retry_at, error=error and _error_text(error))
 
 
 def _scheduler() -> None:
@@ -2173,15 +2256,25 @@ def _settle_orphans(metas: list[dict]) -> None:
     global _orphan_seen
     if _shutting_down.is_set():
         return
-    swapping = {d.name for d in unfinished_swaps()}   # 바꾸기가 덜 끝난 노트는 _settle_swaps가 맞춘 뒤 다시 넣는다
+    # 바꾸기가 덜 끝난 노트는 _settle_swaps가 맞춘 뒤 다시 넣는다. 표시가 깨진 노트는 저절로 맞춰지지 않으니 여기서 정리해
+    # 화면이 '추출부터 다시'를 안내하게 한다
+    swapping = {d.name for d in unfinished_swaps() if swap_state(d.name) != "broken"}
     now = {m["id"] for m in metas if m.get("status") in ("queued", "running") and not is_busy(m["id"])
            and m["id"] not in swapping}
     for nid in now & _orphan_seen:
+        msg = _unsaved_fail.get(nid) or ("처리가 중간에 끊겼습니다. "
+                                         + ("'추출부터 다시'를 눌러 주세요." if swap_state(nid) == "broken" else "다시 시도해 주세요."))
         try:
-            _fail(nid, _unsaved_fail.get(nid) or "처리가 중간에 끊겼습니다. 다시 시도해 주세요.")
+            try:
+                _fail(nid, msg)
+            except (OSError, KeyError):
+                raise
+            except Exception:   # noqa: BLE001 — 오류를 분류하다 실패해도(노트 정보가 깨짐 등) 실패 기록은 남겨 '처리 중'에서 벗어난다
+                traceback.print_exc()
+                _record_failure(nid, msg)
             _unsaved_fail.pop(nid, None)
             now.discard(nid)
-        except Exception:   # noqa: BLE001 — 이번에도 못 쓰면 다음 차례에 다시
+        except Exception:   # noqa: BLE001 — 파일이 잠겨 못 쓰면 다음 차례에 다시
             traceback.print_exc()
     _orphan_seen = now
 
@@ -2246,17 +2339,37 @@ def _work_one(nid: str) -> None:
             traceback.print_exc()
 
 
-# yt-dlp 다운로드가 YouTube에 막힌 경우. 영상을 여러 개 연달아 받으면 YouTube가 이 PC를 봇으로 보고
-# 잠시 막는데("Sign in to confirm you're not a bot"·403·429), 보통 시간이 지나면 풀린다.
-# 연령 제한("Sign in to confirm your age")·비공개 영상처럼 기다려도 안 풀리는 오류는 넣지 않는다.
+# yt-dlp 다운로드가 YouTube에 막힌 경우: 봇 확인("Sign in to confirm you're not a bot")·요청 과다(429)·거부(403).
+# 보통 시간이 지나면 풀린다. 연령 제한("Sign in to confirm your age")·비공개 영상처럼 기다려도 안 풀리는 오류는 넣지 않는다.
 _YT_BLOCK = re.compile(r"not a bot|HTTP Error 403|HTTP Error 429|Too Many Requests", re.I)
-_YT_BLOCK_HINT = ("YouTube가 이 PC의 연속 요청을 봇으로 보고 막았습니다. 보통 시간이 지나면 풀리니 잠시 뒤 '다시 시도'를 누르세요. "
-                  "계속 막히면 yt-dlp를 최신으로 올리세요: py -m pip install --user -U yt-dlp")
+# 영상 정보는 받았는데 영상 파일을 받다가 거부된 403. 12-22 실제 사례: 13:35에 거부, 2~3분 뒤 같은 PC에서 같은 영상이
+# 정상으로 받아짐 → 첫 번째는 짧게 기다렸다 다시 해 본다 (그다음부터는 다른 차단과 같이 길게)
+_YT_VIDEO_403 = re.compile(r"unable to download video data: HTTP Error 403", re.I)
+_YT_UPDATE = "계속 막히면 yt-dlp를 최신으로 올리세요: py -m pip install --user -U \"yt-dlp[default]\""
+
+
+def _yt_block_hint(msg: str) -> str:
+    """403만으로는 봇 차단이라고 단정할 수 없어, 오류에 적힌 대로만 안내한다."""
+    if re.search(r"not a bot", msg, re.I):
+        why = "YouTube가 이 PC의 요청을 자동 요청(봇)으로 보고 로그인 확인을 요구했습니다."
+    elif re.search(r"HTTP Error 429|Too Many Requests", msg, re.I):
+        why = "YouTube가 요청이 너무 많다며 잠시 막았습니다 (HTTP 429)."
+    elif _YT_VIDEO_403.search(msg):
+        why = "YouTube가 영상 파일 받기를 일시적으로 거부했습니다 (HTTP 403)."
+    else:
+        why = "YouTube가 요청을 거부했습니다 (HTTP 403)."
+    return f"{why} 보통 시간이 지나면 풀립니다. {_YT_UPDATE}"
 
 
 def _is_youtube_block(meta: dict, msg: str) -> bool:
     return (meta.get("kind") == "video" and "youtu" in (meta.get("url") or "")
             and "DownloadError" in msg and bool(_YT_BLOCK.search(msg)))
+
+
+def _yt_block_wait(msg: str, tries: int) -> float:
+    if tries == 0 and _YT_VIDEO_403.search(msg) and not re.search(r"not a bot|HTTP Error 429|Too Many Requests", msg, re.I):
+        return config.YT_403_FIRST_WAIT_SEC
+    return config.YT_BLOCK_WAIT_MIN * 60
 
 
 # 받는 도중 연결이 끊긴 경우 (WinError 10054 "원격 호스트에 의해 강제로 끊겼습니다", 응답 없음 등).
@@ -2275,26 +2388,40 @@ def _is_net_drop(meta: dict, msg: str) -> bool:
                 and _NET_DROP.search(msg))
 
 
-# 기다리면 풀리는 오류: 판별, 대기 단계 이름, 안내, 대기(분)·최대 횟수 설정 이름, 횟수를 세는 meta 필드
+# 기다리면 풀리는 오류: 판별, 대기 단계 이름, 안내(오류 → 글), 대기(오류, 지난 횟수 → 초), 최대 횟수 설정 이름, 횟수를 세는 meta 필드
 _AUTO_RETRY = (
-    (_is_youtube_block, YT_BLOCKED, _YT_BLOCK_HINT, "YT_BLOCK_WAIT_MIN", "YT_BLOCK_RETRIES", "yt_block_retries"),
-    (_is_net_drop, NET_DROPPED, _NET_DROP_HINT, "NET_RETRY_WAIT_MIN", "NET_RETRIES", "net_retries"),
+    (_is_youtube_block, YT_BLOCKED, _yt_block_hint, _yt_block_wait, "YT_BLOCK_RETRIES", "yt_block_retries"),
+    (_is_net_drop, NET_DROPPED, lambda msg: _NET_DROP_HINT, lambda msg, tries: config.NET_RETRY_WAIT_MIN * 60,
+     "NET_RETRIES", "net_retries"),
 )
-RETRY_COUNTERS = tuple(r[-1] for r in _AUTO_RETRY)   # 직접 누른 '다시 시도'는 이 횟수들을 처음부터 센다
+# 사용자가 직접 시작한 작업(다시 시도·추출부터 다시·다시 요약·설명 다시 가져오기)은 이 횟수들을 처음부터 센다.
+# 스케줄러의 자동 재시도만 이어서 센다
+RETRY_COUNTERS = tuple(r[-1] for r in _AUTO_RETRY)
+RETRY_LOG_MAX = 10   # meta.retry_log에 남기는 최근 자동 재시도 기록 수
+
+
+def _retry_log(meta: dict, kind: str, msg: str, wait_sec: float | None) -> list[dict]:
+    """자동 재시도 기록 (나중에 오래 걸린 이유를 볼 수 있게): 시각, 종류, 대기(초, 포기했으면 None), 오류 첫 줄."""
+    line = redact_text(next((l for l in msg.splitlines() if l.strip()), ""))[:300]
+    return [*(meta.get("retry_log") or []), {"at": _now(), "kind": kind, "wait_sec": wait_sec and int(wait_sec), "error": line}][-RETRY_LOG_MAX:]
 
 
 def _auto_retry(nid: str, meta: dict, msg: str) -> str | None:
     """기다리면 풀리는 오류면 정해진 시간 뒤 자동으로 다시 시도하도록 대기시키고 None.
     횟수를 다 썼으면 안내를 붙인 실패 메시지, 해당 없으면 msg 그대로."""
-    for match, stage, hint, wait_key, tries_key, counter in _AUTO_RETRY:
+    for match, stage, hint_of, wait_of, tries_key, counter in _AUTO_RETRY:
         if not match(meta, msg):
             continue
-        tries = int(meta.get(counter) or 0)
-        if tries >= getattr(config, tries_key):
-            return f"{hint}\n\n{msg}"
-        retry_at = (datetime.now() + timedelta(minutes=getattr(config, wait_key))).isoformat(timespec="seconds")
+        tries, most = meta.get(counter) or 0, getattr(config, tries_key)   # 깨진 횟수는 _clean_meta가 0으로
+        hint = hint_of(msg)
+        if tries >= most:
+            update_meta(nid, retry_log=_retry_log(meta, counter, msg, None))
+            return f"{hint} (자동 재시도 {most}회를 모두 했습니다)\n\n{msg}"
+        wait = wait_of(msg, tries)
+        retry_at = (datetime.now() + timedelta(seconds=wait)).isoformat(timespec="seconds")
         update_meta(nid, status="waiting", stage=stage, progress=None, stage_detail=None, retry_at=retry_at,
-                    error=f"{hint}\n\n{msg}"[:2000], **{counter: tries + 1})
+                    error=_error_text(f"{hint} (자동 재시도 {tries + 1}/{most}회)\n\n{msg}"), **{counter: tries + 1},
+                    retry_log=_retry_log(meta, counter, msg, wait))
         return None
     return msg
 
@@ -2310,15 +2437,20 @@ def _fail(nid: str, msg: str) -> None:
         # 죽은 URL·파일 크기 초과 같은 일반 오류도 사용량이 적을 때 몇 시간 뒤 헛되이 다시 시도된다)
         reset_at = _limit_reset_at(nid, meta, fresh=True) if _LIMIT_HINT.search(msg) else None
         if reset_at:
-            _wait_for_reset(nid, reset_at, error=msg[:2000])
+            _wait_for_reset(nid, reset_at, error=msg)
             return
-        # 다시 요약하다 실패한 경우 기존 요약이 있으면 완료 상태로 두고 오류만 알린다
-        # ('추출부터 다시'가 실패한 경우도 이전 추출본·요약을 그대로 보여 준다)
-        done = (note_dir(nid) / "summary.md").exists()
-        update_meta(nid, status="done" if done else "error", stage=DONE if done else FAILED,
-                    error=msg[:2000], progress=None, stage_detail=None, **(_drop_reextract(nid) if done else {}))
+        _record_failure(nid, msg)
     except KeyError:
         pass
+
+
+def _record_failure(nid: str, msg: str) -> None:
+    """다시 요약하다 실패한 경우 기존 요약이 있으면 완료 상태로 두고 오류만 알린다
+    ('추출부터 다시'가 실패한 경우도 이전 추출본·요약을 그대로 보여 준다)."""
+    done = (note_dir(nid) / "summary.md").exists()
+    update_meta(nid, status="done" if done else "error", stage=DONE if done else FAILED,
+                error=_error_text(msg), progress=None, stage_detail=None, retry_at=None,
+                **(_drop_reextract(nid) if done else {}))
 
 
 class AlreadyRunning(RuntimeError):
@@ -2355,7 +2487,7 @@ def start_worker() -> None:
     if config.TRASH_DAYS > 0:
         try:
             empty_trash(config.TRASH_DAYS)   # 오래전에 지운 노트는 휴지통에서도 지운다
-        except OSError:
+        except Exception:   # noqa: BLE001 — 휴지통 정리 때문에 서버가 안 켜지면 안 된다
             traceback.print_exc()
     for d in config.NOTES_DIR.iterdir():
         if not NOTE_ID_RE.match(d.name):
@@ -2379,8 +2511,17 @@ def start_worker() -> None:
     held = {d.name for d in unfinished_swaps()}
     # 서버가 꺼졌을 때 끝나지 않은 작업은 다시 큐에 넣는다 (한도 대기는 스케줄러가 처리)
     for meta in reversed(list_notes()):
-        if meta.get("status") in ("queued", "running") and meta["id"] not in held:
-            retry(meta["id"])
+        if meta.get("status") not in ("queued", "running"):
+            continue
+        try:
+            if meta["id"] not in held:
+                retry(meta["id"])
+            elif swap_state(meta["id"]) == "broken":
+                # 깨진 표시 노트의 '추출부터 다시'가 서버 종료로 끊김: 이어 하지 않고(남은 새 추출본이 어느 작업 것인지 모른다)
+                # '처리 중'에서 풀어, 화면이 '추출부터 다시'를 바로 안내하게 한다
+                _record_failure(meta["id"], "서버가 꺼져 처리가 중간에 끊겼습니다. '추출부터 다시'를 눌러 주세요.")
+        except Exception:   # noqa: BLE001 — 노트 하나 때문에 서버가 안 켜지면 안 된다 (스케줄러가 곧 정리한다)
+            traceback.print_exc()
     _start_worker_thread()
     threading.Thread(target=_scheduler, daemon=True, name="deepdive-scheduler").start()
     threading.Thread(target=_warm_caches, daemon=True, name="deepdive-warm").start()
@@ -2425,6 +2566,7 @@ def search_notes(q: str = "", tag: str = "") -> list[dict]:
     terms = [t for t in q.lower().split() if t]
     out = []
     metas = list_notes()
+    held = {d.name for d in unfinished_swaps()}   # 노트마다 표시 파일을 여는 것보다 한 번에 찾는 쪽이 빠르다
     by_url = None
     for meta in metas:
         if tag and tag.lower() not in [t.lower() for t in meta.get("tags") or []]:
@@ -2437,6 +2579,10 @@ def search_notes(q: str = "", tag: str = "") -> list[dict]:
             if not all(t in head or any(t in low for low in lows) for t in terms):
                 continue
             meta = {**meta, "snippet": next(filter(None, (_snippet(t, terms[0]) for t in texts)), None)}
+        meta = {k: v for k, v in meta.items() if k != "retry_log"}   # 재시도 기록은 노트 상세에서만
+        swap = swap_state(meta["id"]) if meta["id"] in held else None   # 화면이 '분석 완료'와 따로 보여 준다
+        if swap:
+            meta["swap"] = swap
         if meta["status"] == "error" and meta.get("url"):
             if by_url is None:
                 by_url = _notes_by_url(metas)
@@ -2558,7 +2704,7 @@ def note_links(nid: str, graph: dict | None = None) -> dict:
     me = nodes.get(nid)
     if not me:
         return {"out": [], "back": [], "related": []}
-    brief = lambda n, **kw: {"id": n["id"], "title": n["title"], "kind": n["kind"],  # noqa: E731
+    brief = lambda n, **kw: {"id": n["id"], "title": n["title"] or n["id"], "kind": n["kind"],  # noqa: E731
                              "preset": n.get("preset"), **kw}
     out = [brief(nodes[l["target"]], via=l["type"]) for l in g["links"] if l["source"] == nid]
     back = [brief(nodes[l["source"]], via=l["type"]) for l in g["links"] if l["target"] == nid]
@@ -2638,12 +2784,14 @@ def chat_stream(nid: str, message: str, scope: str = "general"):
     if scope not in CHAT_SCOPES:
         raise UserError(f"알 수 없는 답변 범위: {scope}")
     d = note_dir(nid)
-    extract = read_text(nid, "extract.md")
+    swap, summary, extract = read_pair(nid)   # 답변을 기다리는 동안은 바꾸기를 막지 않는다
+    if swap:   # 원문과 요약이 서로 다른 판일 수 있다
+        raise UserError("'추출부터 다시' 결과를 아직 맞추지 못한 노트입니다. 원문·요약이 정리된 뒤 질문해 주세요.")
     if not extract:
         raise RuntimeError("아직 추출본이 없습니다. 분석이 끝난 뒤 질문해 주세요.")
     chat = read_chat(nid)
     prompt = (
-        _note_chat_source(nid, extract, message, chat) + "\n\n"
+        _note_chat_source(extract, summary or "", message, chat) + "\n\n"
         + _history_block(chat)
         + _inside("question", message) + "\n"
     )
@@ -2655,7 +2803,7 @@ def chat_stream(nid: str, message: str, scope: str = "general"):
     yield {"done": True, "content": answer}
 
 
-def _note_chat_source(nid: str, extract: str, message: str, chat: list[dict]) -> str:
+def _note_chat_source(extract: str, summary: str, message: str, chat: list[dict]) -> str:
     """노트 채팅에 보낼 근거. 추출본이 NOTE_CHAT_MAX_CHARS보다 길면 질문(과 바로 앞 질문 2개 — "더 자세히" 같은
     이어지는 질문 대비)의 낱말이 나오는 문단과 그 앞뒤·머리글만 원문 순서대로 넣고, 전체 흐름을 위해 요약을 함께 넣는다.
     그래프 채팅의 문단 고르기(_passages)를 그대로 쓴다."""
@@ -2664,7 +2812,7 @@ def _note_chat_source(nid: str, extract: str, message: str, chat: list[dict]) ->
         return _inside("source", extract)
     recent = [m["content"] for m in chat if m["role"] == "user"][-2:]
     q = set(_terms(" ".join([message, *recent])))
-    summary = (read_text(nid, "summary.md") or "").strip()
+    summary = summary.strip()
     note = (f"(원문 추출본이 길어({len(extract):,}자) 질문과 관련된 부분만 골라 넣었다. '…(중략)…'은 생략된 곳이다. "
             "답에 필요한 내용이 생략된 부분에 있을 수 있으면 그렇다고 말하고, 생략된 부분을 짐작해 채우지 않는다.)")
     return ((_inside("summary", _fit(summary, limit // 5)) + "\n\n" if summary else "")
@@ -2814,11 +2962,15 @@ def _rank_notes(query: str, docs: list[dict], graph: dict) -> list[tuple[float, 
 
 
 def _graph_docs() -> list[dict]:
-    """질문에 쓸 수 있는 노트 (요약이나 추출본이 있는 것)."""
+    """질문에 쓸 수 있는 노트 (요약이나 추출본이 있는 것). '추출부터 다시'의 바꾸기가 덜 끝난 노트는
+    원문과 요약이 서로 다른 판일 수 있어 뺀다."""
     docs = []
     for m in list_notes():
         d = config.NOTES_DIR / m["id"]
-        summary, extract = _read_cached(d / "summary.md"), _read_cached(d / "extract.md")
+        with swap_lock:   # 표시 확인과 요약·원문 읽기를 바꾸기와 겹치지 않게 한꺼번에
+            if swap_state(m["id"]):
+                continue
+            summary, extract = _read_cached(d / "summary.md"), _read_cached(d / "extract.md")
         if summary or extract:
             docs.append({"meta": m, "summary": summary, "extract": extract, "memo": _read_cached(d / "memo.md")})
     return docs
@@ -2888,10 +3040,10 @@ def _graph_context(query: str) -> tuple[str, list[dict]]:
         raise UserError("아직 분석이 끝난 노트가 없습니다.")
     ranked = _rank_notes(query, docs, graph)
     chosen = [d for s, d in ranked if s >= ranked[0][0] * 0.3][:config.GRAPH_CHAT_NOTES] if ranked else []
-    titles = {n["id"]: n["title"] for n in graph["nodes"]}
+    titles = {n["id"]: n.get("title") or n["id"] for n in graph["nodes"]}
     # 글자 수 제한은 보내는 글 전체(목록 + 머리 정보 + 요약·메모 + 원문)에 건다
     budget = config.GRAPH_CHAT_MAX_CHARS
-    lines = [f"- [[{d['meta']['id']}|{d['meta']['title']}]]" + "".join(f" #{t}" for t in d["meta"].get("tags") or [])
+    lines = [f"- [[{d['meta']['id']}|{_title_of(d['meta'])}]]" + "".join(f" #{t}" for t in d["meta"].get("tags") or [])
              for d in docs]
     catalog, cap = [], budget // 10   # 전체 노트 목록은 최대 1/10
     for line in lines:
@@ -2910,8 +3062,8 @@ def _graph_context(query: str) -> tuple[str, list[dict]]:
         tags = " ".join("#" + t for t in m.get("tags") or [])
         origin = m.get("url") or m.get("source")
         heads[m["id"]] = "\n".join([
-            f"## [[{m['id']}|{m['title']}]]",
-            f"- 종류: {m.get('kind')} · 등록: {m['created_at'][:10]}" + (f" · 출처: {origin}" if origin else ""),
+            f"## [[{m['id']}|{_title_of(m)}]]",
+            f"- 종류: {m.get('kind')} · 등록: {_day_of(m)}" + (f" · 출처: {origin}" if origin else ""),
             *([f"- 태그: {tags}"] if tags else []), *([f"- 연결된 노트: {_fit(linked, 600)}"] if linked else [])])
         budget -= len(heads[m["id"]]) + 40
 
@@ -2946,7 +3098,7 @@ def _graph_context(query: str) -> tuple[str, list[dict]]:
         sections.append(heads[i] + "\n\n" + "\n\n".join(p for p in body if p))
     notes = "\n\n---\n\n".join(sections) or "(질문과 관련된 노트를 찾지 못했다)"
     text = _inside("catalog", catalog_text) + "\n\n" + _inside("notes", notes)
-    return text, [{"id": d["meta"]["id"], "title": d["meta"]["title"]} for d in chosen]
+    return text, [{"id": d["meta"]["id"], "title": _title_of(d["meta"])} for d in chosen]
 
 
 def graph_chat_stream(message: str, scope: str = "general"):
