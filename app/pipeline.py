@@ -1550,7 +1550,8 @@ def _process_video(nid: str, d: Path, meta: dict) -> str:
         except (Aborted, KeyError):
             raise
         except Exception as e:   # noqa: BLE001 — 설명·댓글을 못 읽어도 영상 분석은 계속한다
-            update_meta(nid, extras_error=_brief_error(e), next_extras=None)
+            yt_text, kept = _kept_extras(nid, meta) if meta.get("reextracting") else ("", None)
+            update_meta(nid, extras_error=_brief_error(e), next_extras=kept)
     elif meta.get("reextracting"):
         update_meta(nid, extras_error=None, next_extras=None)
     size_mb = video.stat().st_size / 1024 / 1024
@@ -1694,6 +1695,15 @@ def _video_extras_part(nid: str, url: str, staged: bool = False) -> str:
     update_meta(nid, extras_error=None, **({"next_extras": found} if staged else found))
     invalidate_graph()   # 링크한 주소가 이미 노트로 있으면 그래프에 연결된다
     return _extras_section(ex, at)
+
+
+def _kept_extras(nid: str, meta: dict) -> tuple[str, dict | None]:
+    """'추출부터 다시' 중 설명·댓글을 가져오지 못했을 때 새 추출본에 이어 붙일 (이전 추출본의 설명·댓글, 그 링크).
+    유튜브가 잠깐 막은 것 때문에 전에 모아 둔 글과 링크가 사라지지 않게 한다. 이전 글이 없거나 어느 판인지 모르면 비운다."""
+    _, mark, part = (read_text(nid, "extract.md") or "").partition(EXTRAS_MARK)
+    if not part.strip() or swap_state(nid):
+        return "", None
+    return (mark + part).rstrip(), {"extra_links": meta.get("extra_links") or [], "extras_at": meta.get("extras_at")}
 
 
 def strip_video_extras(extract: str) -> str:
@@ -2139,7 +2149,7 @@ def _swap_fields(meta: dict) -> dict:
     설명·댓글만 새로 가져온 작업("extras")은 추출을 다시 한 것이 아니라 reextracted_at을 적지 않는다."""
     extras = {}
     if meta.get("kind") == "video":
-        # 새 영상에 설명이 없으면 이전 판의 링크·수집 시각도 이때 함께 비운다.
+        # 새 영상에 설명이 없으면 이전 판의 링크·수집 시각도 이때 함께 비운다 (가져오지 못한 것이면 _kept_extras가 이전 것을 넣어 둔다).
         staged = meta.get("next_extras")
         if not isinstance(staged, dict):
             staged = {}

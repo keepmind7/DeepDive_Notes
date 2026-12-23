@@ -133,11 +133,14 @@ _SMART = {"“": "”", "‘": "’", "「": "」", "『": "』", "«": "»", "�
 _TEMPLATE_VALUE = re.compile(r"(?:\bdefault\(\s*|\{\{\s*|(?:\|\||\?\?)\s*)([\"'])([^\"'\n]+)\1"   # {{ x | default('값') }}, {{ "값" }}
                              r"|\$\(\s*(?:echo|printf)\s+(?:-\w+\s+)*([\"']?)([^\"'\s$()]+)\3\s*\)")      # $(echo 값)
 _DESCRIBES = re.compile(r"[\u1100-\u11ff\u2010-\u2bff\u3000-\u9fff\uac00-\ud7a3\uf900-\ufaff\uff00-\uffef]")   # 한글·한자·기호로 시작하면 설명 글
+# 설명 속의 수: 최소8자, 숫자8자리이상, 아래3단계를, 설정2에서
+_KO_COUNT = re.compile(r"\d{1,3}(?:[~-]\d{1,3})?(?:글자|자리|자|단계|개|번|회|가지|줄|일|분|시간)(?:이상|이하|이내|미만|초과|까지|부터|씩|로|를|을|에|의|은|는|이|가)*(?![가-힣\w])"
+                       r"|(?<!\d)\d(?:에서|에|의|을|를|로|부터|까지|번째)(?![가-힣\w])")
 _PATH = re.compile(r"~|\.{0,2}/|[A-Za-z]:[\\/]")
 _KEYLIKE = re.compile(r"(?:(?![\"'`,;:)}\]<>])[!-~])*")   # ':'에서 끊는다 (key: https://… 같은 주소를 키로 보지 않게)
 _ITEM = re.compile(r"\"((?:\\.|[^\"\\])*)\"|'((?:\\.|[^'\\])*)'|`([^`]*)`")
 _LIST = re.compile(r"[\[(]\s*(?:(?:" + _ITEM.pattern + r")\s*,?\s*)+[\])]")
-_OBJECT = re.compile(r"\{\s*\\*([\"'`])[\w-]+\\*\1\s*:")
+_OBJECT = re.compile(r"\{\s*\\*([\"'`])[\w-]+\\*\1\s*:(?=\s*(?:$|\\*[\"'`]|[\w\[{<$(.-]))")   # {"이름": 값 (값이 올 수 있는 모양일 때만)
 _QUOTE = re.compile(r"(\\*)([\"'`])")
 _TAG = re.compile(r"</[A-Za-z]\w*\s*>|<br\s*/?>", re.I)   # <code>API_KEY=값</code>
 _CLOSERS = re.compile(r"[)\]}>,;.:|\"'`*]*(?:\s|$|[^\x00-\x7f])")
@@ -314,7 +317,7 @@ def _value(line: str, i: int, level: float, tight: bool, name: str) -> list[tupl
         return []
     if _DESCRIBES.match(c) and not tight:   # 한글 설명은 두되, 비밀번호 이름 뒤에 숫자가 섞인 값은 가린다
         word = re.match(r"\S+", line[i:]).group()
-        return [(i, i + len(word))] if level == 2 and any(ch.isdigit() for ch in word) else []
+        return [(i, i + len(word))] if level == 2 and re.search(r"\d", _KO_COUNT.sub("", word)) else []
     if c in "[{(" and (not nxt or nxt.isspace()) or _OBJECT.match(line, i):   # 여러 줄 목록, {"이름": …} 객체의 시작
         return []
     whole = _LIST.match(line, i)
@@ -348,7 +351,10 @@ _RAW = re.compile(r"(?<![\w-])(?:sk-[\w-]{16,}|(?:sk|rk)_(?:live|test)_\w{10,}|g
                   r"|eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?)")
 _BEARER = re.compile(r"\bbearer\s+((?=[\w.~+/-]*\d)[\w.~+/-]{16,}=*)", re.I | re.A)
 _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'`<>]*")
-_PEM = re.compile(r"(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----).*?(\n?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?=\n\s*\n)|\Z)", re.S)
+_KEY_LINE = r"[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"   # PRIVATE KEY, RSA PRIVATE KEY, PGP PRIVATE KEY BLOCK
+# 끝 줄(END)까지가 키다. 암호화된 키·PGP 키는 머리글(Proc-Type:, Version:) 뒤에 빈 줄이 있다. 끝 줄이 없으면(잘린 글) 다음 빈 줄까지
+_PEM = re.compile(r"(-----BEGIN " + _KEY_LINE + r")(?:(?:(?!-----BEGIN ).)*?(\n?-----END " + _KEY_LINE + r")"
+                  r"|(?:[ \t\r]*\n(?:[A-Za-z][\w-]*:[^\n]*\n)+\s*)?.*?(?=\n\s*\n|\Z))", re.S)
 _Q = r"(?:\"([^\"\n]+)\"|'([^'\n]+)'|`([^`\n]+)`|([^\s\"'`|;&]+))"   # 명령의 인자 하나 (따옴표가 있어도 없어도)
 _REST = r"[^|;&\n]*?"
 # 인증 옵션이 두 개 이상일 수 있다 (curl의 서버·프록시 인증). -p와 -u의 뜻은 명령마다 다르다.
@@ -360,30 +366,38 @@ _LOGIN_OPTIONS = (
 )
 
 
+# 명령이 끝나는 자리 (따옴표 밖의 | || && ; &). 주소의 a=1&b=2처럼 붙여 쓴 것은 아니다
+_COMMAND_END = re.compile(r"\\.|\"(?:\\.|[^\"\\])*\"|'[^']*'|(?P<end>(?:\|\|?|&&?|;)(?=\s|$)|(?<=\s)\|)")
+_PORTS = re.compile(r"(?:[\d.]+:)?\d{1,5}:\d{1,5}(?:/\w+)?")   # -p3306:3306 (docker의 포트 연결)
+
+
 def _login_spans(line: str) -> list[tuple[int, int]]:
     """curl -u "사용자:값", curl -u 사용자:"값", mysql -p"값"에서 따옴표 안의 공백도 값이다."""
     out = []
     for command, option in _LOGIN_OPTIONS:
-        cmd = command.search(line)
-        if not cmd:
-            continue
-        for m in option.finditer(line, cmd.end()):
-            start, quote = m.end(), m.groupdict().get("outer")
-            if not quote and start < len(line) and line[start] in _QUOTES:
-                quote = line[start]
-                start += 1
-            end = _close_quote(line, start, 0, quote) if quote else _word_end(line, start, start)
-            if end is None:
-                end = len(line)
-            if start < end and not _placeholder(line[start:end]):
-                out.append((start, end))
+        for cmd in command.finditer(line):
+            stop = next((m.start() for m in _COMMAND_END.finditer(line, cmd.end()) if m.group("end")), len(line))
+            for m in option.finditer(line, cmd.end()):
+                if m.start() >= stop:
+                    break
+                start, quote = m.end(), m.groupdict().get("outer")
+                if not quote and start < len(line) and line[start] in _QUOTES:
+                    quote = line[start]
+                    start += 1
+                end = _close_quote(line, start, 0, quote) if quote else _word_end(line, start, start)
+                if end is None:
+                    end = len(line)
+                if start < end and not _placeholder(line[start:end]) and not _PORTS.fullmatch(line, start, end):
+                    out.append((start, end))
     return out
 
 
+# 주소의 // (https:// 또는 프로토콜을 뺀 //). file:///C:/…, //C:/…, a/b//c 같은 파일 경로의 //는 아니다
+_HOST_AT = r"//(?:(?<=://)|(?<![/\w:]//)(?![A-Za-z]:[\\/]))"   # 찾기가 빠르도록 //를 맨 앞에 둔다
 # 자리만 보고 비밀값인 줄 아는 것. 묶음(group)이 모두 가릴 자리다
 _PLACES = [re.compile(p, f) for p, f in (
-    (r"//(?:[^\s/@:\"'`<>]*:([^\s/\"'`<>]+)|([^\s/@:\"'`<>]{16,}))@", 0),   # https:// 및 //아이디:비밀번호@주소
-    (r"//[^\s/@:\"'`<>]*:(?!\d{1,5}[/?#])([^\s@<>]+)@(?=[\w.-]+(?:[:/?\s\"'`]|$))", 0),
+    (_HOST_AT + r"(?:[^\s/@:\"'`<>]*:([^\s/\"'`<>]+)|([^\s/@:\"'`<>]{16,}))@", 0),   # https:// 및 //아이디:비밀번호@주소
+    (_HOST_AT + r"[^\s/@:\"'`<>]*:(?!\d{1,5}[/?#])([^\s@<>]+)@(?=[\w.-]+(?:[:/?\s\"'`]|$))", 0),
     (r"\bsshpass\s+" + _REST + r"-p\s*" + _Q, 0),
     (r"\b(?:docker|podman|helm|buildah|skopeo|oras|crane|az)\b" + _REST + r"\blogin\b" + _REST + r"\s-p[ =]?\s*" + _Q, 0),
     (r"\bredis-cli\b" + _REST + r"\s-a\s*" + _Q, 0),
@@ -478,13 +492,35 @@ def _prose_spans(line: str) -> list[tuple[int, int]]:
     return out
 
 
+def _command_spans(line: str) -> list[tuple[int, int]]:
+    """명령·주소의 정해진 자리에 적힌 값."""
+    return _login_spans(line) + [(a, b) for pat in _PLACES for m in pat.finditer(line) for a, b in _groups(m) if not _placeholder(line[a:b])]
+
+
+# 다음 줄로 이어지는 명령: 줄 끝의 \\ (PowerShell은 `, cmd는 ^ — Markdown의 `글`과 헷갈리지 않게 띄어 쓴 것만)
+_CONTINUES = [re.compile(x + r"[ \t\r]*\n") for x in (r"\\", r"`(?<=\s`)", r"\^(?<=\s\^)")]
+_CONTINUED = re.compile("|".join(x.pattern for x in _CONTINUES))
+_CONTINUED_BLOCK = re.compile(r"^(?:[^\n]*(?:" + _CONTINUED.pattern + r"))+[^\n]*", re.M)
+
+
+def _continued_spans(text: str) -> list[tuple[int, int]]:
+    """여러 줄로 나눠 쓴 명령(curl \\ 다음 줄의 -u 아이디:값)을 한 줄로 이어 본 값의 자리. 줄바꿈을 같은 길이의 빈칸으로
+    바꾸므로 자리는 원래 글과 같다."""
+    if not any(x.search(text) for x in _CONTINUES):   # 하나씩 찾는 쪽이 훨씬 빠르다
+        return []
+    out = []
+    for block in _CONTINUED_BLOCK.finditer(text):
+        line = _CONTINUED.sub(lambda m: " " * len(m.group()), block.group())
+        if _hinted(line):
+            out += [(block.start() + a, block.start() + b) for a, b in _command_spans(line)]
+    return out
+
+
 def _spans(line: str) -> list[tuple]:
     """줄에서 바꿀 자리들 (시작, 끝, 바꿀 글)."""
     out = [m.span(1) for m in _BEARER.finditer(line)] + [m.span() for m in _RAW.finditer(line)]
-    out += _login_spans(line)
-    for pat in _PLACES:
-        for m in pat.finditer(line):
-            out += [(a, b) for a, b in _groups(m) if not _placeholder(line[a:b])]
+    commands = _command_spans(line)
+    out += commands
     out += [m.span(1) for m in _URL_TOKEN.finditer(line) if _random_in(m.group(1))]
     for m in _COOKIE.finditer(line):
         out += [p.span(2) for p in _COOKIE_PART.finditer(line, m.start(1), m.end(1))
@@ -516,7 +552,7 @@ def _spans(line: str) -> list[tuple]:
         pos = at + len(name)
         sep, before, option = m.group("sep"), line[at - 1:at], (m.group("dash") or m.group("q") or "").endswith("--") or m.group("dash") == "--"
         in_url = any(a <= at < b for a, b in urls)
-        if sep == "=" and (before in ("?", "&") or in_url):   # 주소 매개변수: & 나 # 에서 끝난다
+        if sep == "=" and (before in ("?", "&") or in_url) and not any(a <= at < b for a, b in commands):   # 주소 매개변수: & 나 # 에서 끝난다
             if _level(name) or _PARAM_ONLY.search(name):
                 end = _PARAM_VALUE.match(line, m.end()).end()
                 text = line[m.end():end]
@@ -524,6 +560,8 @@ def _spans(line: str) -> list[tuple]:
                 if text and not _placeholder(text) and not re.fullmatch(r"\d+", text if name.endswith("okens") else ""):
                     out.append((m.end(), m.end() + len(text)))
                     pos = m.end() + len(text)
+            continue
+        if any(a <= at < b for a, b in commands):   # 이미 통째로 가릴 값 안에 이름 같은 글자가 섞인 것: mysql -p'Pw9=ab'
             continue
         level = _level(name)
         if not level or in_url:   # 주소 안의 ':'는 포트·아이디 구분이다
@@ -643,7 +681,7 @@ def _carry(held: dict, line: str) -> tuple[list[tuple], dict | None]:
 # ---------- JSON ----------
 _JSON = json.JSONDecoder()
 # JSON 바깥의 PEM만 직접 바꾼다. JSON 안의 PEM은 _json_walk가 문자열로 풀고 다시 인코딩한다.
-_STRUCTURED_START = re.compile(r'\{\s*"|\[\s*[\[{"]|\A\s*"(?=[^\n]*PRIVATE KEY-----)|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----')
+_STRUCTURED_START = re.compile(r'\{\s*"|\[\s*[\[{"]|\A\s*"(?=[^\n]*PRIVATE KEY)|-----BEGIN ' + _KEY_LINE)
 _JSON_STR = re.compile(r"\"(?:[^\"\\]|\\.)*\"")
 _JSON_ATOM = re.compile(r"[^\s,\]}]+")
 _SPACE = re.compile(r"\s*")
@@ -731,7 +769,7 @@ def _redact_structured(text: str) -> tuple[str, list[tuple[int, int]]]:
         pem = _PEM.match(text, i)
         if pem:
             end = pem.end()
-            edits.append((i, end, f"{pem[1]}\n{SECRET_MARK}{pem[2]}"))
+            edits.append((i, end, f"{pem[1]}\n{SECRET_MARK}{pem[2] or ''}"))
         else:
             try:
                 _, end = _JSON.raw_decode(text, i)
@@ -754,6 +792,7 @@ def _redact_structured(text: str) -> tuple[str, list[tuple[int, int]]]:
 def _redact_lines(text: str, solid: list[tuple[int, int]]) -> str:
     """JSON 자리(solid)는 이미 구조대로 가렸으므로, 그 안을 일부만 건드리는 자리는 버린다 (형식이 깨지지 않게)."""
     out, base, held = [], 0, None
+    continued = _continued_spans(text)
     for line in text.split("\n"):
         end = base + len(line)
         near = [r for r in solid if r[0] < end and base < r[1]] if solid else []
@@ -765,6 +804,7 @@ def _redact_lines(text: str, solid: list[tuple[int, int]]) -> str:
                 spans = spans + _spans(line)
                 if not any(a < end < b for a, b in near):
                     held = _opens(line) or held
+        spans = spans + [(max(a - base, 0), min(b - base, len(line))) for a, b in continued if a < end and base < b]
         done, pos = [], 0
         for a, b, *new in sorted(spans, key=lambda x: (x[0], -x[1])):
             if a < pos or b <= a or any(base + a < y and x < base + b and not (base + a <= x and y <= base + b) for x, y in near):
@@ -782,5 +822,5 @@ def redact_text(text: str) -> str:
     """글에 든 비밀값을 가린다. 이미 가린 글에 다시 써도 바뀌지 않는다."""
     if not _hinted(text):
         return text
-    text, solid = _redact_structured(text) if '"' in text or "PRIVATE KEY-----" in text else (text, [])
+    text, solid = _redact_structured(text) if '"' in text or "PRIVATE KEY" in text else (text, [])
     return _redact_lines(text, solid)

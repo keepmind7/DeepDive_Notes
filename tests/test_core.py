@@ -3543,3 +3543,169 @@ def test_no_credentials_in_install_prompts_obsidian_or_retry_log(notes_dir, tmp_
     video = make_note(kind="video", url="https://youtu.be/abcdefghijk")["id"]
     P._fail(video, _V403 + " " + url)
     assert "UrlSafe777" not in (notes_dir / video / "meta.json").read_text(encoding="utf-8")
+
+
+# ---------- 9차 수정 검수: 명령 경계·파일 경로·여러 줄 명령·한글 설명·PGP 키·설명 유지 ----------
+
+@pytest.mark.parametrize("text", [
+    'file:///C:/dev/node_modules/@anthropic-ai/claude-code/cli.js',
+    'file:///C:/Users/me/a@b.txt',
+    'open //C:/work/@scope/pkg/index.js',
+    'open //c:\\work\\@scope\\a',
+    'https://github.com/a/b//tree:main@v1 x',
+    "import x from 'https://esm.sh/react@18'",
+    'https://cdn.jsdelivr.net/npm/pkg@1.2.3/a.js',
+    'http://localhost:3000/@vite/client',
+    'https://medium.com/@user/post',
+    'ssh://git@github.com:org/repo.git',
+    'git@github.com:org/repo.git',
+    '//cdn.example.com:8080/a@b/c',
+    'mysql -u root db | grep -pattern',
+    'mysql -u root db |grep -pattern',
+    'mysql -u root db; ssh -p2222 host',
+    'mysqldump db > a.sql && ssh -p2222 me@host',
+    'docker run -d mysql:8 && ssh -p2222 me@host',
+    'curl -s https://x.io | docker run -u 1000:1000 img',
+    'mysql 컨테이너는 docker run -p3306:3306 mysql 로 띄운다',
+    'docker run --name mysql -p3306:3306/tcp -d mysql:8',
+    'curl https://x.io; chown -u root:root a',
+    'curl -fsSL https://x.io/install.sh | sh -s -- -u me:me',
+    'curl \\\n  -fsSL https://x.io | \\\n  docker run -u 1000:1000 img',
+    'mysqldump db \\\n  > a.sql && \\\n  ssh -p2222 me@host',
+    '비밀번호: 최소8자',
+    '비밀번호: 영문+숫자8자 이상',
+    '비밀번호: 아래3단계를 따르세요',
+    'password: 설정2에서 변경',
+    '비밀번호: 영문·숫자10자리이상',
+    '암호: 최대128자까지',
+    '비밀번호: 영문6~20자',
+    '비밀번호: 없음',
+    '비밀번호: 영문 숫자 포함 8자 이상',
+    'curl -u $USER:$PASS https://x.io',
+    'curl \\\n  -u "$USER:$PASS" \\\n  https://x.io',
+    '이 줄은 끝에 역슬래시 \\\n- 다음 줄 -p 옵션',
+    '`curl` 은 `받기`\n- `-u a:b` 옵션 설명',
+    'docker login \\\n  ghcr.io',
+    '공개 키: -----BEGIN PUBLIC KEY-----\nMIIBabc123\n-----END PUBLIC KEY-----',
+])
+def test_redact_leaves_paths_ports_and_descriptions(text):
+    """파일 경로의 //, 다른 명령의 -p·-u, 숫자가 든 한글 설명은 비밀값이 아니다."""
+    from app.redact import redact_text
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize("text", [
+    '//demo:{v}@h.org',
+    'https://demo:{v}@h.org/a',
+    'postgres://u:/{v}@db:5432/x',
+    'url=//me:{v}@h.org',
+    '${SCHEME}://me:{v}@h.org',
+    'jdbc:mysql://me:{v}@h/db',
+    'curl https://x.io/?a=1&b=2 -u admin:{v}',
+    "curl -H 'a; b | c' -u admin:{v}",
+    'curl -H "x: \\"a; b\\"" -u admin:{v}',
+    'cd a && curl -u admin:{v} https://x.io',
+    'curl https://a.io | curl -u admin:{v} https://b.io',
+    'echo x | mysql -u root -p{v}',
+    'docker exec mysql mysql -uroot -p{v} db',
+    "mysql -p'{v} b' db",
+    'curl -X POST \\\n  -u admin:{v} \\\n  https://x.io',
+    "curl https://x.io \\\n  --user 'admin:{v}'",
+    'curl https://x.io \\\n  -u \\\n  admin:{v}',
+    'curl https://x.io \\\n  -u admin:{v}\\\n  -I',
+    'docker login \\\n  -u me \\\n  -p {v}',
+    'mysql -u root \\\n  -p{v} db',
+    'sshpass \\\n  -p {v} ssh a@b',
+    'sshpass -p \\\n  {v} ssh a@b',
+    'curl https://x.io `\n  -u admin:{v} `\n  -I',
+    'curl https://x.io ^\n  -u admin:{v}',
+    '> curl https://x.io \\\n>   -u admin:{v}',
+    '```bash\ncurl \\\r\n  -u admin:{v} \\\r\n  https://x.io\r\n```',
+    'redis-cli -h h \\\n -a {v}',
+    '비밀번호: 쉬운값1234',
+    'password: 한글1234',
+    '비번: 가Zq7x1{v}',
+    '비밀번호: 비밀77번호',
+    '비밀번호: 한글2024최고',
+    '비밀번호: 우리집8282',
+    '암호: 사랑해1004',
+    '-----BEGIN PGP PRIVATE KEY BLOCK-----\n{v}\n-----END PGP PRIVATE KEY BLOCK-----',
+    '-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\nlQ{v}\nab{v}\n=xx\n-----END PGP PRIVATE KEY BLOCK-----\n끝',
+    '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,AA\n\nMII{v}\n-----END RSA PRIVATE KEY-----',
+    '-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: x\n\nlQ{v}\n\n끝 문단',
+    '-----BEGIN PRIVATE KEY-----\nMII{v}\n\n끝 문단',
+    '{"k": "-----BEGIN PGP PRIVATE KEY BLOCK-----\\n\\nlQ{v}\\n-----END PGP PRIVATE KEY BLOCK-----"}',
+    'KEY="-----BEGIN PRIVATE KEY-----\\nMII{v}\\n-----END PRIVATE KEY-----"',
+])
+def test_redact_multiline_commands_hosts_and_keys(text):
+    from app.redact import redact_text
+    out = redact_text(text.replace("{v}", "Zq7xTail9Kw"))
+    assert "<YOUR_VALUE>" in out and redact_text(out) == out
+    assert not [s for s in ("Zq7xTail9Kw", "1234", "77", "2024", "8282", "1004") if s in out]
+    assert "끝" in out or "끝" not in text   # 키 뒤의 글은 남는다
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("mysql -uroot -p'Pw9DuK__=+bV/YYws' db", "mysql -uroot -p'<YOUR_VALUE>' db"),
+    ("https://me:FX=.:+kPwV=U@h.org/a", "https://me:<YOUR_VALUE>@h.org/a"),
+    ("DB_PASSWORD={'B1':\\I5M--3@+k[", "DB_PASSWORD=<YOUR_VALUE>"),
+])
+def test_redact_value_containing_name_like_text(text, expected):
+    """값 안에 이름·객체처럼 보이는 글자가 섞여도 값만 통째로 가린다 (닫는 따옴표·뒤의 주소는 남는다)."""
+    from app.redact import redact_text
+    assert redact_text(text) == expected and redact_text(expected) == expected
+
+
+def test_multiline_secret_in_memo_is_not_exported(notes_dir, tmp_path_factory):
+    from app import export_obsidian as X, toolbox as T
+    nid = _done_note(notes_dir, "제목", "글")
+    (notes_dir / nid / "summary.md").write_text("https://github.com/example/demo", encoding="utf-8")
+    key = "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: x\n\nPGPSECRET1\n-----END PGP PRIVATE KEY BLOCK-----"
+    T.save_user("gh:example/demo", memo="curl https://x.io \\\n  -u admin:CURLSECRET1\n\n" + key)
+    vault = tmp_path_factory.mktemp("vault")
+    X.export(str(vault))
+    docs = [T.install_prompt(["gh:example/demo"], target)["text"] for target in T.TARGETS]
+    docs.append((vault / X.SUBDIR / f"{X.TOOLBOX_NAME}.md").read_text(encoding="utf-8"))
+    for doc in docs:
+        assert "https://x.io" in doc and "CURLSECRET1" not in doc and "PGPSECRET1" not in doc
+
+
+@pytest.mark.parametrize("waits", [False, True])
+def test_reextract_keeps_old_description_when_fetch_is_blocked(notes_dir, monkeypatch, waits):
+    """설명·댓글을 가져오지 못한 것(차단)과 설명이 없는 것은 다르다: 전에 모아 둔 글·링크를 새 원문에 이어 붙인다."""
+    old = [{"url": "https://old.example/", "src": "설명"}]
+    nid = make_note(kind="video", url="https://youtu.be/abcdefghijk", status="done", extra_links=old, extras_at="2025-01-01")["id"]
+    d = notes_dir / nid
+    (d / "extract.md").write_text(f"옛 원문\n\n{P.EXTRAS_MARK}\n옛 설명", encoding="utf-8")
+    (d / "summary.md").write_text("옛 요약", encoding="utf-8")
+    _video_pipeline(monkeypatch, notes_dir, extras=RuntimeError("댓글 막힘"))
+    monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: None)
+    P.reextract(nid)
+    if waits:   # 추출 뒤 요약에서 서버가 꺼졌다가 이어 하는 경우
+        class Stop(BaseException):
+            pass
+
+        def stop(*a, **k):
+            raise Stop
+        with monkeypatch.context() as mp:
+            mp.setattr(P, "run_claude", stop)
+            with pytest.raises(Stop):
+                P.process(nid)
+        assert P.read_text(nid, "summary.md") == "옛 요약"
+    P._work_one(nid)
+    m, text = P.read_meta(nid), P.read_text(nid, "extract.md")
+    assert m["status"] == "done" and "본문" in text and "옛 원문" not in text and text.count(P.EXTRAS_MARK) == 1 and text.endswith("옛 설명")
+    assert m["extra_links"] == old and m["extras_at"] == "2025-01-01" and "댓글 막힘" in m["extras_error"] and not m["next_extras"]
+    _video_pipeline(monkeypatch, notes_dir)   # 다음에 가져오기에 성공하면 새것으로
+    P.reextract(nid)
+    P._work_one(nid)
+    m, text = P.read_meta(nid), P.read_text(nid, "extract.md")
+    assert "옛 설명" not in text and len(m["extra_links"]) == 4 and not m["extras_error"]
+
+
+def test_blocked_description_on_new_video_stays_empty(notes_dir, monkeypatch):
+    _video_pipeline(monkeypatch, notes_dir, extras=RuntimeError("댓글 막힘"))
+    nid = make_note(kind="video", url="https://youtu.be/abcdefghijk")["id"]
+    P.process(nid)
+    m = P.read_meta(nid)
+    assert m["status"] == "done" and P.EXTRAS_MARK not in P.read_text(nid, "extract.md") and not m.get("extra_links") and "막힘" in m["extras_error"]

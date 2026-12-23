@@ -1959,7 +1959,7 @@ function ytLinksCardHtml(n) {
     ? `<div class="mempty">${n.extras_error ? "" : "이 노트에는 아직 영상 설명란·고정 댓글이 반영되지 않았습니다. "}가져오면 추출본 끝에 붙이고 요약을 다시 합니다 (영상은 다시 받지 않음).</div>`
     : rows || `<div class="mempty">설명란·고정 댓글에 링크가 없습니다.</div>`;
   return `<section class="card xlinks"><div class="chead"><h3>📌 설명·댓글 속 링크${L.length ? ` <span class="cnt">${L.length}</span>` : ""}</h3>${fetchBtn}</div>
-    ${n.extras_error ? `<div class="notice">⚠️ 설명·댓글을 가져오지 못했습니다: ${esc(n.extras_error)}</div>` : ""}
+    ${n.extras_error ? `<div class="notice">⚠️ 설명·댓글을 가져오지 못했습니다: ${esc(n.extras_error)}${n.extras_at ? " (전에 가져온 설명·링크를 그대로 둡니다)" : ""}</div>` : ""}
     ${body}<div style="height:4px"></div></section>`;
 }
 
