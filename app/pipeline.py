@@ -641,7 +641,11 @@ def _holding_swap_lock(fn):
 @_holding_swap_lock
 def read_pair(nid: str) -> tuple[str | None, str | None, str | None]:
     """(바꾸기 상태, 요약, 원문)을 한꺼번에 읽는다: 읽는 사이에 바꾸기가 끝나 이전 원문과 새 요약이 섞이지 않게."""
-    return swap_state(nid), read_text(nid, "summary.md"), read_text(nid, "extract.md")
+    def content(name: str) -> str | None:
+        text = read_text(nid, name)
+        return text if text and text.strip() else None
+
+    return swap_state(nid), content("summary.md"), content("extract.md")
 
 
 def _extract_file(nid: str, meta: dict) -> Path:
@@ -692,7 +696,7 @@ def resummarize(nid: str, preset: str) -> dict:
         raise UserError("알 수 없는 요약 관점입니다")
     if p["scope"] == "bundle" and read_meta(nid).get("kind") != "bundle":
         raise UserError("이 요약 관점은 묶음 노트에서만 쓸 수 있습니다")
-    if not read_text(nid, "extract.md"):
+    if not _usable(note_dir(nid) / "extract.md"):
         raise UserError("추출본이 없거나 깨져 다시 요약할 수 없습니다. '추출부터 다시'를 눌러 주세요")
     return retry(nid, preset=preset, refresh_extras=None, **_drop_reextract(nid), **dict.fromkeys(RETRY_COUNTERS))
 
@@ -705,7 +709,7 @@ def refresh_video_extras(nid: str) -> dict:
     meta = read_meta(nid)
     if meta.get("kind") != "video":
         raise UserError("유튜브 영상 노트에서만 쓸 수 있습니다")
-    if not read_text(nid, "extract.md"):
+    if not _usable(note_dir(nid) / "extract.md"):
         raise UserError("추출본이 아직 없거나 깨졌습니다. 처리가 끝난 뒤에 하거나, 깨졌으면 '추출부터 다시'를 눌러 주세요")
     return retry(nid, refresh_extras=True, **_drop_reextract(nid), **dict.fromkeys(RETRY_COUNTERS))
 
@@ -732,11 +736,10 @@ def reextract(nid: str, video_height: int | None = None) -> dict:
             raise UserError("지난번 '추출부터 다시'의 파일을 아직 정리하지 못했습니다. 잠시 뒤 다시 해 주세요") from None
     for f in [d / EXTRACT_NEXT, *d.glob("chunk-*.md")]:
         f.unlink(missing_ok=True)
-    has_old = broken or (d / "extract.md").exists()
-    if not has_old:   # 이전 추출본이 없으면 바꿀 것도 없으니 바로 extract.md에 만든다
-        (d / "summary.md").unlink(missing_ok=True)
+    # 원문이 없어도 이전 요약이 남아 있으면 새 원문과 요약을 모두 준비한 뒤 교체한다.
+    has_old = broken or (d / "extract.md").exists() or (d / "summary.md").exists()
     # 직접 시작한 새 추출이라 지난 작업의 자동 재시도 횟수는 처음부터 센다
-    return retry(nid, reextracting=True if has_old else None, refresh_extras=None, **extra,
+    return retry(nid, reextracting=True if has_old else None, refresh_extras=None, next_extras=None, **extra,
                  **dict.fromkeys(RETRY_COUNTERS))
 
 
@@ -1155,7 +1158,12 @@ def _load_stats() -> dict[str, list[dict]]:
         stats = json.loads(_stats_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0   # noqa: E731
+    def num(v) -> bool:
+        try:
+            return type(v) in (int, float) and v >= 0 and math.isfinite(v)
+        except OverflowError:   # float으로 바꿀 수 없을 만큼 큰 정수
+            return False
+
     return {k: [h for h in v if isinstance(h, dict) and num(h.get("elapsed")) and num(h.get("size"))]
             for k, v in stats.items() if isinstance(v, list)} if isinstance(stats, dict) else {}
 
@@ -1176,7 +1184,9 @@ def _expected_sec(kind: str, size: float) -> int:
     # 최근 5건의 (실제 / 기본 추정) 비율의 중앙값으로 보정
     ratios = sorted(h["elapsed"] / _default_expected(kind, h["size"]) for h in hist[-5:])
     if ratios:
-        base *= ratios[len(ratios) // 2]
+        adjusted = base * ratios[len(ratios) // 2]
+        if math.isfinite(adjusted):
+            base = adjusted
     return max(10, round(base))
 
 
@@ -1194,7 +1204,10 @@ def _timed(nid: str, stage: str, kind: str, size: float, fn, detail: str | None 
     t0 = time.monotonic()
     result = fn(on_start=_set_proc(nid))
     _check_abort(nid)
-    _record_elapsed(kind, size, time.monotonic() - t0)
+    try:
+        _record_elapsed(kind, size, time.monotonic() - t0)
+    except (OSError, ValueError, OverflowError) as exc:
+        logging.getLogger(__name__).warning("소요 시간을 기록하지 못했습니다 (%s). 분석 결과는 유지합니다.", type(exc).__name__)
     return result
 
 
@@ -1537,7 +1550,9 @@ def _process_video(nid: str, d: Path, meta: dict) -> str:
         except (Aborted, KeyError):
             raise
         except Exception as e:   # noqa: BLE001 — 설명·댓글을 못 읽어도 영상 분석은 계속한다
-            update_meta(nid, extras_error=_brief_error(e))
+            update_meta(nid, extras_error=_brief_error(e), next_extras=None)
+    elif meta.get("reextracting"):
+        update_meta(nid, extras_error=None, next_extras=None)
     size_mb = video.stat().st_size / 1024 / 1024
     parts = _plan_parts(duration, size_mb)
     try:
@@ -2098,6 +2113,8 @@ def process(nid: str) -> None:
               f"\n\n{_inside('source', extract)}\n")
     summary, tags = _split_tags(_timed(nid, SUMMARIZE, "summarize", len(extract),
                                        partial(run_claude, prompt, cwd=d, timeout=config.CLAUDE_TIMEOUT)))
+    if not summary.strip() or "\0" in summary:
+        raise RuntimeError("AI 응답에 읽을 수 있는 요약 본문이 없습니다. 다시 시도해 주세요.")
     tags = _match_known_tags(tags, known)
     _check_abort(nid)
     done = {}
@@ -2120,7 +2137,16 @@ def process(nid: str) -> None:
 def _swap_fields(meta: dict) -> dict:
     """새 추출본·요약으로 바꾼 뒤 노트 정보에 적을 것: 설명·댓글의 링크도 이때 새것으로 바꾼다.
     설명·댓글만 새로 가져온 작업("extras")은 추출을 다시 한 것이 아니라 reextracted_at을 적지 않는다."""
-    extras = {k: v for k, v in (meta.get("next_extras") or {}).items() if k in ("extra_links", "extras_at")}
+    extras = {}
+    if meta.get("kind") == "video":
+        # 새 영상에 설명이 없으면 이전 판의 링크·수집 시각도 이때 함께 비운다.
+        staged = meta.get("next_extras")
+        if not isinstance(staged, dict):
+            staged = {}
+        links, at = staged.get("extra_links"), staged.get("extras_at")
+        extras["extra_links"] = [x for x in links if isinstance(x, dict) and isinstance(x.get("url"), str)] \
+            if isinstance(links, list) else []
+        extras["extras_at"] = at if isinstance(at, str) else None
     return {**extras, "next_extras": None, "reextracting": None,
             **({} if meta.get("reextracting") == "extras" else {"reextracted_at": _now()})}
 
@@ -2165,18 +2191,25 @@ def _write_mark(d: Path, step: str, record: dict | None = None) -> None:
     _write_atomic(d / SWAP_MARK, json.dumps({"step": step, **(record or {})}, ensure_ascii=False))
 
 
+def _restore_extract(d: Path, had: bool) -> None:
+    cur, bak, new = d / "extract.md", d / EXTRACT_PREV, d / EXTRACT_NEXT
+    if had and bak.exists():
+        _replace(bak, cur)
+    elif not had and cur.exists() and not new.exists():
+        # 요약만 있던 노트에는 새 원문을 남기지 않는다. 복구 중 다시 꺼져도 반복 가능하다.
+        _replace(cur, new)
+
+
 @_holding_swap_lock
 def _roll_back_swap(d: Path, had: bool = True) -> None:
     """새 요약·추출본을 치우고 이전 추출본으로 되돌린다. 먼저 표시를 '되돌리는 중'으로 바꾸므로, 그 뒤 어디서
     꺼지거나 실패해도 다시 켤 때 이전 것으로 마저 되돌린다. 표시조차 못 바꾸면 아무것도 건드리지 않는다
     (그때는 표시가 '바꾸는 중'이거나 없으므로, 다시 켤 때 그 단계대로 한쪽으로 맞춘다)."""
-    cur, bak, staged, mark = d / "extract.md", d / EXTRACT_PREV, d / SUMMARY_NEXT, d / SWAP_MARK
     try:
-        _write_mark(d, "back")
-        staged.unlink(missing_ok=True)
-        if had and bak.exists():
-            _replace(bak, cur)
-        mark.unlink(missing_ok=True)
+        _write_mark(d, "back", {"had_extract": had})
+        (d / SUMMARY_NEXT).unlink(missing_ok=True)
+        _restore_extract(d, had)
+        (d / SWAP_MARK).unlink(missing_ok=True)
     except OSError:
         traceback.print_exc()   # 표시가 남아 있으니 스케줄러·다음 시작 때 다시 되돌린다
 
@@ -2240,8 +2273,8 @@ def _recover_reextract(d: Path, meta: dict) -> bool:
         staged.unlink(missing_ok=True)
         # 표시 없이 이전 추출본만 남은 경우는 원문을 옆으로 옮긴 직후(표시를 쓰기 전) 꺼졌을 때뿐이라 원문이 없다.
         # 원문이 있으면 남은 백업은 지난 작업의 찌꺼기다: 되돌리면 잘 맞던 원문·요약이 어긋나므로 건드리지 않는다.
-        if bak.exists() and (mark is not None or not cur.exists()):
-            _replace(bak, cur)
+        if mark is not None or not cur.exists():
+            _restore_extract(d, mark is None or mark.get("had_extract") is not False)
         if mark is not None:
             mark_path.unlink()
         return False
@@ -2617,10 +2650,10 @@ def start_worker() -> None:
             shutil.rmtree(d, ignore_errors=True)
             continue
         try:   # 새 추출본·요약으로 바꾸던 중에 서버가 꺼졌으면 둘을 한쪽으로 맞춘다
-            _recover_reextract(d, meta)
+            _recover_reextract(d, _clean_meta(meta))
         except SwapUnreadable as e:   # 깨진 표시: 아무것도 건드리지 않고 화면에서 '추출부터 다시'를 안내한다
             print(f"[DeepDive] {e}", flush=True)
-        except (OSError, KeyError, ValueError):
+        except Exception:   # noqa: BLE001 — 한 노트의 복구 오류가 다른 노트의 시작을 막지 않는다
             traceback.print_exc()   # 파일이 잠겨 못 맞췄으면 표시가 남는다: 대기열에 넣지 않고 스케줄러가 다시 맞춘다
         _cleanup_temp(d, include_tmp=True)
     held = {d.name for d in unfinished_swaps()}

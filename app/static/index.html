@@ -1095,7 +1095,13 @@ function renderNote(n) {
     ? `<div class="notice">⚠️ 노트 ${n.left_out.length}개는 읽을 수 없거나 묶을 수 없어 뺐습니다: ${n.left_out.map(esc).join(", ")}</div>` : "";
   // 있기는 한데 글자가 깨져 읽을 수 없는 파일 (메모는 메모 칸에서 알린다)
   const bad = (n.damaged || []).filter((f) => f !== "memo.md");
-  const damaged = bad.length && !["queued", "running"].includes(n.status)
+  const missingExtract = n.status === "done" && !n.extract && !bad.includes("extract.md");
+  const damaged = missingExtract && !n.swap
+    ? `<div class="notice">⚠️ 원문 파일이 없거나 비어 있습니다. ${n.kind === "bundle"
+        ? '<button class="btn ghost xs" data-act="retry">묶음 원문 다시 만들기</button>'
+        : '<button class="btn ghost xs" data-act="reextract">⟲ 추출부터 다시</button>'}
+        새 분석이 끝날 때까지 기존 요약과 메모를 보존합니다.</div>`
+    : bad.length && !n.swap && !["queued", "running"].includes(n.status)
     ? `<div class="notice">⚠️ ${bad.map((f) => f === "summary.md" ? "요약" : "원문").join("·")} 파일의 글자가 깨져 읽을 수 없습니다. ${
         n.kind !== "bundle" && bad.includes("extract.md") ? `<button class="btn ghost xs" data-act="reextract">⟲ 추출부터 다시</button>를 누르면 새로 만듭니다.`
         : n.extract ? "'다시 요약'을 누르면 새로 만듭니다." : "이 묶음은 지우고 다시 만들어 주세요."} (메모·채팅은 그대로 남습니다)</div>` : "";
@@ -1937,7 +1943,7 @@ function linksCardHtml(L) {
 const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
 function ytLinksCardHtml(n) {
   if (n.kind !== "video" || !n.extract) return "";
-  const busy = ["queued", "running"].includes(n.status);
+  const busy = !!n.swap || ["queued", "running"].includes(n.status);
   const L = n.extra_links || [];
   const fetchBtn = busy ? "" : `<button class="btn ghost xs" data-act="extras-fetch"
     title="영상은 다시 받지 않고 설명란·고정 댓글만 새로 가져와 추출본 끝에 붙인 뒤 다시 요약합니다">${n.extras_at ? "↻ 다시 가져오기" : "📌 가져오기"}</button>`;

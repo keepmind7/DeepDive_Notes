@@ -1,7 +1,7 @@
 """비밀값(비밀번호·API 키·토큰) 가리기. 도구 창고·설치 요청문·Obsidian 창고 문서와 오류 기록이 함께 쓴다.
 
 두 단계로 본다.
-1. 글 속의 올바른 JSON은 구조를 따라가며 값만 바꾼다 (_redact_json): 이름에 딸린 값, {"name": "API_KEY", "value": 값},
+1. 글 속의 올바른 JSON은 구조를 따라가며 값만 바꾼다 (_redact_structured): 이름에 딸린 값, {"name": "API_KEY", "value": 값},
    ["--api-key", 값]. 문자열 하나를 통째로 다시 쓰므로 가린 뒤에도 올바른 JSON이다.
 2. 나머지는 줄을 왼쪽부터 한 번 훑는다 (_redact_lines): 비밀값 이름을 찾고 → 그 값이 어디서 끝나는지 정하고 → 값 자리만
    바꾼다. 값이 다음 줄에 있는 모양(password: | · --token \\ · "--api-key", · value: 값)은 줄 사이에 기억해 둔다 (_opens).
@@ -20,7 +20,7 @@ SECRET_MARK = "<YOUR_VALUE>"   # 창고의 설치 명령은 ASCII 글자까지�
 _QUOTES = "\"'`"
 
 # 이 글자가 하나도 없는 줄(대부분)은 바로 넘긴다 (소문자로 견준다. 정규식 하나로 찾는 것보다 훨씬 빠르다)
-_HINTS = ("key", "token", "secret", "pass", "pwd", "pw", "auth", "sig", "bearer", "curl", "://", "cookie", "credential", "session",
+_HINTS = ("key", "token", "secret", "pass", "pwd", "pw", "auth", "sig", "bearer", "curl", "//", "cookie", "credential", "session",
           "webhook", "mysql", "mariadb", "redis-cli", "mongo", "login", "7z", "zip", "pin", "otp", "http", "sid", "jwt",
           "비밀", "비번", "패스워드", "암호", "시크릿", "토큰", "키",
           "sk-", "sk_", "rk_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "xapp-", "akia", "asia", "aiza",
@@ -312,9 +312,9 @@ def _value(line: str, i: int, level: float, tight: bool, name: str) -> list[tupl
     c, nxt = line[i:i + 1], line[i + 1:i + 2]
     if not c or c.isspace():
         return []
-    if _DESCRIBES.match(c) and not tight:   # 한글 설명 (password: 비밀번호를 넣으세요). 가Zq7x1 처럼 키 같은 글이 붙었으면 값이다
+    if _DESCRIBES.match(c) and not tight:   # 한글 설명은 두되, 비밀번호 이름 뒤에 숫자가 섞인 값은 가린다
         word = re.match(r"\S+", line[i:]).group()
-        return [(i, i + len(word))] if level == 2 and any(_keyish(x, 8) for x in re.findall(r"[!-~]+", word)) else []
+        return [(i, i + len(word))] if level == 2 and any(ch.isdigit() for ch in word) else []
     if c in "[{(" and (not nxt or nxt.isspace()) or _OBJECT.match(line, i):   # 여러 줄 목록, {"이름": …} 객체의 시작
         return []
     whole = _LIST.match(line, i)
@@ -351,13 +351,39 @@ _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'`<>]*")
 _PEM = re.compile(r"(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----).*?(\n?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?=\n\s*\n)|\Z)", re.S)
 _Q = r"(?:\"([^\"\n]+)\"|'([^'\n]+)'|`([^`\n]+)`|([^\s\"'`|;&]+))"   # 명령의 인자 하나 (따옴표가 있어도 없어도)
 _REST = r"[^|;&\n]*?"
+# 인증 옵션이 두 개 이상일 수 있다 (curl의 서버·프록시 인증). -p와 -u의 뜻은 명령마다 다르다.
+_LOGIN_USER = r"(?P<outer>[\"'`])?(?(outer)[^:\"'`]+|[^\s:\"'`]+):"
+_LOGIN_OPTIONS = (
+    (re.compile(r"\bcurl(?:\.exe)?\b", re.I), re.compile(r"\s(?:-[uU]|--(?:proxy-)?user[ =])\s*" + _LOGIN_USER)),
+    (re.compile(r"\bhttps?(?=\s)"), re.compile(r"\s-a\s*" + _LOGIN_USER)),
+    (re.compile(r"\b(?:mysql|mariadb)(?:dump|admin|import)?\b", re.I), re.compile(r"\s-p(?=\S)")),
+)
+
+
+def _login_spans(line: str) -> list[tuple[int, int]]:
+    """curl -u "사용자:값", curl -u 사용자:"값", mysql -p"값"에서 따옴표 안의 공백도 값이다."""
+    out = []
+    for command, option in _LOGIN_OPTIONS:
+        cmd = command.search(line)
+        if not cmd:
+            continue
+        for m in option.finditer(line, cmd.end()):
+            start, quote = m.end(), m.groupdict().get("outer")
+            if not quote and start < len(line) and line[start] in _QUOTES:
+                quote = line[start]
+                start += 1
+            end = _close_quote(line, start, 0, quote) if quote else _word_end(line, start, start)
+            if end is None:
+                end = len(line)
+            if start < end and not _placeholder(line[start:end]):
+                out.append((start, end))
+    return out
+
+
 # 자리만 보고 비밀값인 줄 아는 것. 묶음(group)이 모두 가릴 자리다
 _PLACES = [re.compile(p, f) for p, f in (
-    (r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s/@:\"'`<>]*:([^\s/\"'`<>]+)|([^\s/@:\"'`<>]{16,}))@", 0),            # //아이디:비밀번호@
-    (r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/@:\"'`<>]*:(?!\d{1,5}[/?#])([^\s@<>]+)@(?=[\w.-]+(?:[:/?\s\"'`]|$))", 0),   # 비밀번호에 / 나 "가 든 것
-    (r"\bcurl\b.*?\s(?:-u|--user|-U|--proxy-user)[ =]?\s*[\"']?[^\s:\"'<$]+:([^\s\"'`]+)", 0),
-    (r"\bhttps?\s+" + _REST + r"-a\s+[\"']?[^\s:\"'<$]+:([^\s\"'`]+)", 0),                                   # httpie
-    (r"\b(?:mysql|mariadb)(?:dump|admin|import)?\b" + _REST + r"\s-p([^\s\"'`]+)", 0),
+    (r"//(?:[^\s/@:\"'`<>]*:([^\s/\"'`<>]+)|([^\s/@:\"'`<>]{16,}))@", 0),   # https:// 및 //아이디:비밀번호@주소
+    (r"//[^\s/@:\"'`<>]*:(?!\d{1,5}[/?#])([^\s@<>]+)@(?=[\w.-]+(?:[:/?\s\"'`]|$))", 0),
     (r"\bsshpass\s+" + _REST + r"-p\s*" + _Q, 0),
     (r"\b(?:docker|podman|helm|buildah|skopeo|oras|crane|az)\b" + _REST + r"\blogin\b" + _REST + r"\s-p[ =]?\s*" + _Q, 0),
     (r"\bredis-cli\b" + _REST + r"\s-a\s*" + _Q, 0),
@@ -455,6 +481,7 @@ def _prose_spans(line: str) -> list[tuple[int, int]]:
 def _spans(line: str) -> list[tuple]:
     """줄에서 바꿀 자리들 (시작, 끝, 바꿀 글)."""
     out = [m.span(1) for m in _BEARER.finditer(line)] + [m.span() for m in _RAW.finditer(line)]
+    out += _login_spans(line)
     for pat in _PLACES:
         for m in pat.finditer(line):
             out += [(a, b) for a, b in _groups(m) if not _placeholder(line[a:b])]
@@ -615,7 +642,8 @@ def _carry(held: dict, line: str) -> tuple[list[tuple], dict | None]:
 
 # ---------- JSON ----------
 _JSON = json.JSONDecoder()
-_JSON_START = re.compile(r"\{\s*\"|\[\s*[\[{\"]")
+# JSON 바깥의 PEM만 직접 바꾼다. JSON 안의 PEM은 _json_walk가 문자열로 풀고 다시 인코딩한다.
+_STRUCTURED_START = re.compile(r'\{\s*"|\[\s*[\[{"]|\A\s*"(?=[^\n]*PRIVATE KEY-----)|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----')
 _JSON_STR = re.compile(r"\"(?:[^\"\\]|\\.)*\"")
 _JSON_ATOM = re.compile(r"[^\s,\]}]+")
 _SPACE = re.compile(r"\s*")
@@ -694,20 +722,25 @@ def _json_walk(text: str, i: int, name: str, level: float, edits: list, tight: b
         before = this
 
 
-def _redact_json(text: str) -> tuple[str, list[tuple[int, int]]]:
-    """글 속의 올바른 JSON을 모두 가린 글과, 그 글에서 JSON이 있는 자리들."""
+def _redact_structured(text: str) -> tuple[str, list[tuple[int, int]]]:
+    """글 속의 JSON과 PEM을 먼저 가리고, 줄 단위 검사에서 보존할 범위를 돌려준다."""
     out, solid, pos, at, shift = [], [], 0, 0, 0
-    while m := _JSON_START.search(text, at):
-        i = m.start()
-        try:
-            _, end = _JSON.raw_decode(text, i)
-            lead = _LEAD.search(text, text.rfind("\n", 0, i) + 1, i)
-            name = lead.group("n") if lead else ""
-            edits: list = []
-            _json_walk(text, i, name, _level(name) if name else 0, edits)
-        except (ValueError, RecursionError):
-            at = i + 1
-            continue
+    while m := _STRUCTURED_START.search(text, at):
+        i = _SPACE.match(text, m.start()).end()
+        edits: list = []
+        pem = _PEM.match(text, i)
+        if pem:
+            end = pem.end()
+            edits.append((i, end, f"{pem[1]}\n{SECRET_MARK}{pem[2]}"))
+        else:
+            try:
+                _, end = _JSON.raw_decode(text, i)
+                lead = _LEAD.search(text, text.rfind("\n", 0, i) + 1, i)
+                name = lead.group("n") if lead else ""
+                _json_walk(text, i, name, _level(name) if name else 0, edits)
+            except (ValueError, RecursionError):
+                at = i + 1
+                continue
         begin = i + shift
         for a, b, new in edits:
             out += [text[pos:a], new]
@@ -747,9 +780,7 @@ def _redact_lines(text: str, solid: list[tuple[int, int]]) -> str:
 
 def redact_text(text: str) -> str:
     """글에 든 비밀값을 가린다. 이미 가린 글에 다시 써도 바뀌지 않는다."""
-    if "PRIVATE KEY-----" in text:
-        text = _PEM.sub(rf"\1\n{SECRET_MARK}\2", text)
     if not _hinted(text):
         return text
-    text, solid = _redact_json(text) if '"' in text else (text, [])
+    text, solid = _redact_structured(text) if '"' in text or "PRIVATE KEY-----" in text else (text, [])
     return _redact_lines(text, solid)

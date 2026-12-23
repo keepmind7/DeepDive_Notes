@@ -3363,3 +3363,183 @@ def test_redact_value_on_the_next_line(text):
 def test_redact_keeps_ordinary_next_line(text):
     from app.redact import redact_text
     assert redact_text(text) == text
+
+
+# ---------- 9차 검수: 원문 누락·요약 검증·설명 링크·복구·소요 시간·비밀값 ----------
+
+@pytest.mark.parametrize("raw", [None, b"", b"  \r\n"])
+def test_missing_extract_keeps_summary_until_new_pair_is_ready(notes_dir, monkeypatch, raw):
+    nid = make_note(kind="text", source_file="source.md", title="문서", status="done")["id"]
+    d = notes_dir / nid
+    (d / "summary.md").write_text("이전 요약", encoding="utf-8")
+    if raw is not None:
+        (d / "extract.md").write_bytes(raw)
+    c = client()
+    assert not c.get(f"/api/notes/{nid}").json()["extract"]
+    assert not c.get(f"/api/notes/{nid}/status").json()["has_extract"]
+    monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: None)
+
+    def fail(*args):
+        raise RuntimeError("가져오기 실패")
+    monkeypatch.setitem(P._PROCESSORS, "text", fail)
+    assert c.post(f"/api/notes/{nid}/reextract").status_code == 200
+    assert P.read_text(nid, "summary.md") == "이전 요약"
+    P._work_one(nid)
+    assert P.read_text(nid, "summary.md") == "이전 요약" and P.read_meta(nid)["status"] == "done"
+    monkeypatch.setitem(P._PROCESSORS, "text", lambda *a: "새 원문")
+    monkeypatch.setattr(P, "run_claude", lambda *a, **k: "새 요약")
+    P.reextract(nid)
+    P._work_one(nid)
+    assert _pair_of(notes_dir, nid) == ["새 요약", "새 원문"]
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_rollback_without_previous_extract_keeps_summary_only(notes_dir, monkeypatch, restart):
+    nid = make_note(status="done", reextracting=True)["id"]
+    d = notes_dir / nid
+    (d / "summary.md").write_text("이전 요약", encoding="utf-8")
+    (d / P.EXTRACT_NEXT).write_text("새 원문", encoding="utf-8")
+    replace = P._replace
+
+    def locked(src, dst, *args, **kw):
+        if src.name == P.SUMMARY_NEXT or (restart and src.name == "extract.md"):
+            raise PermissionError("잠김")
+        replace(src, dst, *args, **kw)
+    with monkeypatch.context() as mp:
+        mp.setattr(P, "_replace", locked)
+        with pytest.raises(PermissionError):
+            P._swap_in_reextract(d, d / P.EXTRACT_NEXT, "새 요약", {})
+    if restart:
+        assert P.swap_state(nid) == "pending"
+        _start_without_threads(monkeypatch)
+    assert P.read_pair(nid) == (None, "이전 요약", None)
+
+
+@pytest.mark.parametrize("action", ["resummarize", "reextract", "video-extras"])
+def test_tags_without_summary_do_not_replace_previous_result(notes_dir, monkeypatch, action):
+    nid = make_note(kind="video", url="https://youtu.be/abcdefghijk", status="done", tags=["이전"])["id"]
+    d = notes_dir / nid
+    (d / "summary.md").write_text("이전 요약", encoding="utf-8")
+    (d / "extract.md").write_text("이전 원문", encoding="utf-8")
+    _video_pipeline(monkeypatch, notes_dir)
+    monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: None)
+    monkeypatch.setattr(P, "run_claude", lambda *a, **k: "TAGS: demo, test")
+    r = client().post(f"/api/notes/{nid}/{action}", json={"preset": "default"} if action == "resummarize" else None)
+    assert r.status_code == 200
+    P._work_one(nid)
+    m = P.read_meta(nid)
+    assert _pair_of(notes_dir, nid) == ["이전 요약", "이전 원문"]
+    assert m["status"] == "done" and m["tags"] == ["이전"] and "요약 본문" in m["error"]
+    assert not m.get("next_extras") and not m.get("extra_links") and not P.swap_state(nid)
+
+
+@pytest.mark.parametrize("next_extras", [["깨짐"], "깨짐", {"extra_links": 2, "extras_at": []}])
+def test_recovering_invalid_staged_extras_allows_other_jobs_to_start(notes_dir, monkeypatch, next_extras):
+    nid = make_note(kind="video", status="running", reextracting="extras", next_extras=next_extras,
+                    extra_links=[{"url": "https://old.example/"}], extras_at="2026-01-01")["id"]
+    other = make_note()["id"]
+    d = notes_dir / nid
+    (d / P.EXTRACT_NEXT).write_text("새 원문", encoding="utf-8")
+    (d / P.SUMMARY_NEXT).write_text("새 요약", encoding="utf-8")
+    P._write_mark(d, "forward")
+    _start_without_threads(monkeypatch)
+    assert P.is_busy(other) and P.read_pair(nid) == (None, "새 요약", "새 원문")
+    m = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+    assert m["status"] == "done" and not m["next_extras"] and m["extra_links"] == [] and m["extras_at"] is None
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_video_reextract_without_description_clears_only_new_versions_links(notes_dir, monkeypatch, enabled):
+    old = [{"url": "https://old.example/", "src": "설명"}]
+    nid = make_note(kind="video", url="https://youtu.be/abcdefghijk", status="done",
+                    extra_links=old, extras_at="2025-01-01")["id"]
+    d = notes_dir / nid
+    (d / "extract.md").write_text("옛 원문", encoding="utf-8")
+    (d / "summary.md").write_text("옛 요약", encoding="utf-8")
+    _video_pipeline(monkeypatch, notes_dir, extras=RuntimeError("설명 없음"))
+    monkeypatch.setattr(config, "VIDEO_EXTRAS", enabled)
+    monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: None)
+    real = P.run_claude
+    monkeypatch.setattr(P, "run_claude", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("요약 실패")))
+    P.reextract(nid)
+    P._work_one(nid)
+    assert P.read_meta(nid)["extra_links"] == old and P.read_meta(nid)["extras_at"] == "2025-01-01"
+    monkeypatch.setattr(P, "run_claude", real)
+    P.reextract(nid)
+    P._work_one(nid)
+    m = P.read_meta(nid)
+    assert m["status"] == "done" and not m["error"] and P.EXTRAS_MARK not in P.read_text(nid, "extract.md")
+    assert not m["extra_links"] and not m["extras_at"] and not m["next_extras"]
+
+
+def test_stats_write_failure_does_not_waste_generated_summary(notes_dir, monkeypatch):
+    nid = _done_note(notes_dir, "기사", "글")
+    real = P._write_atomic
+
+    def locked(path, *args, **kw):
+        if path == P._stats_path():
+            raise PermissionError("통계 잠김")
+        return real(path, *args, **kw)
+    monkeypatch.setattr(P, "_write_atomic", locked)
+    monkeypatch.setattr(P, "run_claude", lambda *a, **k: "새 요약")
+    P.process(nid)
+    assert P.read_text(nid, "summary.md") == "새 요약" and P.read_meta(nid)["status"] == "done"
+
+
+@pytest.mark.parametrize("value", ["1e309", "NaN", "9" * 400])
+def test_stats_ignore_nonfinite_samples(notes_dir, value):
+    P._stats_path().write_text('{"summarize":[{"size":1024,"elapsed":' + value + '}]}', encoding="utf-8")
+    assert P._expected_sec("summarize", 1000) == round(P._default_expected("summarize", 1000))
+    assert not P._load_stats()["summarize"]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("//demo:UrlSafe777@example.org/a", "//demo:<YOUR_VALUE>@example.org/a"),
+    ("비밀번호: 쉬운값1234", "비밀번호: <YOUR_VALUE>"),
+    ("password: 한글1234", "password: <YOUR_VALUE>"),
+    ('curl -u "admin:hello spacesTAIL" https://example.org/', 'curl -u "admin:<YOUR_VALUE>" https://example.org/'),
+    ("curl --user='me:a b' -I https://x.io", "curl --user='me:<YOUR_VALUE>' -I https://x.io"),
+    ('curl -u admin:"one two" https://x.io', 'curl -u admin:"<YOUR_VALUE>" https://x.io'),
+    ('curl -u admin:one -U "proxy:two words" https://x.io',
+     'curl -u admin:<YOUR_VALUE> -U "proxy:<YOUR_VALUE>" https://x.io'),
+    ('curl.exe --proxy-user="proxy name:hi tail" --user="admin:one two"',
+     'curl.exe --proxy-user="proxy name:<YOUR_VALUE>" --user="admin:<YOUR_VALUE>"'),
+    (r'curl -u "me:a \"b\" tail" https://x.io', 'curl -u "me:<YOUR_VALUE>" https://x.io'),
+    ('http -a "demo:hello world" https://x.io', 'http -a "demo:<YOUR_VALUE>" https://x.io'),
+    ('mysql -p"pass WITHCURL123" db', 'mysql -p"<YOUR_VALUE>" db'),
+    ("mariadb -p'가상 값' db", "mariadb -p'<YOUR_VALUE>' db"),
+])
+def test_redact_credentials_with_quotes_or_missing_scheme(text, expected):
+    from app.redact import redact_text
+    assert redact_text(text) == expected and redact_text(expected) == expected
+
+
+@pytest.mark.parametrize("key", ["private_key", "body"])
+def test_pem_inside_json_remains_parseable(key):
+    from app.redact import redact_text
+    pem = "-----BEGIN PRIVATE KEY-----\nFAKE_EXAMPLE_123\n-----END PRIVATE KEY-----\n"
+    raw = json.dumps({key: pem, "other": "data"})
+    masked = redact_text(raw)
+    assert "FAKE_EXAMPLE_123" not in masked and json.loads(masked)["other"] == "data"
+    assert redact_text(masked) == masked
+    mixed = redact_text(pem + raw + "\n" + pem)
+    assert "FAKE_EXAMPLE_123" not in mixed and masked in mixed
+    assert "FAKE_EXAMPLE_123" not in json.loads(redact_text(json.dumps(pem)))
+
+
+def test_no_credentials_in_install_prompts_obsidian_or_retry_log(notes_dir, tmp_path_factory):
+    from app import export_obsidian as X, toolbox as T
+    nid = _done_note(notes_dir, "제목", "글")
+    (notes_dir / nid / "summary.md").write_text("https://github.com/example/demo", encoding="utf-8")
+    url = "//demo:UrlSafe777@example.org/a"
+    T.save_user("gh:example/demo", memo="\n".join([url, "비밀번호: 쉬운값1234", 'curl -u "admin:hello spacesTAIL"',
+                                                 'mysql -p"pass WITHCURL123" db']))
+    vault = tmp_path_factory.mktemp("vault")
+    X.export(str(vault))
+    documents = [T.install_prompt(["gh:example/demo"], target)["text"] for target in T.TARGETS]
+    documents.append((vault / X.SUBDIR / f"{X.TOOLBOX_NAME}.md").read_text(encoding="utf-8"))
+    for doc in documents:
+        assert all(s not in doc for s in ("UrlSafe777", "쉬운값1234", "spacesTAIL", "WITHCURL123"))
+    video = make_note(kind="video", url="https://youtu.be/abcdefghijk")["id"]
+    P._fail(video, _V403 + " " + url)
+    assert "UrlSafe777" not in (notes_dir / video / "meta.json").read_text(encoding="utf-8")

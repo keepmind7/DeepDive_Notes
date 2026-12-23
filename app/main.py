@@ -289,7 +289,7 @@ def note_status(nid: str):
     memo = (pipeline.read_text(nid, "memo.md") or "").rstrip()
 
     def has(name: str) -> bool:   # 상세 응답의 !!summary·!!extract와 같은 뜻 (빈 파일·깨진 파일 = 없음)
-        return bool(pipeline._read_cached(config.NOTES_DIR / nid / name))
+        return bool(pipeline._read_cached(config.NOTES_DIR / nid / name).strip())
     return {
         **meta,
         "video_id": pipeline.youtube_id(meta.get("url")) if meta.get("kind") == "video" else None,
