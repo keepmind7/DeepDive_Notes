@@ -1057,7 +1057,7 @@ async function refresh(light = false) {
   noteData = n;
   setSwitching(false);
   const key = JSON.stringify([n.status, n.stage, n.stage_detail, n.title, n.error, n.queue_position, n.retry_at,
-    n.summarized_at, n.tags, n.steps, !!n.summary, !!n.extract, n.download, n.completed_note, n.busy, !!n.reextracting, n.swap]);
+    n.summarized_at, n.tags, n.steps, !!n.summary, !!n.extract, n.download, n.completed_note, n.busy, !!n.reextracting, n.damaged, n.left_out, n.swap]);
   if (key !== lastRender) {
     const was = lastRender && JSON.parse(lastRender);
     const listChanged = !was || was[0] !== n.status || was[3] !== n.title || (was.at(-1) ?? null) !== (n.swap ?? null);
@@ -1091,6 +1091,14 @@ function renderNote(n) {
         const t = allNotes.find((x) => x.id === id)?.title || "(삭제된 노트)";
         return `<a data-open="${id}">[${i + 1}] ${esc(t)}</a>`;
       }).join(" · ")}</div>` : "";
+  const leftOut = n.left_out?.length
+    ? `<div class="notice">⚠️ 노트 ${n.left_out.length}개는 읽을 수 없거나 묶을 수 없어 뺐습니다: ${n.left_out.map(esc).join(", ")}</div>` : "";
+  // 있기는 한데 글자가 깨져 읽을 수 없는 파일 (메모는 메모 칸에서 알린다)
+  const bad = (n.damaged || []).filter((f) => f !== "memo.md");
+  const damaged = bad.length && !["queued", "running"].includes(n.status)
+    ? `<div class="notice">⚠️ ${bad.map((f) => f === "summary.md" ? "요약" : "원문").join("·")} 파일의 글자가 깨져 읽을 수 없습니다. ${
+        n.kind !== "bundle" && bad.includes("extract.md") ? `<button class="btn ghost xs" data-act="reextract">⟲ 추출부터 다시</button>를 누르면 새로 만듭니다.`
+        : n.extract ? "'다시 요약'을 누르면 새로 만듭니다." : "이 묶음은 지우고 다시 만들어 주세요."} (메모·채팅은 그대로 남습니다)</div>` : "";
 
   let status = "";
   // 표시 파일이 깨진 노트가 '추출부터 다시'를 하는 중인지. 파일엔 '처리 중'인데 실제로는 아니면(서버가 꺼져 끊김) 하는 중이 아니다
@@ -1165,6 +1173,7 @@ function renderNote(n) {
       <div class="acts"><button class="btn ghost xs" data-act="rename" title="제목 수정">✏️</button>
       <button class="btn ghost xs danger" data-act="delete" title="노트 삭제">삭제</button></div></div>
     ${status}
+    ${damaged}${leftOut}
     ${n.status === "done" && n.error ? `<div class="notice">⚠️ 마지막 작업(다시 요약 등)은 실패했습니다 (이전 요약을 보여줍니다): ${esc(n.error)}</div>` : ""}
     ${toolbar}
     ${n.summary ? `<article class="card md" id="summaryCard">${md(n.summary)}</article>` : ""}`;
@@ -1353,8 +1362,8 @@ async function renderTrash() {
   $("trashEmptyBtn").hidden = !r.notes.length;
   $("trashBody").innerHTML = r.notes.length ? r.notes.map((n) => `<div class="trow">${kindIcon(n)}
       <div class="tti"><b title="${esc(n.title)}">${esc(n.title)}</b>
-        <small>${n.deleted_at ? `지운 때 ${fmtWhen(n.deleted_at)}` : ""}${n.created_at ? ` · 등록 ${esc(dateOf(n.created_at))}` : ""}${left(n.deleted_at)}</small></div>
-      <button class="btn ghost xs" data-restore="${esc(n.id)}">↩ 복구</button>
+        <small>${n.deleted_at ? `지운 때 ${fmtWhen(n.deleted_at)}` : ""}${n.created_at ? ` · 등록 ${esc(dateOf(n.created_at))}` : ""}${left(n.deleted_at)}${n.damaged ? `⚠️ 노트 정보가 깨져 복구할 수 없습니다. 글 파일은 notes/_trash/${esc(n.id)}에 있습니다.` : ""}</small></div>
+      ${n.damaged ? "" : `<button class="btn ghost xs" data-restore="${esc(n.id)}">↩ 복구</button>`}
       <button class="btn ghost xs danger" data-purge="${esc(n.id)}" data-title="${esc(n.title)}">완전히 삭제</button></div>`).join("")
     : `<div class="empty">휴지통이 비어 있습니다.</div>`;
 }
@@ -1893,6 +1902,10 @@ function linkWiki(root) {
 
 function memoCardHtml(n) {
   const d = memoDraft(n.id);
+  if (n.damaged?.includes("memo.md")) return `<section class="card memo"><div class="chead"><h3>✍️ 내 메모</h3></div>
+    <div class="notice">⚠️ 메모 파일의 글자가 깨져 읽을 수 없습니다. 남은 글을 살릴 수 있도록 덮어쓰지 않고 그대로 두었습니다.
+      notes/${esc(n.id)}/memo.md를 고치거나 다른 곳으로 옮기면 다시 쓸 수 있습니다.</div>
+    ${d ? `<details><summary>저장되지 않은 초안 보기</summary><pre>${esc(d.text) || "(빈 메모)"}</pre></details>` : ""}</section>`;
   return `<section class="card memo"><div class="chead"><h3>✍️ 내 메모</h3>
       <button class="btn ghost xs" data-act="memo-edit">${n.memo ? "편집" : "메모 쓰기"}</button></div>
     ${d ? `<div class="mconflict"><strong>⚠️ 저장되지 않은 메모 초안이 있습니다</strong> (${fmtWhen(new Date(d.at).toISOString())}에 쓰던 글).
@@ -1947,7 +1960,7 @@ function ytLinksCardHtml(n) {
 function renderExtras(n) {
   if (memo.editing && memo.nid === n.id) return;    // 메모 편집 중에는 다시 그리지 않음
   const box = $("nExtras");
-  const key = JSON.stringify([n.id, n.memo, memoDraft(n.id)?.at, n.links, allNotes.length, n.extra_links, n.extras_at, n.extras_error,
+  const key = JSON.stringify([n.id, n.memo, n.damaged, memoDraft(n.id)?.at, n.links, allNotes.length, n.extra_links, n.extras_at, n.extras_error,
     n.kind === "video" && ["queued", "running"].includes(n.status), !!n.extract]);
   if (!box || box.dataset.key === key) return;
   box.dataset.key = key;
@@ -1965,7 +1978,7 @@ function setMemoState(text, err = false) {
 // 바뀌었으면 저장할 때 충돌 화면(두 글 비교)이 뜬다
 function startMemoEdit(draft = null) {
   const n = noteData;
-  if (!n) return;
+  if (!n || n.damaged?.includes("memo.md")) return;   // 읽을 수 없는 메모는 덮어쓰지 않는다 (서버도 막는다)
   memo = { nid: n.id, editing: true, text: draft ? draft.text : n.memo || "", saved: n.memo || "", timer: 0, conflict: null };
   memoBase[n.id] = draft && draft.base !== undefined ? draft.base : n.memo_version;
   $("nExtras").querySelector(".memo").outerHTML = `<section class="card memo"><div class="chead"><h3>✍️ 내 메모</h3>

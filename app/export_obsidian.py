@@ -355,7 +355,7 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
     # 요약을 잠깐 못 읽은 노트(파일이 잠김 등)도 마찬가지: 노트 폴더가 남아 있는데 이번에 내보내지 못한 노트는
     # 모두 보호한다. 지우는 것은 지운 노트·바뀐 제목·끈 선택지의 파일뿐이다.
     notes = P.list_notes()
-    summaries, ext_read = {}, {}
+    summaries, ext_read, memos = {}, {}, {}
     for m in notes:
         # 한 노트의 요약과 원문은 '추출부터 다시'의 바꾸기와 겹치지 않게 잠금 안에서 함께 읽는다.
         # (요약만 먼저 다 읽고 원문을 나중에 읽으면, 그사이 바꾸기가 끝난 노트는 이전 요약과 새 원문이 짝지어진다)
@@ -367,6 +367,10 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
             except (OSError, UnicodeDecodeError, KeyError):
                 text = None
             if not (text and text.strip()):   # 빈 요약(잠깐 비었거나 덜 써짐)으로 지난번에 내보낸 노트를 덮어쓰지 않는다
+                continue
+            try:   # 메모를 못 읽었는데 메모 없이 새로 쓰면, 지난번에 내보낸 (아직 읽을 수 있는) 메모가 사라진다
+                memos[m["id"]] = (P.read_strict(m["id"], "memo.md") or "").strip()
+            except (OSError, UnicodeDecodeError, KeyError):
                 continue
             summaries[m["id"]] = text
             if extract:
@@ -425,7 +429,7 @@ def _export(root: Path, manifest: dict | None, extract: bool, note_chat: bool, g
         nid, name = m["id"], names[m["id"]]
         vid = P.youtube_id(m["url"]) if m.get("kind") == "video" and m.get("url") else None
         summary = summaries[nid]
-        memo = (P.read_text(nid, "memo.md") or "").strip()
+        memo = memos[nid]
         ext_text, ext_name = ext_texts.get(nid), kept_ext.get(nid)
         if ext_text:
             ext_name = _assign(f"{name} (원문)", ext_used, root / EXTRACT_SUBDIR, managed)

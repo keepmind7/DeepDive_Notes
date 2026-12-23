@@ -111,11 +111,12 @@ def _scan(text: str) -> tuple[dict, list[tuple[str, tuple[str, ...], str]]]:
     found: dict[str, dict] = {}
     loose: list[tuple[str, tuple[str, ...], str]] = []
     in_code = False
-    for raw in text.splitlines():
+    # 키·토큰 값이 창고 화면·문서·요청문 어디에도 남지 않게 읽을 때 바로 가린다. 값이 다음 줄에 있는 설정도 있어 글 전체를 한 번에 본다
+    for raw in redact_text(text).splitlines():
         if raw.lstrip().startswith("```"):
             in_code = not in_code
             continue
-        line = redact_text(raw.strip())   # 키·토큰 값이 창고 화면·문서·요청문 어디에도 남지 않게 읽을 때 바로 가린다
+        line = raw.strip()
         # 같은 줄이 '하는 일'과 출처에도 쓰이므로 원문을 창고에 담기 전에 옵션 값을 뺀다.
         if "codex mcp add" in line and re.search(r"\s--(?:env|oauth-client-secret)[ =]", line):
             server = _MCP_NAME.search(line)

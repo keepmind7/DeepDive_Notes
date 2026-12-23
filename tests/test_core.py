@@ -2722,8 +2722,8 @@ def test_youtube_downloads_use_node_without_remote_scripts(notes_dir, monkeypatc
     ('{"password": "ab\\\\", "x": "y"}', '{"password": "<YOUR_VALUE>", "x": "y"}'),
     ('{"cfg": "{\\"password\\": \\"abTAIL\\"}"}', '{"cfg": "{\\"password\\": \\"<YOUR_VALUE>\\"}"}'),
     ('password: "잘린 값 TAIL', 'password: "<YOUR_VALUE>'),
-    ('password = ("abTAIL")', "password = (<YOUR_VALUE>)"),
-    ('passwords: ["a]TAIL", "b"]', "passwords: [<YOUR_VALUE>]"),
+    ('password = ("abTAIL")', 'password = ("<YOUR_VALUE>")'),
+    ('passwords: ["a]TAIL", "b"]', 'passwords: ["<YOUR_VALUE>", "<YOUR_VALUE>"]'),
     # 주소: 매개변수는 &에서 끝나고, 아이디:비밀번호@도 가린다
     ("https://x.io/a?token=abc&lang=ko", "https://x.io/a?token=<YOUR_VALUE>&lang=ko"),
     ("https://x.io/a?v=1&sig=abc#t", "https://x.io/a?v=1&sig=<YOUR_VALUE>#t"),
@@ -2751,7 +2751,7 @@ def test_secrets_are_masked_whole(line, masked):
     "API_KEY=process.env.API_KEY", 'api_key=os.environ["X"], model="m"', "API_KEY=$(cat key.txt) npm start", "PWD=/home/me",
     "max_tokens=4096", "--max-tokens 4096", "https://x.io/?keyword=mcp", "keyboard=us", "--token 옵션을 쓰면",
     "--password-stdin registry.io", "--private-key ~/.ssh/id_rsa", '"password=" 를 입력하고', "비밀번호: 8자 이상",
-    "토큰: 200,000개", "단축키: `GPT-6.2-Sol`", 'password: {"value": "x"}', 'password=""', 'KeyError: "some_column"',
+    "토큰: 200,000개", "단축키: `GPT-6.2-Sol`", 'password: {"type": "string"}', 'password=""', 'KeyError: "some_column"',
     "docker run -u 1000:1000 -p 8080:80 img", "Authorization: Bearer <YOUR_VALUE>"])
 def test_secret_masking_leaves_code_and_prose(line):
     from app.redact import redact_text
@@ -3024,3 +3024,342 @@ def test_damaged_retry_counters_start_from_zero(notes_dir, key, msg, bad):
     P._fail(nid, msg)
     m = P.read_meta(nid)
     assert m["status"] == "waiting" and m[key] == 1 and len(m["retry_log"]) == 1
+
+
+# ---------- 8차 검수: 값이 떨어져 있는 비밀값·JSON 형식·휴지통 복구·설명 댓글 갱신·깨진 글 파일·리포트 개수 ----------
+
+_V = "Zq7xTail9Kw"   # 가상 비밀값
+
+
+@pytest.mark.parametrize("text", [
+    '{"args": ["-y", "pkg", "--api-key", "@"]}', "args: ['--password', '@']", '["-e", "API_KEY=@"]', '["API_KEY", "@"]',
+    '{"args": [\n  "--api-key",\n  "@", // 주석\n]}',                                    # 주석이 있어 JSON이 아님
+    '{"name": "DB_PASSWORD", "value": "@"}', '<add key="Password" value="@"/>', "<password>@</password>",
+    "<key>API_KEY</key>\n<string>@</string>", "env:\n  - name: DB_PASSWORD\n    value: @",
+    'password:\n  "@"', "password: |\n  @", "--token \\\n  @", 'API_KEYS = [\n  "@",\n]', "- --api-key\n- @",
+    "sshpass -p @ ssh me@host", "mysql -u root -p@ db", "docker login -u me -p @ ghcr.io", "redis-cli -a @ ping",
+    "aws configure set aws_secret_access_key @", "npm config set //registry.npmjs.org/:_authToken @",
+    'gh secret set API_KEY --body "@"', "echo @ | docker login --password-stdin", "machine github.com login me password @",
+    "curl -b 'x' -H 'Cookie: session=@'", "Authorization: ApiKey @", "https://hooks.slack.com/services/T0/B0/@",
+    "https://x.io/?next=https%3A%2F%2Fy.io%3Ftoken%3D@%26a%3D1", "| API_KEY | @ | 필수 |", "password: “@”", "password: !!str @",
+    "비밀번호는 `@` 입니다", "비밀번호는 @입니다", "시크릿 키: @", "암호: @", "비밀번호(필수): @", "비밀번호 (예: @)", "the password is @.",
+    "password → @", 'setPassword("@")', 'os.getenv("API_KEY") or "@"', "password={{ x | default('@') }}", "password=$(echo @)",
+    "password=<@>", "password=$@", "password=a</b>@", "password: 가@", "pw=@", "PIN=@"])
+def test_secrets_away_from_their_name_are_masked(text):
+    from app.redact import redact_text
+    out = redact_text(text.replace("@", _V) if "me@host" not in text else text.replace("-p @", f"-p {_V}"))
+    assert _V not in out and "Tail" not in out and "<YOUR_VALUE>" in out
+    assert redact_text(out) == out
+
+
+@pytest.mark.parametrize("text", [
+    '{"사진 id": "data:image/jpeg;base64,abcd1234"}', 'secrets = ["API_KEY", "DB_PASSWORD"]', '{"required": ["API_KEY", "DB_PASSWORD"]}',
+    '{"password": {"type": "string", "description": "로그인 비밀번호"}}', '{"total_tokens": 12345678}', '{"name": "HOST", "value": "abcd1234"}',
+    "| password | string | 필수 |", "| API_KEY | OpenAI 키 |", "| `--token` | `GITHUB_TOKEN` |", "비밀번호는 `config.json`에 저장한다",
+    "비밀번호는 8자 이상", "password is required", "토큰은 128K까지", "API 키는 OpenAI 콘솔에서 만든다", "docker run -p 8080:80 img",
+    "mysql -u root -p", "mysql -P 3306", "mkdir -p abc123de", "password:\n  required", "- API 키:\n  - 발급 방법", "auth: required",
+    'getPassword("db1prod2")', "--token\n  string", "password: !secret wifi_password", "https://localhost:3000/@vite/client2",
+    'credentials: "same-origin"', "pin: 7"])
+def test_masking_leaves_names_docs_and_plain_values(text):
+    from app.redact import redact_text
+    assert redact_text(text) == text
+
+
+def test_masked_json_stays_json():
+    """숫자 비밀번호·목록·글 속 JSON·이스케이프가 섞여도 가린 뒤에 올바른 JSON이고, 비밀값이 아닌 값은 그대로다."""
+    import random
+    from app.redact import redact_text
+    assert redact_text('{"password": 12345678, "port": 80}') == '{"password": "<YOUR_VALUE>", "port": 80}'
+    assert redact_text('설정 `{"api_key": -3}` 참고') == '설정 `{"api_key": "<YOUR_VALUE>"}` 참고'
+    assert redact_text('  "password": 12345678,') == '  "password": "<YOUR_VALUE>",'   # JSON의 한 줄만 있을 때
+    rnd = random.Random(8)
+    names = ["password", "apiKey", "token", "Authorization", "passwords", "비밀번호", "key", "url", "args", "env", "name", "value"]
+    chars = "abcXYZ019\"\\'`$&;,{}[]()<>:=/ #%\n\t한é"
+
+    def value(depth=0):
+        k = rnd.random()
+        if k < .5 or depth > 2:
+            return "".join(rnd.choice(chars) for _ in range(rnd.randint(0, 12)))
+        if k < .65:
+            return rnd.choice([12345678, 0, -3, 1.5, None, True])
+        if k < .75:
+            return json.dumps({rnd.choice(names): value(3)}, ensure_ascii=False)
+        if k < .87:
+            return [value(depth + 1) for _ in range(rnd.randint(0, 3))]
+        return {rnd.choice(names): value(depth + 1) for _ in range(rnd.randint(0, 3))}
+
+    def shape(v):   # 가려도 구조(이름·개수)는 같아야 한다
+        return {k: shape(x) for k, x in v.items()} if isinstance(v, dict) else [shape(x) for x in v] if isinstance(v, list) else 0
+    for _ in range(2500):
+        obj = {rnd.choice(names): value() for _ in range(rnd.randint(1, 3))}
+        text = json.dumps(obj, ensure_ascii=rnd.random() < .5, indent=rnd.choice([None, 2]))
+        out = redact_text(text)
+        assert shape(json.loads(out)) == shape(obj), text
+        assert redact_text(out) == out, text
+
+
+def test_secret_on_next_line_stays_out_of_exports(notes_dir, tmp_path_factory):
+    from app import export_obsidian as X, toolbox as T
+    nid = _done_note(notes_dir, "에이", "본문")
+    (notes_dir / nid / "summary.md").write_text(
+        "- [alpha](https://github.com/o/alpha) — 스킬\n```bash\nclaude mcp add alpha -- npx -y github:o/alpha --api-key " + _V
+        + "\n```\n- https://github.com/o/beta 설정: `{\"args\": [\"--token\", \"" + _V + "\"], \"password\": 12345678}`\n", encoding="utf-8")
+    items = T.collect()
+    texts = [json.dumps(items, ensure_ascii=False)] + [T.install_prompt([x["key"] for x in items], t)["text"] for t in T.TARGETS]
+    vault = tmp_path_factory.mktemp("vault")
+    X.export(str(vault))
+    texts.append((vault / X.SUBDIR / f"{X.TOOLBOX_NAME}.md").read_text(encoding="utf-8"))
+    assert all(_V not in t and "12345678" not in t and "beta" in t for t in texts)
+
+
+_BAD_META = [b'{"id": "x', b"\xff\xfe\x00", b"[]", "bad kind"]
+
+
+@pytest.mark.parametrize("raw", _BAD_META)
+def test_restoring_a_damaged_trash_note_keeps_it_in_the_trash(notes_dir, raw):
+    nid = _done_note(notes_dir, "에이", "본문")
+    P.delete_note(nid)
+    path = notes_dir / "_trash" / nid / "meta.json"
+    raw = json.dumps({"id": nid, "title": "남은 제목", "kind": "?", "status": "done"}).encode() if raw == "bad kind" else raw
+    path.write_bytes(raw)
+    c = client()
+    r = c.post(f"/api/trash/{nid}/restore")
+    assert r.status_code == 409 and f"notes/_trash/{nid}" in r.json()["detail"]
+    row, = c.get("/api/trash").json()["notes"]
+    assert row["id"] == nid and row["damaged"] is True and path.read_bytes() == raw and not (notes_dir / nid).exists()
+    assert c.delete(f"/api/trash/{nid}").status_code == 200 and not P.is_trashed(nid)
+
+
+@pytest.mark.parametrize("step", ["_write_atomic", "_move_dir"])
+def test_failed_restore_leaves_the_note_in_the_trash(notes_dir, monkeypatch, step):
+    nid = _done_note(notes_dir, "에이", "본문")
+    P.delete_note(nid)
+    at = P.list_trash()[0]["deleted_at"]
+
+    def locked(*a):
+        raise PermissionError(13, "잠김") if step == "_write_atomic" else P.NotCancellable("잠김")
+    with monkeypatch.context() as m:
+        m.setattr(P, step, locked)
+        assert client().post(f"/api/trash/{nid}/restore").status_code == 409
+    row, = P.list_trash()
+    assert row["deleted_at"] == at and not row["damaged"] and P.list_notes() == []
+    assert P.restore_note(nid)["deleted_at"] is None and [m["id"] for m in P.list_notes()] == [nid]
+
+
+def test_restore_drops_unfinished_reextract(notes_dir):
+    nid = _done_note(notes_dir, "에이", "본문")
+    (notes_dir / nid / P.EXTRACT_NEXT).write_text("덜 된 새 원문", encoding="utf-8")
+    _edit_meta(notes_dir / nid, reextracting=True, status="waiting")
+    P.delete_note(nid)
+    m = P.restore_note(nid)
+    assert m["status"] == "done" and not m["reextracting"] and not (notes_dir / nid / P.EXTRACT_NEXT).exists()
+
+
+def _extras_note(notes_dir, monkeypatch, run):
+    nid = make_note(kind="video", url="https://youtu.be/abcdefghijk", title="영상", status="done", summarized_at=P._now(),
+                    extra_links=[{"url": "https://old.example", "src": "설명", "text": ""}], extras_at="2026-01-01T00:00:00")["id"]
+    (notes_dir / nid / "summary.md").write_text("옛 요약", encoding="utf-8")
+    (notes_dir / nid / "extract.md").write_text("옛 원문", encoding="utf-8")
+    monkeypatch.setattr(P, "enqueue", lambda n: True)
+    monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: None)
+    monkeypatch.setattr(P, "_fetch_video_extras", lambda u: {"description": "새 설명 https://new.example/a", "comments": [], "comment_note": None})
+    monkeypatch.setattr(P, "run_claude", run)
+    P.refresh_video_extras(nid)
+    P._pending.append(nid)
+    P._work_one(nid)
+    return nid
+
+
+def _pair_of(notes_dir, nid):
+    return [(notes_dir / nid / n).read_text(encoding="utf-8") for n in ("summary.md", "extract.md")]
+
+
+def test_failed_extras_refresh_keeps_summary_extract_and_links(notes_dir, monkeypatch):
+    def fail(*a, **k):
+        raise RuntimeError("Claude 실패")
+    nid = _extras_note(notes_dir, monkeypatch, fail)
+    m = P.read_meta(nid)
+    assert _pair_of(notes_dir, nid) == ["옛 요약", "옛 원문"] and m["status"] == "done" and "Claude 실패" in m["error"]
+    assert [l["url"] for l in m["extra_links"]] == ["https://old.example"] and m["extras_at"] == "2026-01-01T00:00:00"
+    assert not m["reextracting"] and not m["next_extras"] and not (notes_dir / nid / P.EXTRACT_NEXT).exists()
+
+
+def test_extras_refresh_swaps_everything_after_success(notes_dir, monkeypatch):
+    nid = _extras_note(notes_dir, monkeypatch, lambda *a, **k: "새 요약")
+    m = P.read_meta(nid)
+    summary, extract = _pair_of(notes_dir, nid)
+    assert summary == "새 요약" and extract.startswith("옛 원문") and "새 설명" in extract
+    assert [l["url"] for l in m["extra_links"]] == ["https://new.example/a"] and m["extras_at"] > "2026-01-02"
+    assert m["status"] == "done" and not m["reextracting"] and not m["next_extras"] and not m.get("reextracted_at")
+    assert P.swap_state(nid) is None
+
+
+def test_extras_refresh_resumes_after_limit_wait(notes_dir, monkeypatch):
+    """요약에서 사용량 한도로 기다리는 동안에도 이전 원문·요약이 짝이고, 이어 할 때 설명·댓글을 다시 받지 않는다."""
+    def limited(*a, **k):
+        monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: "2099-01-01T00:00:00")
+        raise RuntimeError("usage limit")
+    nid = _extras_note(notes_dir, monkeypatch, limited)
+    assert P.read_meta(nid)["status"] == "waiting" and _pair_of(notes_dir, nid) == ["옛 요약", "옛 원문"]
+    monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: None)
+    monkeypatch.setattr(P, "_fetch_video_extras", None)
+    monkeypatch.setattr(P, "run_claude", lambda *a, **k: "새 요약")
+    P.retry(nid)
+    P._pending.append(nid)
+    P._work_one(nid)
+    summary, extract = _pair_of(notes_dir, nid)
+    assert summary == "새 요약" and "새 설명" in extract and P.read_meta(nid)["extra_links"][0]["url"] == "https://new.example/a"
+
+
+_BAD_TEXT = [b"# \xec\x9a\x94\xff\xfe bad", b"\x00" * 64]
+
+
+@pytest.mark.parametrize("raw", _BAD_TEXT)
+@pytest.mark.parametrize("name", ["summary.md", "extract.md", "memo.md"])
+def test_damaged_text_file_does_not_stop_other_screens(notes_dir, tmp_path_factory, monkeypatch, name, raw):
+    monkeypatch.setattr(P, "enqueue", lambda n: True)
+    ok, bad = _done_note(notes_dir, "비", "본문"), _done_note(notes_dir, "에이", "본문")
+    (notes_dir / bad / name).write_bytes(raw)
+    P.invalidate_graph()
+    c = client()
+    for path in (f"/api/notes/{bad}", f"/api/notes/{ok}", f"/api/notes/{bad}/status", "/api/graph", "/api/notes?q=본문", "/api/toolbox"):
+        assert c.get(path).status_code == 200, path
+    assert c.get(f"/api/notes/{bad}").json()["damaged"] == [name] and c.get(f"/api/notes/{ok}").json()["damaged"] == []
+    r = c.post("/api/reports/weekly", json={"days": 7})
+    assert r.status_code == 200 and "2개" in r.json()["title"] and set(r.json()["note_ids"]) == {ok, bad}
+    assert c.post("/api/export/obsidian", json={"dir": str(tmp_path_factory.mktemp("v"))}).status_code == 200
+    assert (notes_dir / bad / name).read_bytes() == raw   # 깨진 파일은 건드리지 않는다
+
+
+def test_damaged_memo_is_never_overwritten(notes_dir, tmp_path_factory):
+    from app import export_obsidian as X
+    nid = _done_note(notes_dir, "에이", "본문")
+    P.save_memo(nid, "내가 쓴 메모")
+    vault = tmp_path_factory.mktemp("vault")
+    X.export(str(vault))
+    (notes_dir / nid / "memo.md").write_bytes(_BAD_TEXT[0])
+    r = client().put(f"/api/notes/{nid}/memo", json={"text": "새 메모"})
+    assert r.status_code == 400 and "memo.md" in r.json()["detail"] and (notes_dir / nid / "memo.md").read_bytes() == _BAD_TEXT[0]
+    assert X.export(str(vault))["held"] == 1   # 이미 내보낸 (읽을 수 있는) 메모를 지우지 않는다
+    assert any("내가 쓴 메모" in f.read_text(encoding="utf-8") for f in vault.rglob("*.md"))
+
+
+def test_report_counts_only_notes_it_really_used(notes_dir, monkeypatch):
+    monkeypatch.setattr(P, "enqueue", lambda n: True)
+    a, only_summary, empty, both_bad, swapping = (_done_note(notes_dir, t, "본문") for t in ("가", "나", "다", "라", "마"))
+    (notes_dir / only_summary / "extract.md").unlink()   # 리포트는 요약으로 만들므로 넣는다
+    for f in ("summary.md", "extract.md"):
+        (notes_dir / empty / f).write_text(" \n", encoding="utf-8")
+        (notes_dir / both_bad / f).write_bytes(_BAD_TEXT[0])
+    (notes_dir / swapping / P.SWAP_MARK).write_text(_BROKEN, encoding="utf-8")
+    m = P.create_weekly_report()
+    assert set(m["note_ids"]) == {a, only_summary} and "2개" in m["title"] and m["source"] == "노트 2개 묶음"
+    assert sorted(x[0] for x in m["left_out"]) == ["다", "라", "마"]
+    assert client().get(f"/api/notes/{m['id']}").json()["left_out"] == m["left_out"]
+    with pytest.raises(P.UserError, match="뺀 노트"):
+        P.create_bundle([a, both_bad])
+
+
+def test_long_extract_standing_in_for_a_summary_is_shortened(notes_dir, monkeypatch):
+    monkeypatch.setattr(P, "enqueue", lambda n: True)
+    nid = _done_note(notes_dir, "가", "본문 " * 50000)
+    (notes_dir / nid / "summary.md").write_bytes(_BAD_TEXT[0])
+    m = P.create_weekly_report()
+    assert len((notes_dir / m["id"] / "source.md").read_text(encoding="utf-8")) < P.BUNDLE_NOTE_CHARS + 1000
+
+
+@pytest.mark.parametrize("has_summary", [True, False])
+def test_retry_with_damaged_extract_extracts_again(notes_dir, monkeypatch, has_summary):
+    nid = make_note(kind="text", title="글", status="error", source="x", source_file="source.md")["id"]
+    d = notes_dir / nid
+    (d / "source.md").write_text("원래 글", encoding="utf-8")
+    (d / "extract.md").write_bytes(_BAD_TEXT[0])
+    if has_summary:
+        (d / "summary.md").write_text("옛 요약", encoding="utf-8")
+    monkeypatch.setattr(P, "enqueue", lambda n: True)
+    monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: None)
+    monkeypatch.setattr(P, "run_claude", lambda *a, **k: "새 요약")
+    P.retry(nid)
+    P._pending.append(nid)
+    P._work_one(nid)
+    summary, extract = _pair_of(notes_dir, nid)
+    assert P.read_meta(nid)["status"] == "done" and summary == "새 요약" and "원래 글" in extract
+
+
+@pytest.mark.parametrize("raw", [b"\xff\xfe", b"[]", b'{"summarize": 3}', b'{"summarize": [1, {"size": "a", "elapsed": 1}, {"size": 9}]}'])
+def test_damaged_time_records_do_not_stop_processing(notes_dir, raw):
+    P._stats_path().write_bytes(raw)
+    assert P._expected_sec("summarize", 1000) >= 10
+    P._record_elapsed("summarize", 1000, 12.3)
+    assert P._load_stats()["summarize"] == [{"size": 1000, "elapsed": 12.3}]
+
+
+@pytest.mark.parametrize("raw", _BAD_META[:3])
+def test_opening_a_note_with_damaged_meta_explains_why(notes_dir, raw):
+    nid = _done_note(notes_dir, "에이", "본문")
+    (notes_dir / nid / "meta.json").write_bytes(raw)
+    c = client()
+    for r in (c.get(f"/api/notes/{nid}"), c.get(f"/api/notes/{nid}/status"), c.delete(f"/api/notes/{nid}"), c.post(f"/api/notes/{nid}/retry")):
+        assert r.status_code == 409 and "meta.json" in r.json()["detail"]
+    assert (notes_dir / nid / "meta.json").read_bytes() == raw
+
+
+@pytest.mark.parametrize("text", [
+    'password:\n{v}',
+    'password:\n\n{v}',
+    'API_KEY:\n{v}',
+    'API_KEY=\n{v}',
+    '- 비밀번호:\n  {v}',
+    '비밀번호:\n  {v}',
+    '비밀번호:\n`{v}`',
+    '비밀번호:\n```\n{v}\n```',
+    'password:\n```\n{v}\n```',
+    'password:\n\n```text\n{v}\n```',
+    '**API Key**:\n`{v}`',
+    'API Key:\n{v}',
+    '### API Key\n{v}',
+    '**비밀번호**\n{v}',
+    '**비밀번호:**\n{v}',
+    '비밀번호：\n{v}',
+    '--api-key \\\n  {v}',
+    'tool --api-key \\\n{v} \\\n --x',
+    'export API_KEY=\\\n{v}',
+    'export API_KEY=\\\n  {v}',
+    'password: \\\n  {v}',
+    'password:\n  user: bob\n  value: {v}',
+    'password:\n  value: {v}',
+    'password: |\n  {v}\n',
+    'Access Token:\n\n{v}',
+])
+def test_redact_value_on_the_next_line(text):
+    from app.redact import redact_text
+    out = redact_text(text.replace("{v}", "abc12345"))
+    assert "abc12345" not in out and "<YOUR_VALUE>" in out
+    assert redact_text(out) == out
+
+
+@pytest.mark.parametrize("text", [
+    '비밀번호:\n다음과 같이 바꾸세요',
+    'password:\nThis is the password field',
+    'password:\n- 길이 8자 이상',
+    'password:\nuser1234 계정으로 로그인',
+    'password:\nnpm install abc',
+    'API_KEY=\nOTHER_KEY=\n',
+    'API_KEY=\nMODEL=gpt-4o\n',
+    'API_KEY:\n```bash\nnpm install x\n```',
+    '### 토큰\nclaude',
+    '### API Key\n1. 설정을 엽니다',
+    '**토큰**\nsettings.json',
+    'token:\nclaude',
+    'password:\n  type: string\n  minLength: 8',
+    'password:\n  type: string\nvalue: 5 apples',
+    '## Key\nREADME.md',
+    '**Key**\nClaude Code 2.0',
+    '비밀번호:\n\n\n\n\nabc12345 는 버전입니다',
+    'password:\n  valueFrom:\n    secretKeyRef:\n      name: db',
+    'password:\n```\nThis is a doc\n```',
+    'API_KEY=\n<YOUR_VALUE>',
+])
+def test_redact_keeps_ordinary_next_line(text):
+    from app.redact import redact_text
+    assert redact_text(text) == text

@@ -153,11 +153,16 @@ class MemoIn(BaseModel):
 
 def _get(nid: str) -> dict:
     try:
-        return pipeline.read_meta(nid)
+        meta = pipeline.read_meta(nid)
+        if not pipeline._meta_ok(meta, nid):
+            raise ValueError(nid)
+        return meta
     except (KeyError, FileNotFoundError):
         if pipeline.is_trashed(nid):   # 화면이 '휴지통에 있음 · 복구'를 보여 줄 수 있게
             raise HTTPException(404, {"message": "휴지통에 있는 노트입니다", "trashed": True})
         raise HTTPException(404, "노트를 찾을 수 없습니다")
+    except ValueError:   # JSON·글자 인코딩이 깨졌거나 필수 항목이 이상함 (목록에서도 빠져 있다)
+        raise HTTPException(409, f"노트 정보가 깨져 열 수 없습니다. notes/{nid}/meta.json을 확인해 주세요 (파일은 지우지 않았습니다)")
 
 
 def _get_idle(nid: str, reextracting: bool = False) -> dict:
@@ -265,6 +270,7 @@ def detail(nid: str):
         "queue_position": pipeline.queue_position(nid),
         "busy": pipeline.is_busy(nid),   # 파일엔 '처리 중'인데 실제로는 아닌(멈춘) 노트를 화면이 알아보게
         "swap": swap,   # '추출부터 다시' 결과를 맞추는 중(pending)·못 맞춤(broken)
+        "damaged": pipeline.damaged_files(nid),   # 있기는 한데 글자가 깨져 읽을 수 없는 파일 이름
         "summary": summary,
         "extract": extract,
         "chat": pipeline.read_chat(nid),
@@ -280,14 +286,10 @@ def note_status(nid: str):
     """처리 중 진행 상황만 (요약·추출본·채팅 본문 없이). 화면이 1.5~3초마다 묻는다.
     has_summary·has_extract·memo_version이 바뀌면 화면이 전체(/api/notes/{id})를 다시 받는다."""
     meta = _get(nid)
-    d = pipeline.note_dir(nid)
     memo = (pipeline.read_text(nid, "memo.md") or "").rstrip()
 
-    def has(name: str) -> bool:   # 상세 응답의 !!summary·!!extract와 같은 뜻 (빈 파일 = 없음)
-        try:
-            return (d / name).stat().st_size > 0
-        except OSError:
-            return False
+    def has(name: str) -> bool:   # 상세 응답의 !!summary·!!extract와 같은 뜻 (빈 파일·깨진 파일 = 없음)
+        return bool(pipeline._read_cached(config.NOTES_DIR / nid / name))
     return {
         **meta,
         "video_id": pipeline.youtube_id(meta.get("url")) if meta.get("kind") == "video" else None,
