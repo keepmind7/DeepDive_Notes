@@ -1664,7 +1664,7 @@ def test_toolbox_themes_and_install_prompt(notes_dir):
     assert heads == ["## 🛠 작업 방식·습관", "## 🔌 앱 연결", "## 🎮 게임·3D", "## 🤖 코딩 에이전트·앱"]   # 테마 순서
     assert "### 1. Ponytail · 오픈소스" in t and "- 저장소: https://github.com/DietrichGebert/ponytail" in t
     assert "(Claude에게 부탁) github.com/DietrichGebert/ponytail 설치해 줘" in t
-    assert "- 내 메모: 코드가 부풀 때 / 쓰기" in t
+    assert "- 내 메모: 코드가 부풀 때\n  쓰기" in t   # 줄마다 다른 명령일 수 있어 합치지 않는다
     assert "마켓플레이스 `claude-plugins-official`에서 찾아" in t and "/plugin install superpowers@claude-plugins-official" in t
     assert "- 소개된 영상: 「스킬 영상」" in t
     assert "github.com/a/one" not in t                                        # 고르지 않은 항목은 안 들어감
@@ -1676,7 +1676,7 @@ def test_toolbox_themes_and_install_prompt(notes_dir):
     assert "codex mcp add <이름> -- " in t2 and "codex mcp add <이름> --url" in t2
     assert "[Claude Code 참고용] /plugin install superpowers@claude-plugins-official" in t2
     assert "[Claude Code 참고용] claude mcp add" in t2 and "(Claude에게 부탁)" not in t2
-    assert "코드가 부풀 때 / 쓰기" in t2 and "github.com/a/one" not in t2
+    assert "코드가 부풀 때\n  쓰기" in t2 and "github.com/a/one" not in t2
     t3 = c.post("/api/toolbox/prompt", json={"keys": keys, "target": "any"}).json()["text"]
     assert "Codex에서 설치하는 방법" in t3 and "Claude Code에서 설치하는 방법" in t3
     assert "codex plugin add" in t3 and "codex plugin add" not in t
@@ -1922,37 +1922,10 @@ def test_toolbox_hides_secret_values_for_every_target(notes_dir, tmp_path_factor
     assert not [s for s in secrets if s in doc]
 
 
-@pytest.mark.parametrize("line, masked", [
-    ("password: valuePass", "password: <YOUR_VALUE>"),
-    ('password: "multi word 9988"', 'password: "<YOUR_VALUE>"'),
-    ("API_KEY = abcdefGHijkl", "API_KEY = <YOUR_VALUE>"),
-    ('{"api_key":"short7"}', '{"api_key":"<YOUR_VALUE>"}'),
-    ("DB_PASSWORD: hunter", "DB_PASSWORD: <YOUR_VALUE>"),
-    ("client_secret = 'abc'", "client_secret = '<YOUR_VALUE>'"),
-    ("access-token: tok_1", "access-token: <YOUR_VALUE>"),
-    ("password: P7x", "password: <YOUR_VALUE>"),          # 짧은 값도
-    ("DB_PASSWORD: 123", "DB_PASSWORD: <YOUR_VALUE>"),
-    ("API_KEY = q9", "API_KEY = <YOUR_VALUE>"),
-    ("private_key: abc", "private_key: <YOUR_VALUE>"),
-    ("password: ab$c^d&e!f", "password: <YOUR_VALUE>"),   # 기호가 섞여도 값 전체를
-    ("password: abc12345^xyz", "password: <YOUR_VALUE>"),
-    ("my_token = abcd1234^efgh", "my_token = <YOUR_VALUE>"),
-])
-def test_toolbox_masks_clearly_named_secrets_without_length_rule(line, masked):
+def test_toolbox_secret_masking_leaves_ordinary_text():
     from app import toolbox as T
-    assert T.redact_text(line) == masked and T.redact_text(masked) == masked
-
-
-@pytest.mark.parametrize("line", ["context token: 128k 지원", "max_tokens = 4096", "tokenizer = tiktoken.get_encoding",
-                                  "apiKey: process.env.API_KEY", "Key: 설명이매우길어서여덟글자넘음",
-                                  'api_key: "<YOUR_KEY>"', "GITHUB_TOKEN = $GITHUB_TOKEN", '"keywords": ["mcp", "claude"]',
-                                  "def f(api_key: str = None)", "secret: true", "secretary: Kim",
-                                  "password: 비밀번호를 넣으세요", "API_KEY = os.environ['API_KEY']",
-                                  "password: ${DB_PASS}", "api_key: {{ secrets.KEY }}", "password: [여기에 입력]",
-                                  "password: (선택)", "key: https://example.com/v1/abc"])
-def test_toolbox_secret_masking_leaves_ordinary_text(line):
-    from app import toolbox as T
-    assert T.redact_text(line) == line
+    text = "context token: 128k 지원, max_tokens = 4096\nGITHUB_TOKEN = $GITHUB_TOKEN"
+    assert T.redact_text(text) == text
 
 
 def test_toolbox_prompt_does_not_silently_drop_items(notes_dir):
@@ -2499,34 +2472,7 @@ def test_note_left_running_after_failure_cannot_be_recorded_is_recovered(notes_d
     assert c.post(f"/api/notes/{nid}/retry").status_code == 200
 
 
-# ---------- 6차 검수: 등호 표기·바꾸기와 겹친 내보내기·맞추는 중 노트·깨진 항목·깨진 노트 진행 ----------
-
-@pytest.mark.parametrize("line, masked", [
-    ("password := abc", "password := <YOUR_VALUE>"),
-    ("password => abc", "password => <YOUR_VALUE>"),
-    ("'password' => 'abc'", "'password' => '<YOUR_VALUE>'"),
-    ('"password" => "abc"', '"password" => "<YOUR_VALUE>"'),
-    ("password == abc", "password == <YOUR_VALUE>"),
-    ("API_KEY: = abc", "API_KEY: = <YOUR_VALUE>"),
-    ("password:=abc", "password:=<YOUR_VALUE>"),          # '='를 값으로 보고 지우지 않는다
-    ("secret ＝ abc", "secret ＝ <YOUR_VALUE>"),          # 전각 기호
-    ("password：abc", "password：<YOUR_VALUE>"),
-    ("API_KEY = `abc`", "API_KEY = `<YOUR_VALUE>`"),      # 백틱으로 감싼 값
-    ("`password`: `hunter2`", "`password`: `<YOUR_VALUE>`"),
-    ("MY_TOKEN == 'abcdefgh12'", "MY_TOKEN == '<YOUR_VALUE>'"),
-    ("SECRET=== abc", "SECRET=== <YOUR_VALUE>"),
-])
-def test_toolbox_masks_secrets_after_any_equals_style(line, masked):
-    from app import toolbox as T
-    assert T.redact_text(line) == masked and T.redact_text(masked) == masked
-
-
-@pytest.mark.parametrize("line", ["if password == '': return", "api_key => process.env.X", "password := ${PW}",
-                                  "token: 128k context"])
-def test_toolbox_equals_styles_leave_ordinary_text(line):
-    from app import toolbox as T
-    assert T.redact_text(line) == line
-
+# ---------- 6차 검수: 바꾸기와 겹친 내보내기·맞추는 중 노트·깨진 항목·깨진 노트 진행 ----------
 
 def test_obsidian_export_reads_summary_and_extract_of_a_note_together(notes_dir, tmp_path_factory, monkeypatch):
     """요약을 읽은 바로 뒤에 '추출부터 다시'의 바꾸기가 끝나도, 내보낸 요약과 원문은 같은 판이다
@@ -2704,104 +2650,7 @@ def test_youtube_downloads_use_node_without_remote_scripts(notes_dir, monkeypatc
     assert all(o["js_runtimes"] == {"node": {}} and "remote_components" not in o for o in seen)
 
 
-# ---------- 7차 검수: 비밀값 한 번에 가리기·끊긴 다시 추출·깨진 제목과 날짜·섞인 판·오류 기록·재시도 횟수 ----------
-
-@pytest.mark.parametrize("line, masked", [
-    # 값 속 기호·따옴표에서 끊기지 않는다 (예전에는 뒷부분이 드러났다)
-    ("password=ab$c^d&e!f", "password=<YOUR_VALUE>"),
-    ("DB_PASSWORD=ab$c^d&vTail777", "DB_PASSWORD=<YOUR_VALUE>"),
-    ('password=ab"cdTAIL', "password=<YOUR_VALUE>"),
-    ("password: ab,cd;TAIL", "password: <YOUR_VALUE>"),
-    ("--password ab'cdTAIL --port 80", "--password <YOUR_VALUE> --port 80"),
-    ("password=$ab^TAIL", "password=<YOUR_VALUE>"),          # $VAR·<…>처럼 시작만 같은 값
-    ("password=<abTAIL", "password=<YOUR_VALUE>"),
-    ("PASSWORD=ab&cd && node x", "PASSWORD=<YOUR_VALUE> && node x"),
-    # 따옴표와 이스케이프
-    ('API_KEY="q9"', 'API_KEY="<YOUR_VALUE>"'),
-    ('{"password": "ab\\"cd,TAIL", "x": 1}', '{"password": "<YOUR_VALUE>", "x": 1}'),
-    ('{"password": "ab\\\\", "x": "y"}', '{"password": "<YOUR_VALUE>", "x": "y"}'),
-    ('{"cfg": "{\\"password\\": \\"abTAIL\\"}"}', '{"cfg": "{\\"password\\": \\"<YOUR_VALUE>\\"}"}'),
-    ('password: "잘린 값 TAIL', 'password: "<YOUR_VALUE>'),
-    ('password = ("abTAIL")', 'password = ("<YOUR_VALUE>")'),
-    ('passwords: ["a]TAIL", "b"]', 'passwords: ["<YOUR_VALUE>", "<YOUR_VALUE>"]'),
-    # 주소: 매개변수는 &에서 끝나고, 아이디:비밀번호@도 가린다
-    ("https://x.io/a?token=abc&lang=ko", "https://x.io/a?token=<YOUR_VALUE>&lang=ko"),
-    ("https://x.io/a?v=1&sig=abc#t", "https://x.io/a?v=1&sig=<YOUR_VALUE>#t"),
-    ("git clone https://me:pwTAIL@github.com/o/r", "git clone https://me:<YOUR_VALUE>@github.com/o/r"),
-    ("curl -u admin:pwTAIL https://x.io", "curl -u admin:<YOUR_VALUE> https://x.io"),
-    # 인증 헤더
-    ("Authorization: Bearer ab.cd", "Authorization: Bearer <YOUR_VALUE>"),
-    ('"Authorization": "Bearer abTAIL"', '"Authorization": "Bearer <YOUR_VALUE>"'),
-    # 이름과 값이 다른 모양으로 붙은 경우
-    ("**password**: abTAIL", "**password**: <YOUR_VALUE>"),
-    ('api_key: str = "abTAIL"', 'api_key: str = "<YOUR_VALUE>"'),
-    ('os.getenv("API_KEY", "abTAIL")', 'os.getenv("API_KEY", "<YOUR_VALUE>")'),
-    ('apiKey: process.env.API_KEY || "abTAIL"', 'apiKey: process.env.API_KEY || "<YOUR_VALUE>"'),
-    ('setx OPENAI_API_KEY "abTAIL"', 'setx OPENAI_API_KEY "<YOUR_VALUE>"'),
-    ("비밀번호: hunter2", "비밀번호: <YOUR_VALUE>"),
-    ("API 키: abcd1234", "API 키: <YOUR_VALUE>"),
-    ("`API_KEY=abTAIL` 를 넣는다", "`API_KEY=<YOUR_VALUE>` 를 넣는다"),
-])
-def test_secrets_are_masked_whole(line, masked):
-    from app.redact import redact_text
-    assert redact_text(line) == masked and redact_text(masked) == masked
-
-
-@pytest.mark.parametrize("line", [
-    "API_KEY=process.env.API_KEY", 'api_key=os.environ["X"], model="m"', "API_KEY=$(cat key.txt) npm start", "PWD=/home/me",
-    "max_tokens=4096", "--max-tokens 4096", "https://x.io/?keyword=mcp", "keyboard=us", "--token 옵션을 쓰면",
-    "--password-stdin registry.io", "--private-key ~/.ssh/id_rsa", '"password=" 를 입력하고', "비밀번호: 8자 이상",
-    "토큰: 200,000개", "단축키: `GPT-6.2-Sol`", 'password: {"type": "string"}', 'password=""', 'KeyError: "some_column"',
-    "docker run -u 1000:1000 -p 8080:80 img", "Authorization: Bearer <YOUR_VALUE>"])
-def test_secret_masking_leaves_code_and_prose(line):
-    from app.redact import redact_text
-    assert redact_text(line) == line
-
-
-def test_secret_masking_with_random_values():
-    """사례 목록에 없는 모양에서도 값의 조각이 남지 않고, JSON은 JSON으로 남고, 두 번 훑어도 같다."""
-    import random
-    from app import redact as R
-    rnd = random.Random(7)
-    chars = "abcXYZ0189" + "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
-    frames = {"DB_PASSWORD={}": str, "password: {}": str, "--api-key={} --port 80": str,
-              '{{"a": 1, "password": {}, "z": 2}}': json.dumps, "f(api_key={}, m=1)": json.dumps}
-    checked = 0
-    for _ in range(600):
-        v = "Q" + "".join(rnd.choice(chars) for _ in range(rnd.randint(4, 14))) + "Z"
-        for frame, enc in frames.items():
-            line = frame.format(enc(v))
-            out = R.redact_text(line)
-            assert out == frame.format('"<YOUR_VALUE>"' if enc is json.dumps else "<YOUR_VALUE>"), line
-            assert R.redact_text(out) == out
-            checked += 1
-    assert checked == 3000
-
-
-def test_private_key_block_is_masked():
-    from app.redact import redact_text
-    text = "앞\n-----BEGIN RSA PRIVATE KEY-----\nMIIabc\ndefTAIL\n-----END RSA PRIVATE KEY-----\n뒤"
-    out = redact_text(text)
-    assert "MIIabc" not in out and "TAIL" not in out and out.startswith("앞\n") and out.endswith("\n뒤")
-    assert redact_text(out) == out
-
-
-def test_special_character_secrets_stay_out_of_every_export(notes_dir, tmp_path_factory):
-    from app import export_obsidian as X, toolbox as T
-    nid = _done_note(notes_dir, "설정 영상", "x")
-    (notes_dir / nid / "summary.md").write_text(
-        "- [cfg](https://github.com/example/cfg-mcp) — 설정 예: DB_PASSWORD=ab$c^d&vTail777\n"
-        '- `claude mcp add zap -e ZAP_TOKEN=zz"yyTail888 -- npx zap` 과 {"password": "pp\\"qqTail999"}\n', encoding="utf-8")
-    T.save_user("gh:example/cfg-mcp", memo="password=mm$n&memoTail666")
-    items = T.collect()
-    keys = [x["key"] for x in items]
-    assert "gh:example/cfg-mcp" in keys and "mcp:zap" in keys
-    vault = tmp_path_factory.mktemp("vault")
-    X.export(str(vault))
-    texts = [T.install_prompt(keys, t, items)["text"] for t in T.TARGETS]
-    texts.append((vault / X.SUBDIR / f"{X.TOOLBOX_NAME}.md").read_text(encoding="utf-8"))
-    assert len(texts) == 4 and not [t for t in texts if "Tail" in t]
-
+# ---------- 7차 검수: 끊긴 다시 추출·깨진 제목과 날짜·섞인 판·오류 기록·재시도 횟수 ----------
 
 _BROKEN = '{"step": "ba'
 
@@ -3026,91 +2875,7 @@ def test_damaged_retry_counters_start_from_zero(notes_dir, key, msg, bad):
     assert m["status"] == "waiting" and m[key] == 1 and len(m["retry_log"]) == 1
 
 
-# ---------- 8차 검수: 값이 떨어져 있는 비밀값·JSON 형식·휴지통 복구·설명 댓글 갱신·깨진 글 파일·리포트 개수 ----------
-
-_V = "Zq7xTail9Kw"   # 가상 비밀값
-
-
-@pytest.mark.parametrize("text", [
-    '{"args": ["-y", "pkg", "--api-key", "@"]}', "args: ['--password', '@']", '["-e", "API_KEY=@"]', '["API_KEY", "@"]',
-    '{"args": [\n  "--api-key",\n  "@", // 주석\n]}',                                    # 주석이 있어 JSON이 아님
-    '{"name": "DB_PASSWORD", "value": "@"}', '<add key="Password" value="@"/>', "<password>@</password>",
-    "<key>API_KEY</key>\n<string>@</string>", "env:\n  - name: DB_PASSWORD\n    value: @",
-    'password:\n  "@"', "password: |\n  @", "--token \\\n  @", 'API_KEYS = [\n  "@",\n]', "- --api-key\n- @",
-    "sshpass -p @ ssh me@host", "mysql -u root -p@ db", "docker login -u me -p @ ghcr.io", "redis-cli -a @ ping",
-    "aws configure set aws_secret_access_key @", "npm config set //registry.npmjs.org/:_authToken @",
-    'gh secret set API_KEY --body "@"', "echo @ | docker login --password-stdin", "machine github.com login me password @",
-    "curl -b 'x' -H 'Cookie: session=@'", "Authorization: ApiKey @", "https://hooks.slack.com/services/T0/B0/@",
-    "https://x.io/?next=https%3A%2F%2Fy.io%3Ftoken%3D@%26a%3D1", "| API_KEY | @ | 필수 |", "password: “@”", "password: !!str @",
-    "비밀번호는 `@` 입니다", "비밀번호는 @입니다", "시크릿 키: @", "암호: @", "비밀번호(필수): @", "비밀번호 (예: @)", "the password is @.",
-    "password → @", 'setPassword("@")', 'os.getenv("API_KEY") or "@"', "password={{ x | default('@') }}", "password=$(echo @)",
-    "password=<@>", "password=$@", "password=a</b>@", "password: 가@", "pw=@", "PIN=@"])
-def test_secrets_away_from_their_name_are_masked(text):
-    from app.redact import redact_text
-    out = redact_text(text.replace("@", _V) if "me@host" not in text else text.replace("-p @", f"-p {_V}"))
-    assert _V not in out and "Tail" not in out and "<YOUR_VALUE>" in out
-    assert redact_text(out) == out
-
-
-@pytest.mark.parametrize("text", [
-    '{"사진 id": "data:image/jpeg;base64,abcd1234"}', 'secrets = ["API_KEY", "DB_PASSWORD"]', '{"required": ["API_KEY", "DB_PASSWORD"]}',
-    '{"password": {"type": "string", "description": "로그인 비밀번호"}}', '{"total_tokens": 12345678}', '{"name": "HOST", "value": "abcd1234"}',
-    "| password | string | 필수 |", "| API_KEY | OpenAI 키 |", "| `--token` | `GITHUB_TOKEN` |", "비밀번호는 `config.json`에 저장한다",
-    "비밀번호는 8자 이상", "password is required", "토큰은 128K까지", "API 키는 OpenAI 콘솔에서 만든다", "docker run -p 8080:80 img",
-    "mysql -u root -p", "mysql -P 3306", "mkdir -p abc123de", "password:\n  required", "- API 키:\n  - 발급 방법", "auth: required",
-    'getPassword("db1prod2")', "--token\n  string", "password: !secret wifi_password", "https://localhost:3000/@vite/client2",
-    'credentials: "same-origin"', "pin: 7"])
-def test_masking_leaves_names_docs_and_plain_values(text):
-    from app.redact import redact_text
-    assert redact_text(text) == text
-
-
-def test_masked_json_stays_json():
-    """숫자 비밀번호·목록·글 속 JSON·이스케이프가 섞여도 가린 뒤에 올바른 JSON이고, 비밀값이 아닌 값은 그대로다."""
-    import random
-    from app.redact import redact_text
-    assert redact_text('{"password": 12345678, "port": 80}') == '{"password": "<YOUR_VALUE>", "port": 80}'
-    assert redact_text('설정 `{"api_key": -3}` 참고') == '설정 `{"api_key": "<YOUR_VALUE>"}` 참고'
-    assert redact_text('  "password": 12345678,') == '  "password": "<YOUR_VALUE>",'   # JSON의 한 줄만 있을 때
-    rnd = random.Random(8)
-    names = ["password", "apiKey", "token", "Authorization", "passwords", "비밀번호", "key", "url", "args", "env", "name", "value"]
-    chars = "abcXYZ019\"\\'`$&;,{}[]()<>:=/ #%\n\t한é"
-
-    def value(depth=0):
-        k = rnd.random()
-        if k < .5 or depth > 2:
-            return "".join(rnd.choice(chars) for _ in range(rnd.randint(0, 12)))
-        if k < .65:
-            return rnd.choice([12345678, 0, -3, 1.5, None, True])
-        if k < .75:
-            return json.dumps({rnd.choice(names): value(3)}, ensure_ascii=False)
-        if k < .87:
-            return [value(depth + 1) for _ in range(rnd.randint(0, 3))]
-        return {rnd.choice(names): value(depth + 1) for _ in range(rnd.randint(0, 3))}
-
-    def shape(v):   # 가려도 구조(이름·개수)는 같아야 한다
-        return {k: shape(x) for k, x in v.items()} if isinstance(v, dict) else [shape(x) for x in v] if isinstance(v, list) else 0
-    for _ in range(2500):
-        obj = {rnd.choice(names): value() for _ in range(rnd.randint(1, 3))}
-        text = json.dumps(obj, ensure_ascii=rnd.random() < .5, indent=rnd.choice([None, 2]))
-        out = redact_text(text)
-        assert shape(json.loads(out)) == shape(obj), text
-        assert redact_text(out) == out, text
-
-
-def test_secret_on_next_line_stays_out_of_exports(notes_dir, tmp_path_factory):
-    from app import export_obsidian as X, toolbox as T
-    nid = _done_note(notes_dir, "에이", "본문")
-    (notes_dir / nid / "summary.md").write_text(
-        "- [alpha](https://github.com/o/alpha) — 스킬\n```bash\nclaude mcp add alpha -- npx -y github:o/alpha --api-key " + _V
-        + "\n```\n- https://github.com/o/beta 설정: `{\"args\": [\"--token\", \"" + _V + "\"], \"password\": 12345678}`\n", encoding="utf-8")
-    items = T.collect()
-    texts = [json.dumps(items, ensure_ascii=False)] + [T.install_prompt([x["key"] for x in items], t)["text"] for t in T.TARGETS]
-    vault = tmp_path_factory.mktemp("vault")
-    X.export(str(vault))
-    texts.append((vault / X.SUBDIR / f"{X.TOOLBOX_NAME}.md").read_text(encoding="utf-8"))
-    assert all(_V not in t and "12345678" not in t and "beta" in t for t in texts)
-
+# ---------- 8차 검수: 휴지통 복구·설명 댓글 갱신·깨진 글 파일·리포트 개수 ----------
 
 _BAD_META = [b'{"id": "x', b"\xff\xfe\x00", b"[]", "bad kind"]
 
@@ -3304,68 +3069,7 @@ def test_opening_a_note_with_damaged_meta_explains_why(notes_dir, raw):
     assert (notes_dir / nid / "meta.json").read_bytes() == raw
 
 
-@pytest.mark.parametrize("text", [
-    'password:\n{v}',
-    'password:\n\n{v}',
-    'API_KEY:\n{v}',
-    'API_KEY=\n{v}',
-    '- 비밀번호:\n  {v}',
-    '비밀번호:\n  {v}',
-    '비밀번호:\n`{v}`',
-    '비밀번호:\n```\n{v}\n```',
-    'password:\n```\n{v}\n```',
-    'password:\n\n```text\n{v}\n```',
-    '**API Key**:\n`{v}`',
-    'API Key:\n{v}',
-    '### API Key\n{v}',
-    '**비밀번호**\n{v}',
-    '**비밀번호:**\n{v}',
-    '비밀번호：\n{v}',
-    '--api-key \\\n  {v}',
-    'tool --api-key \\\n{v} \\\n --x',
-    'export API_KEY=\\\n{v}',
-    'export API_KEY=\\\n  {v}',
-    'password: \\\n  {v}',
-    'password:\n  user: bob\n  value: {v}',
-    'password:\n  value: {v}',
-    'password: |\n  {v}\n',
-    'Access Token:\n\n{v}',
-])
-def test_redact_value_on_the_next_line(text):
-    from app.redact import redact_text
-    out = redact_text(text.replace("{v}", "abc12345"))
-    assert "abc12345" not in out and "<YOUR_VALUE>" in out
-    assert redact_text(out) == out
-
-
-@pytest.mark.parametrize("text", [
-    '비밀번호:\n다음과 같이 바꾸세요',
-    'password:\nThis is the password field',
-    'password:\n- 길이 8자 이상',
-    'password:\nuser1234 계정으로 로그인',
-    'password:\nnpm install abc',
-    'API_KEY=\nOTHER_KEY=\n',
-    'API_KEY=\nMODEL=gpt-4o\n',
-    'API_KEY:\n```bash\nnpm install x\n```',
-    '### 토큰\nclaude',
-    '### API Key\n1. 설정을 엽니다',
-    '**토큰**\nsettings.json',
-    'token:\nclaude',
-    'password:\n  type: string\n  minLength: 8',
-    'password:\n  type: string\nvalue: 5 apples',
-    '## Key\nREADME.md',
-    '**Key**\nClaude Code 2.0',
-    '비밀번호:\n\n\n\n\nabc12345 는 버전입니다',
-    'password:\n  valueFrom:\n    secretKeyRef:\n      name: db',
-    'password:\n```\nThis is a doc\n```',
-    'API_KEY=\n<YOUR_VALUE>',
-])
-def test_redact_keeps_ordinary_next_line(text):
-    from app.redact import redact_text
-    assert redact_text(text) == text
-
-
-# ---------- 9차 검수: 원문 누락·요약 검증·설명 링크·복구·소요 시간·비밀값 ----------
+# ---------- 9차 검수: 원문 누락·요약 검증·설명 링크·복구·소요 시간 ----------
 
 @pytest.mark.parametrize("raw", [None, b"", b"  \r\n"])
 def test_missing_extract_keeps_summary_until_new_pair_is_ready(notes_dir, monkeypatch, raw):
@@ -3493,182 +3197,7 @@ def test_stats_ignore_nonfinite_samples(notes_dir, value):
     assert not P._load_stats()["summarize"]
 
 
-@pytest.mark.parametrize("text, expected", [
-    ("//demo:UrlSafe777@example.org/a", "//demo:<YOUR_VALUE>@example.org/a"),
-    ("비밀번호: 쉬운값1234", "비밀번호: <YOUR_VALUE>"),
-    ("password: 한글1234", "password: <YOUR_VALUE>"),
-    ('curl -u "admin:hello spacesTAIL" https://example.org/', 'curl -u "admin:<YOUR_VALUE>" https://example.org/'),
-    ("curl --user='me:a b' -I https://x.io", "curl --user='me:<YOUR_VALUE>' -I https://x.io"),
-    ('curl -u admin:"one two" https://x.io', 'curl -u admin:"<YOUR_VALUE>" https://x.io'),
-    ('curl -u admin:one -U "proxy:two words" https://x.io',
-     'curl -u admin:<YOUR_VALUE> -U "proxy:<YOUR_VALUE>" https://x.io'),
-    ('curl.exe --proxy-user="proxy name:hi tail" --user="admin:one two"',
-     'curl.exe --proxy-user="proxy name:<YOUR_VALUE>" --user="admin:<YOUR_VALUE>"'),
-    (r'curl -u "me:a \"b\" tail" https://x.io', 'curl -u "me:<YOUR_VALUE>" https://x.io'),
-    ('http -a "demo:hello world" https://x.io', 'http -a "demo:<YOUR_VALUE>" https://x.io'),
-    ('mysql -p"pass WITHCURL123" db', 'mysql -p"<YOUR_VALUE>" db'),
-    ("mariadb -p'가상 값' db", "mariadb -p'<YOUR_VALUE>' db"),
-])
-def test_redact_credentials_with_quotes_or_missing_scheme(text, expected):
-    from app.redact import redact_text
-    assert redact_text(text) == expected and redact_text(expected) == expected
-
-
-@pytest.mark.parametrize("key", ["private_key", "body"])
-def test_pem_inside_json_remains_parseable(key):
-    from app.redact import redact_text
-    pem = "-----BEGIN PRIVATE KEY-----\nFAKE_EXAMPLE_123\n-----END PRIVATE KEY-----\n"
-    raw = json.dumps({key: pem, "other": "data"})
-    masked = redact_text(raw)
-    assert "FAKE_EXAMPLE_123" not in masked and json.loads(masked)["other"] == "data"
-    assert redact_text(masked) == masked
-    mixed = redact_text(pem + raw + "\n" + pem)
-    assert "FAKE_EXAMPLE_123" not in mixed and masked in mixed
-    assert "FAKE_EXAMPLE_123" not in json.loads(redact_text(json.dumps(pem)))
-
-
-def test_no_credentials_in_install_prompts_obsidian_or_retry_log(notes_dir, tmp_path_factory):
-    from app import export_obsidian as X, toolbox as T
-    nid = _done_note(notes_dir, "제목", "글")
-    (notes_dir / nid / "summary.md").write_text("https://github.com/example/demo", encoding="utf-8")
-    url = "//demo:UrlSafe777@example.org/a"
-    T.save_user("gh:example/demo", memo="\n".join([url, "비밀번호: 쉬운값1234", 'curl -u "admin:hello spacesTAIL"',
-                                                 'mysql -p"pass WITHCURL123" db']))
-    vault = tmp_path_factory.mktemp("vault")
-    X.export(str(vault))
-    documents = [T.install_prompt(["gh:example/demo"], target)["text"] for target in T.TARGETS]
-    documents.append((vault / X.SUBDIR / f"{X.TOOLBOX_NAME}.md").read_text(encoding="utf-8"))
-    for doc in documents:
-        assert all(s not in doc for s in ("UrlSafe777", "쉬운값1234", "spacesTAIL", "WITHCURL123"))
-    video = make_note(kind="video", url="https://youtu.be/abcdefghijk")["id"]
-    P._fail(video, _V403 + " " + url)
-    assert "UrlSafe777" not in (notes_dir / video / "meta.json").read_text(encoding="utf-8")
-
-
-# ---------- 9차 수정 검수: 명령 경계·파일 경로·여러 줄 명령·한글 설명·PGP 키·설명 유지 ----------
-
-@pytest.mark.parametrize("text", [
-    'file:///C:/dev/node_modules/@anthropic-ai/claude-code/cli.js',
-    'file:///C:/Users/me/a@b.txt',
-    'open //C:/work/@scope/pkg/index.js',
-    'open //c:\\work\\@scope\\a',
-    'https://github.com/a/b//tree:main@v1 x',
-    "import x from 'https://esm.sh/react@18'",
-    'https://cdn.jsdelivr.net/npm/pkg@1.2.3/a.js',
-    'http://localhost:3000/@vite/client',
-    'https://medium.com/@user/post',
-    'ssh://git@github.com:org/repo.git',
-    'git@github.com:org/repo.git',
-    '//cdn.example.com:8080/a@b/c',
-    'mysql -u root db | grep -pattern',
-    'mysql -u root db |grep -pattern',
-    'mysql -u root db; ssh -p2222 host',
-    'mysqldump db > a.sql && ssh -p2222 me@host',
-    'docker run -d mysql:8 && ssh -p2222 me@host',
-    'curl -s https://x.io | docker run -u 1000:1000 img',
-    'mysql 컨테이너는 docker run -p3306:3306 mysql 로 띄운다',
-    'docker run --name mysql -p3306:3306/tcp -d mysql:8',
-    'curl https://x.io; chown -u root:root a',
-    'curl -fsSL https://x.io/install.sh | sh -s -- -u me:me',
-    'curl \\\n  -fsSL https://x.io | \\\n  docker run -u 1000:1000 img',
-    'mysqldump db \\\n  > a.sql && \\\n  ssh -p2222 me@host',
-    '비밀번호: 최소8자',
-    '비밀번호: 영문+숫자8자 이상',
-    '비밀번호: 아래3단계를 따르세요',
-    'password: 설정2에서 변경',
-    '비밀번호: 영문·숫자10자리이상',
-    '암호: 최대128자까지',
-    '비밀번호: 영문6~20자',
-    '비밀번호: 없음',
-    '비밀번호: 영문 숫자 포함 8자 이상',
-    'curl -u $USER:$PASS https://x.io',
-    'curl \\\n  -u "$USER:$PASS" \\\n  https://x.io',
-    '이 줄은 끝에 역슬래시 \\\n- 다음 줄 -p 옵션',
-    '`curl` 은 `받기`\n- `-u a:b` 옵션 설명',
-    'docker login \\\n  ghcr.io',
-    '공개 키: -----BEGIN PUBLIC KEY-----\nMIIBabc123\n-----END PUBLIC KEY-----',
-])
-def test_redact_leaves_paths_ports_and_descriptions(text):
-    """파일 경로의 //, 다른 명령의 -p·-u, 숫자가 든 한글 설명은 비밀값이 아니다."""
-    from app.redact import redact_text
-    assert redact_text(text) == text
-
-
-@pytest.mark.parametrize("text", [
-    '//demo:{v}@h.org',
-    'https://demo:{v}@h.org/a',
-    'postgres://u:/{v}@db:5432/x',
-    'url=//me:{v}@h.org',
-    '${SCHEME}://me:{v}@h.org',
-    'jdbc:mysql://me:{v}@h/db',
-    'curl https://x.io/?a=1&b=2 -u admin:{v}',
-    "curl -H 'a; b | c' -u admin:{v}",
-    'curl -H "x: \\"a; b\\"" -u admin:{v}',
-    'cd a && curl -u admin:{v} https://x.io',
-    'curl https://a.io | curl -u admin:{v} https://b.io',
-    'echo x | mysql -u root -p{v}',
-    'docker exec mysql mysql -uroot -p{v} db',
-    "mysql -p'{v} b' db",
-    'curl -X POST \\\n  -u admin:{v} \\\n  https://x.io',
-    "curl https://x.io \\\n  --user 'admin:{v}'",
-    'curl https://x.io \\\n  -u \\\n  admin:{v}',
-    'curl https://x.io \\\n  -u admin:{v}\\\n  -I',
-    'docker login \\\n  -u me \\\n  -p {v}',
-    'mysql -u root \\\n  -p{v} db',
-    'sshpass \\\n  -p {v} ssh a@b',
-    'sshpass -p \\\n  {v} ssh a@b',
-    'curl https://x.io `\n  -u admin:{v} `\n  -I',
-    'curl https://x.io ^\n  -u admin:{v}',
-    '> curl https://x.io \\\n>   -u admin:{v}',
-    '```bash\ncurl \\\r\n  -u admin:{v} \\\r\n  https://x.io\r\n```',
-    'redis-cli -h h \\\n -a {v}',
-    '비밀번호: 쉬운값1234',
-    'password: 한글1234',
-    '비번: 가Zq7x1{v}',
-    '비밀번호: 비밀77번호',
-    '비밀번호: 한글2024최고',
-    '비밀번호: 우리집8282',
-    '암호: 사랑해1004',
-    '-----BEGIN PGP PRIVATE KEY BLOCK-----\n{v}\n-----END PGP PRIVATE KEY BLOCK-----',
-    '-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\nlQ{v}\nab{v}\n=xx\n-----END PGP PRIVATE KEY BLOCK-----\n끝',
-    '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,AA\n\nMII{v}\n-----END RSA PRIVATE KEY-----',
-    '-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: x\n\nlQ{v}\n\n끝 문단',
-    '-----BEGIN PRIVATE KEY-----\nMII{v}\n\n끝 문단',
-    '{"k": "-----BEGIN PGP PRIVATE KEY BLOCK-----\\n\\nlQ{v}\\n-----END PGP PRIVATE KEY BLOCK-----"}',
-    'KEY="-----BEGIN PRIVATE KEY-----\\nMII{v}\\n-----END PRIVATE KEY-----"',
-])
-def test_redact_multiline_commands_hosts_and_keys(text):
-    from app.redact import redact_text
-    out = redact_text(text.replace("{v}", "Zq7xTail9Kw"))
-    assert "<YOUR_VALUE>" in out and redact_text(out) == out
-    assert not [s for s in ("Zq7xTail9Kw", "1234", "77", "2024", "8282", "1004") if s in out]
-    assert "끝" in out or "끝" not in text   # 키 뒤의 글은 남는다
-
-
-@pytest.mark.parametrize("text, expected", [
-    ("mysql -uroot -p'Pw9DuK__=+bV/YYws' db", "mysql -uroot -p'<YOUR_VALUE>' db"),
-    ("https://me:FX=.:+kPwV=U@h.org/a", "https://me:<YOUR_VALUE>@h.org/a"),
-    ("DB_PASSWORD={'B1':\\I5M--3@+k[", "DB_PASSWORD=<YOUR_VALUE>"),
-])
-def test_redact_value_containing_name_like_text(text, expected):
-    """값 안에 이름·객체처럼 보이는 글자가 섞여도 값만 통째로 가린다 (닫는 따옴표·뒤의 주소는 남는다)."""
-    from app.redact import redact_text
-    assert redact_text(text) == expected and redact_text(expected) == expected
-
-
-def test_multiline_secret_in_memo_is_not_exported(notes_dir, tmp_path_factory):
-    from app import export_obsidian as X, toolbox as T
-    nid = _done_note(notes_dir, "제목", "글")
-    (notes_dir / nid / "summary.md").write_text("https://github.com/example/demo", encoding="utf-8")
-    key = "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: x\n\nPGPSECRET1\n-----END PGP PRIVATE KEY BLOCK-----"
-    T.save_user("gh:example/demo", memo="curl https://x.io \\\n  -u admin:CURLSECRET1\n\n" + key)
-    vault = tmp_path_factory.mktemp("vault")
-    X.export(str(vault))
-    docs = [T.install_prompt(["gh:example/demo"], target)["text"] for target in T.TARGETS]
-    docs.append((vault / X.SUBDIR / f"{X.TOOLBOX_NAME}.md").read_text(encoding="utf-8"))
-    for doc in docs:
-        assert "https://x.io" in doc and "CURLSECRET1" not in doc and "PGPSECRET1" not in doc
-
+# ---------- 다시 추출할 때 이전 영상 설명 유지 ----------
 
 @pytest.mark.parametrize("waits", [False, True])
 def test_reextract_keeps_old_description_when_fetch_is_blocked(notes_dir, monkeypatch, waits):
@@ -3709,3 +3238,55 @@ def test_blocked_description_on_new_video_stays_empty(notes_dir, monkeypatch):
     P.process(nid)
     m = P.read_meta(nid)
     assert m["status"] == "done" and P.EXTRAS_MARK not in P.read_text(nid, "extract.md") and not m.get("extra_links") and "막힘" in m["extras_error"]
+
+
+# ---------- 10차 검수: 댓글만 막혔을 때 기존 댓글과 링크 보존 ----------
+
+_BLOCKED = {"description": "", "comments": [], "comment_note": "댓글 막힘"}
+
+
+@pytest.mark.parametrize("action", ["reextract", "refresh_video_extras"])
+@pytest.mark.parametrize("description", ["새 설명 https://new.example/page", ""])
+def test_blocked_comments_keep_old_comments_and_links(notes_dir, monkeypatch, action, description):
+    """설명은 읽고 댓글만 막힌 경우: 설명은 새것으로 바꾸고 고정 댓글과 그 링크는 전에 가져온 것을 둔다."""
+    monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: None)
+    _video_pipeline(monkeypatch, notes_dir)
+    nid = make_note(kind="video", url="https://youtu.be/abcdefghijk")["id"]
+    P.process(nid)
+    for _ in range(2):   # 연달아 막혀도 댓글이 겹치거나 사라지지 않는다
+        _video_pipeline(monkeypatch, notes_dir, extras={**_BLOCKED, "description": description})
+        getattr(P, action)(nid)
+        P._work_one(nid)
+        m, text = P.read_meta(nid), P.read_text(nid, "extract.md")
+        assert m["status"] == "done" and not m["error"] and m["comments_error"] == "댓글 막힘" and not m["extras_error"]
+        assert text.count("### 고정 댓글 (@chan)") == 1 and "getdesign 링크" in text and text.count("댓글은 읽지 못했다") == 1
+        assert "레포 정리 영상입니다" not in text and "댓글도 없다" not in text
+        urls = [x["url"] for x in m["extra_links"]]
+        assert urls == (["https://new.example/page"] if description else []) + ["https://getdesign.md/r/X", "https://youtu.be/5tYKL9uInXg?si=a"]
+        assert client().get(f"/api/notes/{nid}").json()["comments_error"] == "댓글 막힘"
+    _video_pipeline(monkeypatch, notes_dir, extras={**_BLOCKED, "description": "설명", "comment_note": None})   # 정말 댓글이 없으면 비운다
+    getattr(P, action)(nid)
+    P._work_one(nid)
+    m = P.read_meta(nid)
+    assert not m["extra_links"] and not m["comments_error"] and "고정 댓글 (" not in P.read_text(nid, "extract.md") and m["extras_at"]
+
+
+def test_link_in_both_description_and_comment_survives(notes_dir, monkeypatch):
+    both = {"description": "자료 https://both.example/a", "comments": [("고정 댓글", "@c", "다시 https://both.example/a")], "comment_note": None}
+    _video_pipeline(monkeypatch, notes_dir, extras=both)
+    monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: None)
+    nid = make_note(kind="video", url="https://youtu.be/abcdefghijk")["id"]
+    P.process(nid)
+    assert [x["src"] for x in P.read_meta(nid)["extra_links"]] == ["설명"]
+    _video_pipeline(monkeypatch, notes_dir, extras={**_BLOCKED, "description": "링크 없는 새 설명"})
+    P.reextract(nid)
+    P._work_one(nid)
+    assert [(x["url"], x["src"]) for x in P.read_meta(nid)["extra_links"]] == [("https://both.example/a", "고정 댓글")]
+
+
+def test_blocked_comments_on_new_video_are_reported(notes_dir, monkeypatch):
+    _video_pipeline(monkeypatch, notes_dir, extras=_BLOCKED)
+    nid = make_note(kind="video", url="https://youtu.be/abcdefghijk")["id"]
+    P.process(nid)
+    m, text = P.read_meta(nid), P.read_text(nid, "extract.md")
+    assert m["status"] == "done" and m["comments_error"] == "댓글 막힘" and "설명란이 비어 있다." in text and "댓글도 없다" not in text

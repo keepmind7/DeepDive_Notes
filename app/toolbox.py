@@ -111,7 +111,7 @@ def _scan(text: str) -> tuple[dict, list[tuple[str, tuple[str, ...], str]]]:
     found: dict[str, dict] = {}
     loose: list[tuple[str, tuple[str, ...], str]] = []
     in_code = False
-    # 키·토큰 값이 창고 화면·문서·요청문 어디에도 남지 않게 읽을 때 바로 가린다. 값이 다음 줄에 있는 설정도 있어 글 전체를 한 번에 본다
+    # 설명과 설치 명령을 뽑기 전에 기본 키·토큰을 가린다.
     for raw in redact_text(text).splitlines():
         if raw.lstrip().startswith("```"):
             in_code = not in_code
@@ -498,7 +498,7 @@ def install_prompt(keys: list[str], target: str = "claude", items: list[dict] | 
             if desc:
                 out.append(f"- 하는 일: {desc}")
             if it["memo"]:
-                out.append("- 내 메모: " + redact_text(it["memo"].strip()).replace("\n", " / "))
+                out.append("- 내 메모: " + redact_text(it["memo"].strip()).replace("\n", "\n  "))   # 줄마다 다른 명령일 수 있어 줄을 합치지 않는다
             titles = [s["title"] for s in it["sources"][:2]]
             if titles:
                 out.append("- 소개된 영상: " + " · ".join(f"「{t}」" for t in titles))

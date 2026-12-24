@@ -1957,16 +1957,17 @@ function ytLinksCardHtml(n) {
       <small>${esc(l.src)} · ${esc(hostOf(l.url))}</small></div>${noteBtn(l)}</div>`).join("");
   const body = !n.extras_at
     ? `<div class="mempty">${n.extras_error ? "" : "이 노트에는 아직 영상 설명란·고정 댓글이 반영되지 않았습니다. "}가져오면 추출본 끝에 붙이고 요약을 다시 합니다 (영상은 다시 받지 않음).</div>`
-    : rows || `<div class="mempty">설명란·고정 댓글에 링크가 없습니다.</div>`;
+    : rows || `<div class="mempty">${n.comments_error ? "설명란에 링크가 없습니다." : "설명란·고정 댓글에 링크가 없습니다."}</div>`;
   return `<section class="card xlinks"><div class="chead"><h3>📌 설명·댓글 속 링크${L.length ? ` <span class="cnt">${L.length}</span>` : ""}</h3>${fetchBtn}</div>
-    ${n.extras_error ? `<div class="notice">⚠️ 설명·댓글을 가져오지 못했습니다: ${esc(n.extras_error)}${n.extras_at ? " (전에 가져온 설명·링크를 그대로 둡니다)" : ""}</div>` : ""}
+    ${n.extras_error ? `<div class="notice">⚠️ 설명·댓글을 가져오지 못했습니다: ${esc(n.extras_error)}${n.extras_at ? " (전에 가져온 설명·링크를 그대로 둡니다)" : ""}</div>`
+      : n.comments_error ? `<div class="notice">⚠️ 댓글을 가져오지 못했습니다: ${esc(n.comments_error)} (전에 가져온 고정 댓글과 링크가 있으면 그대로 둡니다)</div>` : ""}
     ${body}<div style="height:4px"></div></section>`;
 }
 
 function renderExtras(n) {
   if (memo.editing && memo.nid === n.id) return;    // 메모 편집 중에는 다시 그리지 않음
   const box = $("nExtras");
-  const key = JSON.stringify([n.id, n.memo, n.damaged, memoDraft(n.id)?.at, n.links, allNotes.length, n.extra_links, n.extras_at, n.extras_error,
+  const key = JSON.stringify([n.id, n.memo, n.damaged, memoDraft(n.id)?.at, n.links, allNotes.length, n.extra_links, n.extras_at, n.extras_error, n.comments_error,
     n.kind === "video" && ["queued", "running"].includes(n.status), !!n.extract]);
   if (!box || box.dataset.key === key) return;
   box.dataset.key = key;

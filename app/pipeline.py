@@ -260,7 +260,8 @@ def _meta_ok(meta, nid: str) -> bool:
 
 
 _TEXT_FIELDS = ("title", "url", "source", "channel", "created_at", "updated_at", "summarized_at", "reextracted_at",
-                "preset", "error", "stage", "stage_detail", "stage_started_at", "deleted_at")
+                "preset", "error", "stage", "stage_detail", "stage_started_at", "deleted_at",
+                "extras_error", "comments_error", "extras_at")
 _DATE_FIELDS = ("created_at", "updated_at", "summarized_at", "reextracted_at", "deleted_at")
 
 
@@ -1551,9 +1552,9 @@ def _process_video(nid: str, d: Path, meta: dict) -> str:
             raise
         except Exception as e:   # noqa: BLE001 — 설명·댓글을 못 읽어도 영상 분석은 계속한다
             yt_text, kept = _kept_extras(nid, meta) if meta.get("reextracting") else ("", None)
-            update_meta(nid, extras_error=_brief_error(e), next_extras=kept)
+            update_meta(nid, extras_error=_brief_error(e), comments_error=None, next_extras=kept)
     elif meta.get("reextracting"):
-        update_meta(nid, extras_error=None, next_extras=None)
+        update_meta(nid, extras_error=None, comments_error=None, next_extras=None)
     size_mb = video.stat().st_size / 1024 / 1024
     parts = _plan_parts(duration, size_mb)
     try:
@@ -1668,7 +1669,8 @@ def _fetch_video_extras(url: str) -> dict:
             "comment_note": note}
 
 
-def _extras_section(ex: dict, fetched_at: str) -> str:
+def _extras_section(ex: dict, fetched_at: str, old_comments: str = "") -> str:
+    """추출본에 붙일 설명·댓글 부분. 댓글을 읽지 못했으면 전에 가져온 댓글(old_comments)을 그대로 이어 붙인다."""
     lines = [EXTRAS_MARK, "", "---", "", "## 📌 영상 설명·고정 댓글", "",
              "> 영상 화면·음성이 아니라 업로더가 유튜브 설명란·댓글에 적은 글을 그대로 옮긴 것이다 "
              f"({fetched_at[:16].replace('T', ' ')} 기준).", ""]
@@ -1676,11 +1678,35 @@ def _extras_section(ex: dict, fetched_at: str) -> str:
         lines += ["### 영상 설명", "", _plain_md(ex["description"][:8000]), ""]
     for label, author, text in ex["comments"]:
         lines += [f"### {label} ({author.replace('<', '&lt;') or '작성자 미상'})", "", _plain_md(text[:4000]), ""]
+    note = ex.get("comment_note")
     if not ex["description"] and not ex["comments"]:
-        lines += ["설명란이 비어 있고, 고정 댓글·채널 주인 댓글도 없다.", ""]
-    if ex.get("comment_note"):
-        lines += [f"- 참고: 댓글은 읽지 못했다 ({ex['comment_note']})", ""]
+        lines += ["설명란이 비어 있다." if note else "설명란이 비어 있고, 고정 댓글·채널 주인 댓글도 없다.", ""]
+    if note:
+        if old_comments:
+            lines += [old_comments, ""]
+        lines += [f"{_COMMENTS_UNREAD}{' 전에 가져온 댓글을 그대로 둔다' if old_comments else ''} ({note})", ""]
     return "\n".join(lines).rstrip() + "\n"
+
+
+_COMMENTS_UNREAD = "- 참고: 댓글은 읽지 못했다."
+_COMMENT_HEAD = re.compile(r"^### ((?:고정|채널 주인) 댓글) \(", re.M)   # 설명·댓글 글의 줄 머리 #은 \\#로 적히므로 헷갈리지 않는다
+
+
+def _old_comments(nid: str, meta: dict) -> tuple[str, list[dict]]:
+    """이전 추출본에 있는 고정·채널 주인 댓글 부분과 그 속의 링크. 어느 판인지 모르면(맞추기 중) 비운다."""
+    part = "" if swap_state(nid) else (read_text(nid, "extract.md") or "").partition(EXTRAS_MARK)[2]
+    head = _COMMENT_HEAD.search(part)
+    if not head:
+        return "", []
+    text = part[head.start():].split(f"\n{_COMMENTS_UNREAD}")[0].split("\n- 참고: 댓글은 읽지 못했다 (")[0].rstrip()
+    links = []
+    for link in meta.get("extra_links") or []:
+        at = text.find(link["url"])
+        if link.get("src") != "설명":
+            links.append(link)
+        elif at >= 0:   # 설명과 댓글에 다 있던 주소: 새 설명에서 빠졌어도 댓글에는 남아 있다
+            links.append({**link, "src": [m for m in _COMMENT_HEAD.finditer(text) if m.start() < at][-1].group(1)})
+    return text, links
 
 
 def _video_extras_part(nid: str, url: str, staged: bool = False) -> str:
@@ -1690,11 +1716,15 @@ def _video_extras_part(nid: str, url: str, staged: bool = False) -> str:
     ex = _fetch_video_extras(url)
     _check_abort(nid)
     blocks = [("설명", ex["description"])] + [(label, text) for label, _, text in ex["comments"]]
-    at = _now()
-    found = {"extra_links": _extract_links(blocks), "extras_at": at}
-    update_meta(nid, extras_error=None, **({"next_extras": found} if staged else found))
+    at, links, kept = _now(), _extract_links(blocks), ""
+    if ex.get("comment_note"):   # 댓글만 막힘: 설명은 새것으로, 댓글과 그 링크는 전에 가져온 것으로
+        kept, old = _old_comments(nid, read_meta(nid))
+        seen = {canonical_key(x["url"]) for x in links}
+        links = (links + [x for x in old if canonical_key(x["url"]) not in seen])[:MAX_EXTRA_LINKS]
+    found = {"extra_links": links, "extras_at": at}
+    update_meta(nid, extras_error=None, comments_error=ex.get("comment_note"), **({"next_extras": found} if staged else found))
     invalidate_graph()   # 링크한 주소가 이미 노트로 있으면 그래프에 연결된다
-    return _extras_section(ex, at)
+    return _extras_section(ex, at, kept)
 
 
 def _kept_extras(nid: str, meta: dict) -> tuple[str, dict | None]:
@@ -2101,7 +2131,7 @@ def process(nid: str) -> None:
             except (Aborted, KeyError):
                 raise
             except Exception as e:   # noqa: BLE001
-                update_meta(nid, refresh_extras=None, extras_error=_brief_error(e))
+                update_meta(nid, refresh_extras=None, extras_error=_brief_error(e), comments_error=None)
                 raise RuntimeError(f"설명·댓글을 가져오지 못했습니다: {_brief_error(e)}") from e
             extract = f"{strip_video_extras(extract)}\n\n{part}"
             # '추출부터 다시'처럼 새 원문을 옆에 두고 요약까지 성공했을 때 함께 바꾼다. extract.md에 바로 쓰면
