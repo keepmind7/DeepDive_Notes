@@ -359,6 +359,21 @@ def save_user(key: str, star: bool | None = None, status: str | None = None, mem
             "type": cur.get("type") or "", "theme": cur.get("theme") or ""}
 
 
+def merge_user(entries) -> int:
+    """다른 PC에서 가져온 표시 중 여기에 없는 것만 더한다. 더한 수를 돌려준다."""
+    mine, added = load_user(), 0
+    for key, u in (entries.items() if isinstance(entries, dict) else ()):
+        fields = {k: v for k, v in _entry(u).items() if v}
+        if key in mine or not fields:
+            continue
+        try:
+            save_user(key, **fields)
+            added += 1
+        except P.UserError:
+            pass
+    return added
+
+
 # ---------- 내보내기 ----------
 
 def _grouped(items: list[dict]) -> list[tuple[str, list[dict]]]:

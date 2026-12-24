@@ -1,0 +1,13 @@
+{
+  "name": "deepdive",
+  "owner": {
+    "name": "DeepDive Notes"
+  },
+  "plugins": [
+    {
+      "name": "deepdive",
+      "source": "./plugin",
+      "description": "DeepDive Notes 앱에 내가 쌓은 도구 창고에서 스킬·플러그인·MCP·오픈소스를 먼저 찾고, 없으면 외부에서 찾는다"
+    }
+  ]
+}

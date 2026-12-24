@@ -250,7 +250,7 @@
   .glegend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); align-items: center; }
   .glegend span { display: inline-flex; align-items: center; gap: 5px; }
   .glegend svg { overflow: visible; }
-  .gopts { margin-left: auto; display: flex; gap: 12px; align-items: center; font-size: 13px; color: var(--muted); }
+  .gopts { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; font-size: 13px; color: var(--muted); white-space: nowrap; }
   .gwrap { position: relative; height: calc(100vh - 150px); min-height: 360px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
   .gwrap > svg { width: 100%; height: 100%; display: block; cursor: grab; }
   .gwrap > svg:active { cursor: grabbing; }
@@ -1374,6 +1374,34 @@ async function renderTrash() {
     : `<div class="empty">휴지통이 비어 있습니다.</div>`;
 }
 
+// ---------- 노트 옮기기 (다른 PC로) ----------
+async function exportNotes() {
+  const b = $("gSave"); b.disabled = true; b.textContent = "묶는 중…";
+  try {
+    const res = await fetch("/api/transfer");
+    if (!res.ok) throw await httpError(res);
+    const name = /filename="?([^";]+)/.exec(res.headers.get("content-disposition") || "")?.[1] || "deepdive-notes.zip";
+    const skipped = +res.headers.get("x-skipped");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await res.blob()); a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    toast({ title: `노트 ${res.headers.get("x-notes")}개를 내보냈습니다`,
+      body: `${name}${skipped ? ` · 아직 처리 중인 노트 ${skipped}개는 뺐습니다` : ""}` });
+  } catch (err) { toast({ kind: "err", title: "노트 내보내기", body: err.message }); }
+  finally { b.disabled = false; b.textContent = "📦 노트 내보내기"; }
+}
+
+async function importNotes(file) {
+  const b = $("gLoad"); b.disabled = true; b.textContent = "넣는 중…";
+  try {
+    const r = await api("/api/transfer", { method: "POST", headers: { "Content-Type": "application/zip" }, body: file });
+    toast({ title: `노트 ${r.added}개를 가져왔습니다`, body: [r.existing && `이미 있어 그대로 둔 노트 ${r.existing}개`,
+      r.bad && `읽을 수 없어 뺀 노트 ${r.bad}개`, r.marks && `도구 창고 표시 ${r.marks}개`].filter(Boolean).join(" · ") });
+    if (location.hash === "#graph") showGraph(null); else loadList();
+  } catch (err) { toast({ kind: "err", title: "노트 가져오기", body: err.message }); }
+  finally { b.disabled = false; b.textContent = "📥 노트 가져오기"; }
+}
+
 // ---------- Obsidian 내보내기 ----------
 // 완료 노트를 Obsidian 보관함 폴더에 Markdown 파일로 쓴다 (한 방향). 폴더·선택은 서버가 기억한다
 function exportResultHtml(r, previous) {
@@ -2223,11 +2251,17 @@ async function showGraph(focusId = current) {
       </div>
       <div class="gopts"><span id="gStats"></span>
         <label><input type="checkbox" id="gTags" ${showTags ? "checked" : ""}> 태그 표시</label>
+        <button class="btn ghost xs" id="gSave" title="모든 노트를 파일 하나(zip)로 내려받습니다. 다른 PC의 앱에서 '노트 가져오기'로 넣으세요">📦 노트 내보내기</button>
+        <button class="btn ghost xs" id="gLoad" title="다른 PC에서 내보낸 노트 파일(zip)을 이 앱에 넣습니다. 이미 있는 노트는 그대로 둡니다">📥 노트 가져오기</button>
+        <input type="file" id="gFile" accept=".zip" hidden>
         <button class="btn ghost xs" id="gExport" title="노트를 Obsidian 보관함(Markdown 파일)으로 내보내 다른 곳에서 보기">📤 Obsidian으로 내보내기</button></div></div>
     <div class="gwrap" id="gwrap"><div class="empty">불러오는 중…</div></div>
     <div class="ghint">노드를 누르면 노트가 열리고, 태그를 누르면 왼쪽 목록이 그 태그로 걸러집니다 · 끌어서 옮기기 · 휠로 확대·축소 (Shift+휠은 잘게, 오른쪽 아래 막대·<kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd> 키로도) · 오른쪽 채팅에 물으면 관련 노트를 찾아 <b style="color:var(--warn)">테두리</b>로 표시합니다</div>`;
   graphRO.observe($("gwrap"));
   $("gExport").addEventListener("click", () => showExport());
+  $("gSave").addEventListener("click", exportNotes);
+  $("gLoad").addEventListener("click", () => $("gFile").click());
+  $("gFile").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importNotes(f); });
   $("gTags").addEventListener("change", (e) => { localStorage.setItem("graphTags", e.target.checked ? "1" : "0"); drawGraph(); });
   loadList();   // 목록의 선택 표시 해제
   try {

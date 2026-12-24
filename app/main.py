@@ -5,8 +5,10 @@
 import json
 import queue
 import re
+import tempfile
 import threading
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
@@ -15,8 +17,10 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
-from . import config, export_obsidian, pipeline, toolbox, usage
+from . import config, export_obsidian, pipeline, toolbox, transfer, usage
 
 STATIC = Path(__file__).parent / "static"
 
@@ -400,6 +404,24 @@ def export_settings():
 def export_run(body: ExportIn):
     return export_obsidian.export(body.dir, sub=body.sub, extract=body.extract, note_chat=body.note_chat,
                                   graph_chat=body.graph_chat, index=body.index, toolbox=body.toolbox)
+
+
+@app.get("/api/transfer")
+def transfer_export():
+    path, count, skipped = transfer.export_zip()
+    return FileResponse(path, media_type="application/zip", filename=f"deepdive-notes-{date.today():%Y%m%d}.zip",
+                        headers={"X-Notes": str(count), "X-Skipped": str(skipped)},
+                        background=BackgroundTask(path.unlink, missing_ok=True))
+
+
+@app.post("/api/transfer")
+async def transfer_import(request: Request):
+    """본문이 zip 파일 그대로다."""
+    with tempfile.TemporaryFile() as f:
+        async for chunk in request.stream():
+            f.write(chunk)
+        f.seek(0)
+        return await run_in_threadpool(transfer.import_zip, f)
 
 
 class PickIn(BaseModel):

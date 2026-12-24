@@ -3290,3 +3290,67 @@ def test_blocked_comments_on_new_video_are_reported(notes_dir, monkeypatch):
     P.process(nid)
     m, text = P.read_meta(nid), P.read_text(nid, "extract.md")
     assert m["status"] == "done" and m["comments_error"] == "댓글 막힘" and "설명란이 비어 있다." in text and "댓글도 없다" not in text
+
+
+def test_mcp_server_searches_toolbox_read_only(notes_dir):
+    """Claude Code·Codex처럼 별도 프로그램으로 띄워 본다. 8799 서버 없이 동작하고 노트 폴더는 그대로다."""
+    import os
+    import subprocess
+    import sys
+    nid = _done_note(notes_dir, "픽셀 이펙트 모음", "글")
+    (notes_dir / nid / "summary.md").write_text("- [demo-fx](https://github.com/example/demo-fx) — 픽셀 게임 이펙트", encoding="utf-8")
+    before = {p: p.read_bytes() for p in notes_dir.rglob("*") if p.is_file()}
+    ask = lambda i, method, **params: {"jsonrpc": "2.0", "id": i, "method": method, "params": params}
+    call = lambda i, name, **args: ask(i, "tools/call", name=name, arguments=args)
+    sent = [ask(1, "initialize", protocolVersion="2025-06-18"), {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            ask(2, "tools/list"), call(3, "search_tools", query="픽셀 이펙트"), call(4, "search_tools", query="kubernetes"),
+            call(5, "get_tool", key="gh:example/demo-fx"), call(6, "get_tool", key="gh:none/none"), ask(7, "no/such")]
+    run = subprocess.run([sys.executable, str(config.ROOT / "mcp_server.py")], input="\n".join(json.dumps(m) for m in sent).encode(),
+                         capture_output=True, timeout=60, cwd=notes_dir.parent, env={**os.environ, "NOTES_DIR": str(notes_dir)})
+    got = {m["id"]: m for m in map(json.loads, run.stdout.decode("utf-8").splitlines())}
+    assert sorted(got) == [1, 2, 3, 4, 5, 6, 7], run.stderr.decode("utf-8", "replace")
+    text = lambda i: got[i]["result"]["content"][0]["text"]
+    assert got[1]["result"]["protocolVersion"] == "2025-06-18" and "search_tools" in got[1]["result"]["instructions"]
+    assert [x["name"] for x in got[2]["result"]["tools"]] == ["search_tools", "get_tool"]
+    assert json.loads(text(3))["items"][0]["key"] == "gh:example/demo-fx" and json.loads(text(4))["items"] == []
+    assert json.loads(text(5))["notes"][0]["title"] == "픽셀 이펙트 모음"
+    assert got[6]["result"]["isError"] and got[7]["error"]["code"] == -32601
+    assert {p: p.read_bytes() for p in notes_dir.rglob("*") if p.is_file()} == before
+
+
+def test_notes_move_to_another_pc(notes_dir, tmp_path_factory, monkeypatch):
+    """내보낸 zip을 다른 PC(빈 노트 폴더)에 넣으면 노트와 창고 표시가 그대로 온다. 이미 있는 노트는 덮어쓰지 않는다."""
+    from app import toolbox
+    client = TestClient(main.app, base_url="http://127.0.0.1")
+    a, b = _done_note(notes_dir, "첫 노트", "원문 A"), _done_note(notes_dir, "둘째 노트", "원문 B")
+    (notes_dir / a / "memo.md").write_text("내 메모", encoding="utf-8")
+    (notes_dir / a / "video.mp4").write_bytes(b"x")
+    P.update_meta(b, status="running")
+    toolbox.save_user("gh:example/demo-fx", star=True, memo="좋음")
+    got = client.get("/api/transfer")
+    assert got.headers["x-notes"] == "1" and got.headers["x-skipped"] == "1"   # 처리 중인 노트는 빠진다
+
+    other = tmp_path_factory.mktemp("other-pc")
+    monkeypatch.setattr(config, "NOTES_DIR", other)
+    assert client.post("/api/transfer", content=got.content).json() == {"added": 1, "existing": 0, "bad": 0, "marks": 1}
+    assert [m["title"] for m in P.list_notes()] == ["첫 노트"] and P.read_text(a, "memo.md") == "내 메모"
+    assert not (other / a / "video.mp4").exists() and toolbox.load_user()["gh:example/demo-fx"]["memo"] == "좋음"
+    (other / a / "memo.md").write_text("여기서 고친 메모", encoding="utf-8")
+    assert client.post("/api/transfer", content=got.content).json() == {"added": 0, "existing": 1, "bad": 0, "marks": 0}
+    assert P.read_text(a, "memo.md") == "여기서 고친 메모"
+
+
+def test_import_rejects_files_that_are_not_notes(notes_dir):
+    import io
+    import zipfile
+    client = TestClient(main.app, base_url="http://127.0.0.1")
+    assert client.post("/api/transfer", content=b"not a zip").status_code == 400
+    good, broken = "20260101-000000-aaaa", "20260101-000000-bbbb"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(f"{good}/meta.json", json.dumps({"id": good, "kind": "article", "status": "done", "title": "글", "url": "javascript:alert(1)"}))
+        z.writestr(f"{broken}/meta.json", "{")
+        z.writestr(f"{good}/../../evil.txt", "x")
+    assert client.post("/api/transfer", content=buf.getvalue()).json() == {"added": 1, "existing": 0, "bad": 1, "marks": 0}
+    assert P.read_meta(good)["url"] is None   # 웹 주소가 아닌 링크는 화면에서 누를 수 없게 지운다
+    assert sorted(p.name for p in notes_dir.iterdir()) == [good] and not (notes_dir.parent / "evil.txt").exists()
