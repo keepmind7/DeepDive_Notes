@@ -261,7 +261,7 @@ def _meta_ok(meta, nid: str) -> bool:
 
 _TEXT_FIELDS = ("title", "url", "source", "channel", "created_at", "updated_at", "summarized_at", "reextracted_at",
                 "preset", "error", "stage", "stage_detail", "stage_started_at", "deleted_at",
-                "extras_error", "comments_error", "extras_at")
+                "extras_error", "comments_error", "extras_at", "original")
 _DATE_FIELDS = ("created_at", "updated_at", "summarized_at", "reextracted_at", "deleted_at")
 
 
@@ -364,6 +364,10 @@ def youtube_id(url) -> str | None:
     return None
 
 
+def is_shorts(url) -> bool:
+    return youtube_id(url) is not None and urlparse(url).path.startswith("/shorts/")
+
+
 def canonical_key(url: str) -> str:
     try:
         vid = youtube_id(url)
@@ -442,9 +446,12 @@ def _new_note(kind: str, **fields) -> dict:
     return meta
 
 
-def create_url_note(url: str, *, video_height: int | None = None, force: bool = False) -> dict:
+def create_url_note(url: str, *, video_height: int | None = None, force: bool = False, follow_original: bool = False) -> dict:
+    """follow_original: 쇼츠면 요약이 끝난 뒤 원본·롱폼 영상도 찾아 새 노트로 넣는다 (_follow_original)."""
     is_video = youtube_id(url) is not None
     extra = {"video_height": video_height} if is_video and video_height else {}
+    if follow_original and is_shorts(url):
+        extra["follow_original"] = True
     with _lock:   # 두 탭에서 같은 주소를 동시에 등록해도 한 노트만 만든다.
         if not force:
             dup = find_duplicate(url)
@@ -1097,7 +1104,7 @@ def _match_known_tags(tags: list[str], known: list[str]) -> list[str]:
 
 KEEP_ORIGINAL_FILE = "_keep_original.md"   # 명령어·코드 등을 번역하지 않게 하는 공통 규칙
 # 다른 프롬프트 뒤에 붙는 추가분이라 공통 규칙을 또 붙이지 않음
-_ADDON_PROMPTS = {"chat_bundle.md", "chat_mode_source.md", "chat_mode_general.md", "_verify.md", "_video_extras.md"}
+_ADDON_PROMPTS = {"chat_bundle.md", "chat_mode_source.md", "chat_mode_general.md", "_verify.md", "_video_extras.md", "_original.md"}
 CHAT_SCOPES = {"source": "chat_mode_source.md", "general": "chat_mode_general.md"}   # 채팅 답변 범위
 
 
@@ -1643,8 +1650,23 @@ def _extract_links(blocks: list[tuple[str, str]]) -> list[dict]:
     return links[:MAX_EXTRA_LINKS]
 
 
+RELATED = "관련 동영상"   # 쇼츠 화면 아래에 뜨는, 업로더가 고른 영상 하나 (설명란에는 없다)
+_RELATED_RE = re.compile(r'"reelCarouselButtonViewModel":.{0,600}?"watchEndpoint":\{"videoId":"([\w-]{11})".{0,80}?'
+                         r'"accessibilityText":("(?:[^"\\]|\\.)*")', re.S)
+
+
+def _related_video(ydl, url: str) -> tuple[str, str] | None:
+    """쇼츠의 '관련 동영상' 버튼 → (제목, 주소). 버튼이 없거나 화면을 읽지 못하면 None (설명·댓글은 그대로 쓴다)."""
+    try:
+        page = ydl.urlopen(f"https://www.youtube.com/shorts/{youtube_id(url)}").read().decode("utf-8", "replace")
+        m = _RELATED_RE.search(page)
+        return (json.loads(m.group(2)).strip(), f"https://www.youtube.com/watch?v={m.group(1)}") if m else None
+    except Exception:   # noqa: BLE001
+        return None
+
+
 def _fetch_video_extras(url: str) -> dict:
-    """{description, comments: [(구분, 작성자, 글)], comment_note}. 댓글은 인기순 위쪽에서
+    """{description, comments: [(구분, 작성자, 글)], comment_note, related}. 댓글은 인기순 위쪽에서
     고정 댓글과 채널 주인이 쓴 댓글(최대 3개)만 고른다. 댓글 읽기가 막혀도 설명은 가져온다."""
     import yt_dlp
 
@@ -1660,13 +1682,17 @@ def _fetch_video_extras(url: str) -> dict:
         note = _brief_error(e)
         with yt_dlp.YoutubeDL(base) as ydl:
             info = ydl.extract_info(url, download=False)
+    related = None
+    if is_shorts(url):
+        with yt_dlp.YoutubeDL(base) as ydl:
+            related = _related_video(ydl, url)
     top = [c for c in info.get("comments") or []
            if c.get("parent", "root") == "root" and (c.get("text") or "").strip()]
     picked = [("고정 댓글", c) for c in top if c.get("is_pinned")]
     picked += [("채널 주인 댓글", c) for c in top if c.get("author_is_uploader") and not c.get("is_pinned")][:3]
     return {"description": (info.get("description") or "").strip(),
             "comments": [(label, c.get("author") or "", c["text"].strip()) for label, c in picked],
-            "comment_note": note}
+            "comment_note": note, "related": related}
 
 
 def _extras_section(ex: dict, fetched_at: str, old_comments: str = "") -> str:
@@ -1676,6 +1702,8 @@ def _extras_section(ex: dict, fetched_at: str, old_comments: str = "") -> str:
              f"({fetched_at[:16].replace('T', ' ')} 기준).", ""]
     if ex["description"]:
         lines += ["### 영상 설명", "", _plain_md(ex["description"][:8000]), ""]
+    if ex.get("related"):
+        lines += [f"### {RELATED} (쇼츠 화면의 버튼)", "", _plain_md("\n".join(ex["related"])), ""]
     for label, author, text in ex["comments"]:
         lines += [f"### {label} ({author.replace('<', '&lt;') or '작성자 미상'})", "", _plain_md(text[:4000]), ""]
     note = ex.get("comment_note")
@@ -1702,7 +1730,7 @@ def _old_comments(nid: str, meta: dict) -> tuple[str, list[dict]]:
     links = []
     for link in meta.get("extra_links") or []:
         at = text.find(link["url"])
-        if link.get("src") != "설명":
+        if link.get("src") not in ("설명", RELATED):
             links.append(link)
         elif at >= 0:   # 설명과 댓글에 다 있던 주소: 새 설명에서 빠졌어도 댓글에는 남아 있다
             links.append({**link, "src": [m for m in _COMMENT_HEAD.finditer(text) if m.start() < at][-1].group(1)})
@@ -1715,7 +1743,8 @@ def _video_extras_part(nid: str, url: str, staged: bool = False) -> str:
     _set_stage(nid, EXTRAS)
     ex = _fetch_video_extras(url)
     _check_abort(nid)
-    blocks = [("설명", ex["description"])] + [(label, text) for label, _, text in ex["comments"]]
+    blocks = [("설명", ex["description"])] + ([(RELATED, "\n".join(ex["related"]))] if ex.get("related") else [])
+    blocks += [(label, text) for label, _, text in ex["comments"]]
     at, links, kept = _now(), _extract_links(blocks), ""
     if ex.get("comment_note"):   # 댓글만 막힘: 설명은 새것으로, 댓글과 그 링크는 전에 가져온 것으로
         kept, old = _old_comments(nid, read_meta(nid))
@@ -2102,6 +2131,43 @@ def _split_tags(text: str) -> tuple[str, list[str]]:
     return body, tags[:6]
 
 
+# ---------- 쇼츠의 원본·롱폼 따라가기 ----------
+
+def _original_candidates(meta: dict) -> list[dict]:
+    """쇼츠의 설명·댓글·관련 동영상 버튼에 있던 다른 유튜브 영상 (쇼츠는 뺀다). 넣을 때 고른 쇼츠만, 한 번만 찾는다."""
+    if not meta.get("follow_original"):
+        return []
+    links = (meta.get("next_extras") or {}).get("extra_links") or meta.get("extra_links") or []
+    own = youtube_id(meta["url"])
+    return [l for l in links if youtube_id(l["url"]) not in (None, own) and not is_shorts(l["url"])]
+
+
+def _split_original(text: str, links: list[dict]) -> tuple[str, dict | None]:
+    """요약 끝의 `ORIGINAL: 번호` 줄을 떼어 내고 그 번호의 영상을 돌려준다 ('없음'이거나 줄이 없으면 None)."""
+    if not links:   # 묻지 않았으면 요약을 건드리지 않는다
+        return text, None
+    line = re.compile(r"^[ \t*_`]*ORIGINAL[ \t*_`]*:(.*)$", re.M)
+    found = line.findall(text)
+    num = re.match(r"\W*(\d{1,3})", found[-1]) if found else None
+    n = int(num.group(1)) if num else 0
+    return line.sub("", text).rstrip(), links[n - 1] if 1 <= n <= len(links) else None
+
+
+def _follow_original(nid: str, link: dict | None) -> None:
+    """찾은 원본·롱폼을 새 노트로 넣는다 (이미 있으면 그 노트를 쓴다). 넣은 영상이 가리키는 영상은 더 따라가지 않는다."""
+    meta = read_meta(nid)
+    if not link and (meta.get("extras_error") or meta.get("comments_error")):
+        return   # 설명이나 댓글을 읽지 못했다: '다시 가져오기'를 하면 그때 찾는다
+    url = None
+    if link:
+        url = f"https://www.youtube.com/watch?v={youtube_id(link['url'])}"
+        try:
+            create_url_note(url, video_height=meta.get("video_height"))
+        except Duplicate:
+            pass
+    update_meta(nid, follow_original=None, original=url)
+
+
 _PROCESSORS = {
     "video": _process_video,
     "article": _process_article,
@@ -2149,10 +2215,14 @@ def process(nid: str) -> None:
     # 요약 관점 지시 + 확인 필요(원문 안 모순·판독 의심 값) + 태그
     addon = f"{_prompt('_video_extras.md')}\n\n" if meta["kind"] == "video" and EXTRAS_MARK in extract else ""
     known = known_tags(exclude=nid)
-    prompt = (f"{_prompt(PRESETS[preset]['file'])}\n\n{addon}{_prompt('_verify.md')}{_tag_instruction(known)}"
+    videos = _original_candidates(read_meta(nid))
+    find = (f"\n\n{_prompt('_original.md')}\n\n" + _inside("videos", "\n".join(
+        f"{i}. {l['text']} — {l['url']} ({l['src']})" for i, l in enumerate(videos, 1)))) if videos else ""
+    prompt = (f"{_prompt(PRESETS[preset]['file'])}\n\n{addon}{_prompt('_verify.md')}{_tag_instruction(known)}{find}"
               f"\n\n{_inside('source', extract)}\n")
-    summary, tags = _split_tags(_timed(nid, SUMMARIZE, "summarize", len(extract),
-                                       partial(run_claude, prompt, cwd=d, timeout=config.CLAUDE_TIMEOUT)))
+    answer, original = _split_original(_timed(nid, SUMMARIZE, "summarize", len(extract),
+                                              partial(run_claude, prompt, cwd=d, timeout=config.CLAUDE_TIMEOUT)), videos)
+    summary, tags = _split_tags(answer)
     if not summary.strip() or "\0" in summary:
         raise RuntimeError("AI 응답에 읽을 수 있는 요약 본문이 없습니다. 다시 시도해 주세요.")
     tags = _match_known_tags(tags, known)
@@ -2170,6 +2240,8 @@ def process(nid: str) -> None:
     _set_stage(nid, DONE, status="done", tags=tags, preset=preset, summarized_at=_now(), **done)
     if swapped:   # 완료를 기록한 뒤에야 이전 추출본과 표시를 지운다
         _finish_swap(d)
+    if meta.get("follow_original"):
+        _follow_original(nid, original)
     invalidate_graph()
     _cleanup_temp(d)   # 추출 중에 못 지운 영상·이미지 임시 파일 정리
 
@@ -2469,11 +2541,16 @@ def _settle_orphans(metas: list[dict]) -> None:
 
 # ---------- 워커 ----------
 
+on_idle = None   # 대기 중인 작업이 없어졌을 때 부를 것 (main.py가 사용법 모음을 이어 준다)
+
+
 def _worker() -> None:
     while True:
         nid = _jobs.get()
         try:
             _work_one(nid)
+            if on_idle and _jobs.empty() and not _shutting_down.is_set():
+                on_idle()
         except Exception:   # noqa: BLE001 — 어떤 오류도 처리기를 멈추면 안 된다 (멈추면 뒤 작업이 영영 대기)
             traceback.print_exc()
         finally:
@@ -3098,6 +3175,16 @@ def _terms(text: str) -> list[str]:
     return out
 
 
+# 노트를 고를 때 빼는, 부탁하는 말과 어디에나 나오는 말. 넣고 찾으면 "잘 쓰는 방법 정리해 줘"에서 주제보다
+# '쓰는 방법'이 제목에 든 노트가 먼저 뽑힌다. 답을 쓰는 Claude에게는 질문을 그대로 보낸다.
+_ASKING_RE = re.compile(
+    r"(?<!\w)(?:(?:알려|말해|보여|골라|찾아|가르쳐)(?:줘|줘요|줄래|주세요|봐)?"
+    r"|(?:정리|설명|요약|추천|비교)(?:해서|하고|해?\s*(?:줘|줘요|줄래|주세요|봐))"   # '영상 요약 스킬'처럼 주제일 때는 남긴다
+    r"|(?:노트|내용|핵심|부분|방법|것|거|점)들?(?:만|을|를|은|는|이|가|의|에|에서|마다|도|중에|중에서)?|법[을은이]?"
+    r"|관련(?:된|해서|해)?|관한|관해서?|대한|대해서?|저장한|모아|모은|지금까지|지금|먼저|바로|잘|좀|더|다|꼭"
+    r"|해|줘|줄래|주세요|중에서?|있어요?|있는|있나|있을까|뭐|뭐야|뭐가|무엇이?|뭔가|어떤|어떻게|만한|볼|써|쓰는|쓸|하는|되는|좋은|좋아|왜)(?!\w)")
+
+
 # 질문마다 모든 노트 본문을 다시 낱말로 나누면 노트 300개에서 몇 초가 걸린다. 같은 글이면 결과를 재사용한다
 # (글이 바뀌면 다른 문자열이라 자동으로 새로 센다).
 _tf_cache: dict[str, tuple[Counter, int]] = {}
@@ -3230,6 +3317,8 @@ def _graph_context(query: str) -> tuple[str, list[dict]]:
     docs, graph = _graph_docs(), link_graph()
     if not docs:
         raise UserError("아직 분석이 끝난 노트가 없습니다.")
+    topic = _ASKING_RE.sub(" ", query)
+    query = topic if _terms(topic) else query
     ranked = _rank_notes(query, docs, graph)
     chosen = [d for s, d in ranked if s >= ranked[0][0] * 0.3][:config.GRAPH_CHAT_NOTES] if ranked else []
     titles = {n["id"]: n.get("title") or n["id"] for n in graph["nodes"]}

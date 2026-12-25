@@ -14,7 +14,7 @@ from pathlib import Path
 from . import config, pipeline as P, toolbox
 
 # 옮기는 파일. 받아 둔 영상, 처리 중 임시 파일은 넣지 않는다
-_FILE = re.compile(r"meta\.json|summary\.md|extract\.md|memo\.md|chat\.jsonl|source\.[a-z0-9]{1,5}")
+_FILE = re.compile(r"meta\.json|summary\.md|extract\.md|memo\.md|guide\.json|chat\.jsonl|source\.[a-z0-9]{1,5}")
 _READY = ("done", "error", "cancelled")   # 대기·처리 중인 노트는 끝난 뒤에 옮긴다
 
 

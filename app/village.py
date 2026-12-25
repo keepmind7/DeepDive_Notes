@@ -15,7 +15,7 @@ from . import config, installed, pipeline as P, toolbox as T
 
 FILE = "_village.json"
 PER = {"notes": 5, "built": 40, "tried": 100, "uses": 5}
-INCOME = (5, 8, 12)           # 단계별 하루 수입. 최근 RECENT일 안에 쓴 도구는 두 배, 깔고 한 번도 안 쓴 도구는 0
+INCOME = (5, 15, 30)          # 단계별 하루 수입. 최근 RECENT일 안에 쓴 도구는 두 배, 깔고 한 번도 안 쓴 도구는 0
 LEVEL_COST = (0, 150, 400)    # 2단계·3단계로 올리는 값
 RECENT, MAX_DAYS = 14, 7
 RANKS = ((0, "야영지"), (3, "작은 마을"), (7, "마을"), (14, "큰 마을"), (25, "도시"))   # 써 본 도구 수

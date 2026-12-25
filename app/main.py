@@ -20,16 +20,18 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import config, export_obsidian, pipeline, toolbox, transfer, usage, village
+from . import config, export_obsidian, guide, pipeline, toolbox, transfer, usage, village
 
 STATIC = Path(__file__).parent / "static"
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    pipeline.on_idle = guide.on_idle
     pipeline.start_worker()
     yield
     pipeline.shutdown()   # 실행 중인 agy·claude·ffmpeg를 남기지 않는다
+    guide.stop()
 
 
 app = FastAPI(title="DeepDive Notes", lifespan=lifespan)
@@ -80,6 +82,7 @@ class UrlIn(BaseModel):
     url: str
     video_height: int | None = None
     force: bool = False
+    follow_original: bool = True   # 쇼츠면 원본·롱폼 영상도 찾아 함께 분석
 
 
 class TextIn(BaseModel):
@@ -240,7 +243,8 @@ def create(body: UrlIn):
     if not ok:
         raise HTTPException(400, "주소 형식이 올바르지 않습니다. 브라우저 주소창의 주소를 그대로 복사해 넣으세요")
     try:
-        return pipeline.create_url_note(url, video_height=body.video_height, force=body.force)
+        return pipeline.create_url_note(url, video_height=body.video_height, force=body.force,
+                                        follow_original=body.follow_original)
     except pipeline.Duplicate as e:
         m = e.meta
         raise HTTPException(409, {"message": str(e),
@@ -442,6 +446,24 @@ def toolbox_list():
     """노트 요약에 나온 스킬·플러그인·MCP·GitHub 저장소 (+ 내가 붙인 ⭐·상태·메모)."""
     return {"items": toolbox.collect(), "statuses": toolbox.STATUSES, "types": toolbox.TYPES,
             "themes": toolbox.THEMES, "theme_icons": toolbox.THEME_ICONS, "user_ok": toolbox.user_file_ok()}
+
+
+@app.get("/api/guide")
+def guide_get():
+    """사용법 모음: 노트에서 뽑아 둔 AI 도구의 명령·요령 (+ 아직 읽지 않은 노트 수와 모으는 중인지)."""
+    return guide.guide()
+
+
+@app.post("/api/guide/collect")
+def guide_collect():
+    """아직 읽지 않은 노트를 Claude가 읽고 카드를 뽑는다 (뒤에서 돌고, 진행은 /api/guide로 본다)."""
+    return guide.start()
+
+
+@app.post("/api/guide/stop")
+def guide_stop():
+    guide.stop()
+    return {"ok": True}
 
 
 @app.get("/api/village")

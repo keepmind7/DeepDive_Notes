@@ -3,11 +3,14 @@
 실행: py -m pytest -q
 """
 import base64
+import io
 import json
 import queue
+import re
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -890,6 +893,15 @@ def test_graph_context_limits_summaries_memos_and_catalog(notes_dir, monkeypatch
     assert "### 내 메모" in text and "…외 " in text   # 메모는 남기고, 노트 목록은 줄여서
 
 
+def test_graph_context_ignores_asking_words(notes_dir):
+    """'잘 쓰는 방법을 정리해 줘' 같은 부탁하는 말이 아니라 주제로 노트를 고른다."""
+    _done_note(notes_dir, "안 쓰는 폰을 홈 서버로 쓰는 방법 총정리", "쓰는 방법을 정리해 줘")
+    skill = _done_note(notes_dir, "스킬 5개만 깔아도 됩니다", "스킬 소개")
+    _, sources = P._graph_context("스킬 잘 쓰는 방법을 정리해 줘")
+    assert [s["id"] for s in sources] == [skill]
+    assert P._graph_context("쓰는 방법 정리해 줘")[1]   # 그 말뿐이면 그대로 찾는다
+
+
 def test_graph_chat_without_notes_or_match(notes_dir, monkeypatch):
     with pytest.raises(P.UserError):
         P._graph_context("아무거나")
@@ -997,6 +1009,55 @@ def test_new_video_note_appends_description_and_comments(notes_dir, monkeypatch)
     assert len(meta["extra_links"]) == 4 and meta["extras_at"] and meta["status"] == "done"
     assert "## 설명·댓글의 자료와 링크" in seen["prompt"]            # 요약에 링크 정리 지시
     assert seen["prompt"].index("설명·댓글의 자료와 링크") < seen["prompt"].index("## 확인 필요\n")
+
+
+SHORTS_EXTRAS = {
+    "description": "전체 영상은 여기\nhttps://youtu.be/LONGvideo01?si=a\n지난 쇼츠 https://youtube.com/shorts/OTHERshort1",
+    "comments": [("고정 댓글", "@chan", "함께 보면 좋은 롱폼 https://www.youtube.com/watch?v=OTHERlong01")],
+    "comment_note": None, "related": ("롱폼 제목", "https://www.youtube.com/watch?v=LONGvideo01")}
+
+
+@pytest.mark.parametrize("answer, follow, found", [
+    ("ORIGINAL: 1", True, True), ("**ORIGINAL:** 없음 (1번은 다른 주제)", True, False), ("ORIGINAL: 1", False, False)])
+def test_shorts_brings_its_original_video(notes_dir, monkeypatch, answer, follow, found):
+    seen = _video_pipeline(monkeypatch, notes_dir, SHORTS_EXTRAS)
+    said = "## 핵심 내용\n- a\n\nTAGS: x" + (f"\n{answer}" if follow else "")
+    monkeypatch.setattr(P, "run_claude", lambda prompt, **kw: seen.update(prompt=prompt) or said)
+    nid = P.create_url_note("https://youtube.com/shorts/SHORTvideo1?si=b", follow_original=follow)["id"]
+    P.process(nid)
+    meta, notes = P.read_meta(nid), P.list_notes()
+    assert (P.read_text(nid, "summary.md"), meta["tags"], meta["status"]) == ("## 핵심 내용\n- a", ["x"], "done")
+    asked = seen["prompt"].partition("<videos>")[2].partition("</videos>")[0]
+    assert ("LONGvideo01" in asked and "OTHERlong01" in asked) is follow and "OTHERshort1" not in asked
+    assert [n["url"] for n in notes if n["id"] != nid] == (["https://www.youtube.com/watch?v=LONGvideo01"] if found else [])
+    if found:   # 다시 요약해도 또 찾지 않고, 이미 있는 원본은 다시 만들지 않는다
+        P.process(nid)
+        assert "<videos>" not in seen["prompt"] and len(P.list_notes()) == 2
+        again = P.create_url_note("https://youtube.com/shorts/SHORTvideo2", follow_original=True)["id"]
+        P.process(again)
+        assert P.read_meta(again)["original"] == meta["original"] and len(P.list_notes()) == 3
+
+
+def test_shorts_original_is_found_after_unread_comments(notes_dir, monkeypatch):
+    extras = {**SHORTS_EXTRAS, "description": "", "comments": [], "related": None, "comment_note": "HTTP Error 429"}
+    _video_pipeline(monkeypatch, notes_dir, extras)
+    monkeypatch.setattr(P, "run_claude", lambda prompt, **kw: "## 핵심 내용\n- a" + ("\nORIGINAL: 1" if "<videos>" in prompt else ""))
+    nid = P.create_url_note("https://youtube.com/shorts/SHORTvideo1", follow_original=True)["id"]
+    P.process(nid)
+    assert P.read_meta(nid)["status"] == "done" and len(P.list_notes()) == 1
+    extras.update(SHORTS_EXTRAS)   # '설명·댓글 다시 가져오기'
+    P.update_meta(nid, refresh_extras=True)
+    P.process(nid)
+    assert P.read_meta(nid)["original"] == "https://www.youtube.com/watch?v=LONGvideo01" and len(P.list_notes()) == 2
+
+
+def test_related_video_button_of_shorts():
+    page = ('"reelCarouselButtonViewModel":{"buttonViewModel":{"onTap":{"watchEndpoint":{"videoId":"LONGvideo01"}}},'
+            '"accessibilityText":"\\"AI\\" 총정리 \\u0026 비교"}')
+    ydl = lambda text: type("Y", (), {"urlopen": lambda self, u: io.BytesIO(text.encode())})()   # noqa: E731
+    assert P._related_video(ydl(page), "https://youtube.com/shorts/SHORTvideo1") \
+        == ('"AI" 총정리 & 비교', "https://www.youtube.com/watch?v=LONGvideo01")
+    assert P._related_video(ydl("{}"), "https://youtube.com/shorts/SHORTvideo1") is None
 
 
 def test_video_note_survives_extras_failure(notes_dir, monkeypatch):
@@ -3420,14 +3481,14 @@ def test_village_coins_follow_real_records_and_survive_a_broken_save(notes_dir, 
     assert act(do="claim", id="try:gh:a/b").json()["gained"] == 30
     assert act(do="upgrade", key="gh:a/b").json()["game"]["coins"] == 145 + 100 + 5 + 30 - 150
     month_ago()
-    assert act(do="collect").json()["gained"] == 8 * 2 * 7 and act(do="collect").json()["gained"] == 0
-    assert act(do="downgrade", key="gh:a/b").json()["game"]["coins"] == 280 + 112 and act(do="downgrade", key="gh:a/b").status_code == 400
+    assert act(do="collect").json()["gained"] == 15 * 2 * 7 and act(do="collect").json()["gained"] == 0
+    assert act(do="downgrade", key="gh:a/b").json()["game"]["coins"] == 280 + 210 and act(do="downgrade", key="gh:a/b").status_code == 400
     assert act(do="upgrade", key="gh:a/c").status_code == 400                    # 설치하지 않은 도구
     act(do="upgrade", key="gh:a/b")
     tool.update(installed=[])                                                     # 설치를 지우면 그 건물에 쓴 코인이 돌아온다
-    assert c.get("/api/village").json()["game"]["coins"] == 392
+    assert c.get("/api/village").json()["game"]["coins"] == 490
     tool.update(key="extra:b", installed=["claude"])                              # 노트가 바뀌어 창고 키가 달라져도 단계는 그대로
-    assert c.get("/api/village").json()["game"]["levels"]["extra:b"] == 2 and act(do="downgrade", key="extra:b").json()["game"]["coins"] == 392
+    assert c.get("/api/village").json()["game"]["levels"]["extra:b"] == 2 and act(do="downgrade", key="extra:b").json()["game"]["coins"] == 490
     gone = tools.pop()                                                            # 노트를 지워 사라진 도구의 자리는 꾸밀 수 있고, 돌아오면 다른 자리를 받는다
     assert act(do="place", type="flower", zone=ui, n=1).status_code == 200
     tools.append(gone)
@@ -3436,3 +3497,75 @@ def test_village_coins_follow_real_records_and_survive_a_broken_save(notes_dir, 
     r = c.get("/api/village").json()
     assert r["game"] is None and r["game_error"] and len(r["seats"]) == 3 and act(do="collect").status_code == 400
     assert save.read_text(encoding="utf-8") == "{깨짐"
+
+
+# ---------- 사용법 모음 ----------
+
+def test_guide_collects_merges_and_keeps_up_with_notes(notes_dir, monkeypatch):
+    from app import guide
+    notes = []
+    for i, kind in enumerate(("video", "video", "article", "bundle")):
+        nid = make_note(kind=kind, title=f"노트{i}")["id"]
+        P._write_atomic(notes_dir / nid / "summary.md", f"요약 {i}")
+        P.update_meta(nid, status="done", summarized_at="2026-12-01T10:00:00")
+        notes.append(nid)
+    asked = []
+    card = {"kind": "명령", "app": "Claude Code", "name": "/compact", "what": "대화를 줄인다", "say": "", "need": "", "topic": "대화·기억", "at": ""}
+
+    def fake(prompt, **kw):
+        numbers = {t: int(n) for n, t in re.findall(r"^### 노트 (\d+): (\S+)$", prompt, re.M)}
+        asked.append(sorted(numbers))
+        cards = [{**card, "n": numbers[t], "at": "01:02"} for t in ("노트0", "노트1") if t in numbers]
+        cards += [{**card, "n": 1, "kind": "요령", "app": "모르는 AI", "name": "계획부터", "topic": "없는 주제"},
+                  {**card, "n": 1, "what": ""}, {**card, "n": "1"}, "카드 아님"]
+        return "카드입니다.\n" + json.dumps(cards, ensure_ascii=False)
+    monkeypatch.setattr(guide, "run_claude", fake)
+    monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: None)
+    c = client()
+    guide.on_idle()   # 아직 쓴 적이 없으면 저절로 모으지 않는다
+    assert not asked and c.get("/api/guide").json()["pending"] == 3
+    guide._run()
+    got = c.get("/api/guide").json()
+    assert asked == [["노트0", "노트1", "노트2"]] and got["pending"] == 0 and got["job"]["error"] is None   # 묶음은 뺀다
+    command, tip = got["cards"]
+    assert {n["id"] for n in command["notes"]} == set(notes[:2]) and command["notes"][0]["at"] == "01:02"
+    assert (tip["app"], tip["topic"]) == ("공통", "그 밖에")
+    P.update_meta(notes[0], summarized_at="2026-12-02T10:00:00")   # 다시 요약한 노트만 다시 읽는다. 실패하면 모아 둔 것을 지킨다
+    monkeypatch.setattr(guide, "run_claude", lambda *a, **kw: "카드가 없습니다")
+    guide._run()
+    got = c.get("/api/guide").json()
+    assert got["pending"] == 1 and got["job"]["error"] and len(got["cards"]) == 2
+    monkeypatch.setattr(guide, "run_claude", fake)
+    guide._run()
+    assert asked[-1] == ["노트0"] and c.get("/api/guide").json()["pending"] == 0
+
+
+def test_guide_by_itself_reads_only_new_notes(notes_dir, monkeypatch):
+    """그만하기로 남겨 둔 노트는 새 노트가 끝나도 읽지 않고, 한도가 거의 차면 멈춘다."""
+    from app import guide
+    asked = []
+
+    def add(day):
+        nid = make_note(title=f"노트{day}")["id"]
+        P._write_atomic(notes_dir / nid / "summary.md", "요약")
+        P.update_meta(nid, status="done", summarized_at=f"2026-12-0{day}T10:00:00")
+
+    def fake(prompt, **kw):
+        asked.append(re.findall(r"^### 노트 \d+: (\S+)$", prompt, re.M))
+        guide.stop()
+        return "[]"
+    monkeypatch.setattr(guide, "run_claude", fake)
+    monkeypatch.setattr(guide, "BATCH_CHARS", 1)   # 한 번에 노트 하나
+    monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: None)
+    monkeypatch.setattr(guide.threading, "Thread", lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args)))
+    for day in (1, 2, 3):
+        add(day)
+    guide.start()
+    guide.on_idle()
+    assert asked == [["노트3"]]
+    add(4)
+    guide.on_idle()
+    assert asked[1:] == [["노트4"]] and guide.guide()["pending"] == 2
+    monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: "2026-12-05T10:00:00")
+    guide.start()
+    assert len(asked) == 2 and "사용량" in guide.guide()["job"]["error"]

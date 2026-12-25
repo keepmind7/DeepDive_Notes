@@ -3,6 +3,7 @@
 const ICONS = {
   note: `<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 12h7M9 16h7"/>`,
   graph: `<circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="5.5" r="2"/><circle cx="16" cy="17.5" r="3"/><path d="m8.3 6.8 7.7-1M7.4 9l6.8 6.2M17.8 7.5l-1.1 7"/>`,
+  guide: `<path d="M12 6.500C10 5 7 4.500 3.500 4.800v13.400c3.500-.3 6.500.2 8.500 1.800 2-1.600 5-2.100 8.500-1.800V4.800C17 4.500 14 5 12 6.500zM12 6.500V20"/>`,
   tools: `<path d="M3 9.5 12 4l9 5.5V20H3z"/><path d="M8 20v-7h8v7M8 16.5h8"/>`,
   village: `<path d="M3 11 8 6.5 13 11M4.5 10v9h7v-9M7 19v-4h2v4"/><path d="M14 19V9.5h6V19M16.5 12.5h1M16.5 15.5h1M2 19h20"/>`,
   trash: `<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>`,

@@ -8,25 +8,28 @@
 <script src="/static/vendor/marked.min.js"></script>
 <script src="/static/vendor/purify.min.js"></script>
 <link rel="preload" href="/static/vendor/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>
-<!-- v 숫자: app.css·icons.js·village.js를 고치면 올린다 (안 그러면 브라우저가 옛 파일을 계속 쓸 수 있다) -->
-<link rel="stylesheet" href="/static/app.css?v=2">
+<!-- v 숫자: app.css·icons.js·guide.js·village.js를 고치면 올린다 (안 그러면 브라우저가 옛 파일을 계속 쓸 수 있다) -->
+<link rel="stylesheet" href="/static/app.css?v=4">
 </head>
 <body>
-<script src="/static/icons.js?v=2"></script>
+<script src="/static/icons.js?v=3"></script>
+<script src="/static/guide.js?v=1"></script>
 <!-- 뼈대: 레일(장소) | 왼쪽 칸 | 가운데 #content | 오른쪽 칸. 어떤 칸이 보일지는 setPlace()가 정한다 -->
 <a class="skip" href="#content" id="skip">본문으로 건너뛰기</a>
 <div class="app" id="app" data-place="home">
   <nav class="rail" id="rail" aria-label="장소">
     <a class="brand" href="/" data-go="home" title="DeepDive Notes 첫 화면"><svg class="mark" aria-hidden="true"><use href="#i-mark"/></svg>DeepDive</a>
     <button type="button" class="add" data-pop="composerPop" aria-expanded="false" title="주소나 파일로 새 노트 만들기 (글을 쓰는 중이 아니면 Ctrl+V로도)"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>추가</button>
-    <a href="/" data-go="home" data-nav-place="note" aria-current="page"><svg class="i" aria-hidden="true"><use href="#i-note"/></svg>노트<span class="busy num" id="railBusy" hidden></span></a>
+    <a href="/" data-go="home" data-nav-place="home" aria-current="page"><svg class="i" aria-hidden="true"><use href="#i-home"/></svg>홈</a>
+    <a href="#notes" data-go="notes" data-nav-place="note"><svg class="i" aria-hidden="true"><use href="#i-note"/></svg>노트<span class="busy num" id="railBusy" hidden></span></a>
     <a href="#graph" id="graphBtn" data-go="graph" data-nav-place="graph" title="노트·태그·링크를 그래프로 보기"><svg class="i" aria-hidden="true"><use href="#i-graph"/></svg>그래프</a>
     <a href="#tools" id="toolsBtn" data-go="tools" data-nav-place="tools" title="노트에 나온 스킬·플러그인·MCP·GitHub 저장소 모아 보기"><svg class="i" aria-hidden="true"><use href="#i-tools"/></svg>도구 창고</a>
+    <a href="#guide" class="wide" data-go="guide" data-nav-place="guide" title="노트에서 뽑은 Claude·Codex의 명령과 잘 쓰는 법"><svg class="i" aria-hidden="true"><use href="#i-guide"/></svg>사용법</a>
     <a href="#village" id="villageBtn" data-go="village" data-nav-place="village"><svg class="i" aria-hidden="true"><use href="#i-village"/></svg>픽셀 마을</a>
     <a href="#trash" id="trashBtn" class="wide" data-go="trash" data-nav-place="trash" title="삭제한 노트를 복구하거나 완전히 지웁니다"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg>휴지통</a>
     <span class="gap"></span>
     <button type="button" class="use num" data-pop="usageBox" aria-expanded="false" title="서비스별로 가장 적게 남은 한도. 누르면 자세히 봅니다"><span id="usageSum" style="display:contents"><span class="ur"><span>Claude</span><span>…</span></span><span class="meter"></span><span class="ur"><span>Gemini</span><span>…</span></span><span class="meter"></span></span><b>남은 한도</b></button>
-    <button type="button" class="more" data-pop="moreMenu" aria-expanded="false" data-nav-place="trash"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg>더보기</button>
+    <button type="button" class="more" data-pop="moreMenu" aria-expanded="false" data-nav-place="trash guide"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg>더보기</button>
   </nav>
 
   <header class="topbar"><svg class="mark" aria-hidden="true"><use href="#i-mark"/></svg><h1>DeepDive</h1>
@@ -100,6 +103,7 @@
           <option value="">영상 화질: 기본 (480p)</option>
           <option value="720">영상 화질: 화면 글자·코드용 (720p)</option>
         </select>
+        <label class="also" title="쇼츠의 설명·댓글·관련 동영상에 원본이나 롱폼 영상이 있으면 찾아서 함께 분석합니다"><input type="checkbox" id="withOriginal" checked>쇼츠는 원본 영상까지</label>
         <button class="btn main" id="urlBtn">분석하기</button>
       </div>
     </form>
@@ -147,6 +151,7 @@
 </div>
 
 <div class="pop" id="moreMenu" role="menu" aria-label="더보기" hidden>
+  <button type="button" class="mi" role="menuitem" data-go="guide"><svg class="i" aria-hidden="true"><use href="#i-guide"/></svg><span>사용법 (명령·잘 쓰는 법)</span></button>
   <button type="button" class="mi" role="menuitem" data-go="trash"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg><span>휴지통</span></button>
   <button type="button" class="mi" role="menuitem" data-pop="usageBox"><svg class="i" aria-hidden="true"><use href="#i-gauge"/></svg><span>구독 사용량</span></button>
   <button type="button" class="mi" role="menuitem" data-go="export"><svg class="i" aria-hidden="true"><use href="#i-out"/></svg><span>Obsidian으로 내보내기</span></button>
@@ -201,9 +206,10 @@ const waitTitle = (n) => WAIT_KIND[n.stage]?.title || "구독 사용량 한도 �
 const KIND_ICON = { video: "🎬", article: "📰", pdf: "📄", image: "🖼", text: "📝", bundle: "📚" };
 const LOADING = `<div class="skel" role="status" aria-label="불러오는 중"><i></i><i></i><i></i><i></i></div>`;   // 내용이 오기 전 자리
 
+let chatPlace = null;                         // 노트 전체 채팅에서 노트를 열 때 읽던 자리: 돌아오면 그대로 보여 준다
 let current = null, pollTimer = null, lastRender = "";
 let noteData = null, chatLog = [];          // 현재 노트 원문과 채팅 기록 (복사용)
-let allNotes = [];                           // 최근 목록 (묶음의 원본 노트 제목 표시용)
+let allNotes = [], notesReady = false;       // 최근 목록 (묶음의 원본 노트 제목 표시용)
 let presets = [];
 let uploadMaxMb = 30;                        // 서버 설정(UPLOAD_MAX_MB)으로 곧 바뀜
 let searchQ = "", searchTag = "";
@@ -240,7 +246,7 @@ const fixNote = (n) => {
   if ("tags" in n) n.tags = Array.isArray(n.tags) ? n.tags.filter((t) => typeof t === "string") : [];
   return n;
 };
-// Markdown 표시를 뺀 한 줄 글 (목록의 검색 결과, 첫 화면의 한 줄 요약)
+// Markdown 표시를 뺀 한 줄 글 (목록의 검색 결과, 홈의 한 줄 요약)
 const plain = (s) => String(s || "").replace(/\[\[[^\]|]*\|?([^\]]*)\]\]/g, "$1").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
   .replace(/(^|\s|…)(?:#{1,6}|[-*>]|\d+\.)\s+/g, "$1").replace(/[`*|]|~~/g, "").replace(/\s+/g, " ").trim();
 const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
@@ -279,10 +285,12 @@ async function api(path, opts = {}) {
 // 장소마다 어떤 칸을 쓰는지. nav: 레일에서 켜지는 자리 · side: 왼쪽 칸 요소 id · aside: 오른쪽 칸 요소 id
 // fab: 좁은 화면에서 오른쪽 칸을 여는 단추의 글자 (fabIcon: 그 그림) · flush: 가운데 칸의 안쪽 여백 없음 (화면이 직접 여백을 정함)
 const PLACES = {
-  home:    { nav: "note", side: "side" },
+  home:    { nav: "home" },
+  notes:   { nav: "note", side: "side", aside: "chat", fab: "노트에 질문하기" },
   note:    { nav: "note", side: "side", aside: "chat", fab: "질문하기" },
   graph:   { nav: "graph", aside: "chat", fab: "노트 전체에 질문", flush: true },
   tools:   { nav: "tools", side: "placeSide", aside: "placeAside", fab: "설치 요청문", fabIcon: "copy" },
+  guide:   { nav: "guide", side: "placeSide" },
   village: { nav: "village", flush: true },
   trash:   { nav: "trash" },
   export:  { nav: "" },
@@ -291,7 +299,7 @@ let place = "home";
 const isPhone = () => matchMedia("(max-width: 760px)").matches;
 
 // 칸을 보이고 숨기고 레일의 불을 옮긴다. 화면을 그리기 전에 부른다.
-// #chat은 내용을 그릴 때(renderNote·showGraph) 보이고, 여기서는 안 쓰는 장소에서 숨기기만 한다
+// #chat은 내용을 그릴 때(renderNote·openAllChat) 보이고, 여기서는 안 쓰는 장소에서 숨기기만 한다
 let evToast = null;   // 지금 떠 있는 근거 알림. 다른 노트나 화면으로 가면 닫는다
 function setPlace(name) {
   evToast?.close();
@@ -309,7 +317,7 @@ function setPlace(name) {
   $("content").classList.toggle("flush", !!p.flush);
   $("content").scrollTop = 0;
   document.querySelectorAll("[data-nav-place]").forEach((a) =>
-    a.dataset.navPlace === p.nav ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+    a.dataset.navPlace.split(" ").includes(p.nav) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   closePop();
 }
 // 노트가 아닌 장소로 갈 때의 공통 준비: 그래프·메모 편집·폴링을 정리하고 주소와 칸을 바꾼다.
@@ -318,24 +326,25 @@ function enterPlace(name) {
   leaveGraph(); endMemoEdit();
   current = null; noteData = null; lastRender = ""; clearTimeout(pollTimer); setSwitching(false);
   setHash(name === "home" ? "" : name);
+  chatPlace = null;
   setPlace(name);
   setTimeout(focusHeading);
 }
 // 화면을 옮긴 뒤 초점을 새 화면의 제목에 둔다 (키보드로 쓸 때 맨 처음부터 다시 훑지 않게). 글을 쓰는 중이면 그대로 둔다
 function focusHeading() {
   if (qo || pop || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) return;
-  const h = [...document.querySelectorAll("#content h1, .topbar h1")].find((x) => x.offsetParent);
+  const h = [...document.querySelectorAll("#content h1, .topbar h1, [data-place=notes] #chatTitle")].find((x) => x.offsetParent);
   if (!h) return;
   h.tabIndex = -1;
   h.focus({ preventScroll: true });
 }
-$("skip").addEventListener("click", (e) => {   // 휴대폰의 첫 화면은 목록이 본문이다
+$("skip").addEventListener("click", (e) => {   // 휴대폰의 노트 화면은 목록이 본문이다
   e.preventDefault();
-  if ($("main").offsetParent) { $("skip").blur(); focusHeading(); } else $("list").querySelector("button")?.focus();
+  if (!isPhone() || place !== "notes") { $("skip").blur(); focusHeading(); } else $("list").querySelector("button")?.focus();
 });
-// 목록이 보이게 한다. 목록 칸이 없는 장소(그래프)에서는 잠깐 곁에 연다. 휴대폰은 한 번에 한 칸이라 첫 화면(목록)으로 간다
+// 목록이 보이게 한다. 목록 칸이 없는 장소(그래프)에서는 잠깐 곁에 연다. 휴대폰(한 번에 한 칸)과 홈에서는 노트 화면으로 간다
 function showNoteList() {
-  if (isPhone()) { if (place !== "home") showWelcome(); return; }
+  if (isPhone() || place === "home") { if (place !== "notes") showNotes(); if (isPhone()) return; }
   foldSide(false);
   if (PLACES[place].side === "side") return;
   $("side").hidden = false; $("placeSide").hidden = true; $("app").classList.add("list-shown");
@@ -352,7 +361,7 @@ foldSide(localStorage.getItem("sideOff") === "1");
 $("sideClose").addEventListener("click", () => { $("side").hidden = true; $("placeSide").hidden = PLACES[place].side !== "placeSide"; $("app").classList.remove("list-shown"); focusHeading(); });
 
 // 어디서든 data-go="장소"를 누르면 그 장소로 (링크라면 Ctrl·Shift를 누른 채로는 새 탭·새 창이 열리게 둔다)
-const GO = { home: () => showWelcome(), graph: () => showGraph(), tools: () => showTools(), village: () => openVillage(),
+const GO = { home: () => showHome(), notes: () => { if (chatPlace) chatPlace.open = false; showNotes(); }, graph: () => showGraph(), tools: () => showTools(), guide: () => showGuide(), village: () => openVillage(),
              trash: () => showTrash(), export: () => showExport() };
 document.addEventListener("click", (e) => { if (e.target.closest("[data-transfer]")) window.openTransfer?.(); });
 document.addEventListener("click", (e) => {
@@ -391,7 +400,7 @@ let downIn = false;   // 창 안에서 글을 끌어 고르다 밖에서 손을 
 document.addEventListener("pointerdown", (e) => { downIn = !!pop?.contains(e.target); }, true);
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-pop]");
-  if (b?.dataset.pop === "composerPop" && !$("composerPop").contains($("composer"))) return openComposer();   // 첫 화면에는 이미 펼쳐져 있다
+  if (b?.dataset.pop === "composerPop" && !$("composerPop").contains($("composer"))) return openComposer();   // 홈에는 이미 펼쳐져 있다
   if (b) return b === popFrom ? closePop() : openPop(b.dataset.pop, b);
   if (pop && !downIn && e.target.isConnected && !pop.contains(e.target)) closePop();
   if (e.target.closest("[data-aside]") && $("app").classList.toggle("aside-open")) {   // 좁은 화면의 오른쪽 칸: 열 때 마지막 대화부터
@@ -417,7 +426,7 @@ document.addEventListener("keydown", (e) => {
     all[(i + (e.key === "ArrowDown" ? 1 : all.length - 1)) % all.length].focus();
   }
 });
-// 새 노트 칸(#composer)은 하나뿐이고, 첫 화면에서는 본문에, 그 밖에서는 뜨는 창에 놓인다.
+// 새 노트 칸(#composer)은 하나뿐이고, 홈에서는 본문에, 그 밖에서는 뜨는 창에 놓인다.
 // 쓰던 글과 고른 파일이 남도록 새로 그리지 않고 옮긴다. 본문을 새로 그리기 전에(setPlace) 먼저 창으로 돌려놓는다
 function placeComposer() {
   const to = place === "home" && !isPhone() && $("homeAdd") || $("composerPop");
@@ -524,14 +533,15 @@ function setList(html) {
 
 let listSeq = 0;
 async function loadList() {
-  const params = new URLSearchParams(), q = searchQ, tag = searchTag, seq = ++listSeq;
+  const all = place === "home";   // 홈은 목록이 보이지 않으니 걸어 둔 검색·태그와 상관없이 전체로 그린다
+  const params = new URLSearchParams(), q = all ? "" : searchQ, tag = all ? "" : searchTag, seq = ++listSeq;
   if (q) params.set("q", q);
   if (tag) params.set("tag", tag);
   const notes = (await api(`/api/notes?${params}`)).map(fixNote);
   // 검색어를 빨리 바꾸거나 지우면 앞 요청이 늦게 올 수 있다: 마지막 요청의 결과만 쓴다.
   // (안 그러면 검색창은 비었는데 옛 검색 결과가 전체 목록·태그 목록을 덮는다)
   if (seq !== listSeq) return;
-  if (!q && !tag) { allNotes = notes; renderTags(); renderHome(); watchJobs(notes); }
+  if (!q && !tag) { allNotes = notes; notesReady = true; renderTags(); renderHome(); watchJobs(notes); syncOrigState(); if (place === "notes") renderChat(graphChatView()); }
   lastNotes = notes;
   renderList(notes);
 }
@@ -702,8 +712,10 @@ $("list").addEventListener("toggle", (e) => {
 // mode "open": 노트 열기 + 명령 / mode "insert": 메모에 넣을 노트 링크 고르기
 let qo = null;
 const QUICK_COMMANDS = [
+  { icon: "chat", title: "노트 전체에 질문하기", run: () => { showNotes(true); $("q").focus(); } },
   { icon: "graph", title: "그래프 보기", run: () => showGraph() },
   { icon: "tools", title: "도구 창고 (스킬·플러그인·GitHub)", run: () => showTools() },
+  { icon: "guide", title: "사용법 (Claude·Codex 명령과 잘 쓰는 법)", run: () => showGuide() },
   { icon: "village", title: "픽셀 마을 보기", run: () => openVillage() },
   { icon: "trash", title: "휴지통 보기", run: () => showTrash() },
   { icon: "tag", title: "태그 트리 보기", run: () => { showNoteList(); setNav("tags"); } },
@@ -786,7 +798,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   // 그래프 화면: + − 로 확대·축소 (Shift를 함께 누르면 잘게), 0 으로 맞춤. 글을 쓰는 중에는 무시.
-  if (!graphZoom || !inGraph || qo || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!graphZoom || qo || e.ctrlKey || e.metaKey || e.altKey) return;
   const t = e.target;
   if (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && t.type !== "range" && t.type !== "checkbox") return;
   const step = e.shiftKey ? 1.02 : GZ_STEP;
@@ -855,6 +867,8 @@ function switchTab(url) {
   $("tabUrl").setAttribute("aria-pressed", url); $("tabDirect").setAttribute("aria-pressed", !url);
   $("urlForm").hidden = !url; $("directForm").hidden = url;
 }
+$("withOriginal").checked = localStorage.getItem("withOriginal") !== "0";
+$("withOriginal").addEventListener("change", (e) => localStorage.setItem("withOriginal", e.target.checked ? "1" : "0"));
 $("dFile").addEventListener("change", showFileName);
 function showFileName() { $("dFileName").textContent = $("dFile").files[0]?.name || `PDF·이미지·텍스트, ${uploadMaxMb}MB까지`; }
 $("urls").addEventListener("keydown", (e) => {
@@ -867,13 +881,13 @@ $("urlForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const urls = [...new Set($("urls").value.split(/\s+/).filter((u) => /^https?:\/\/\S+$/.test(u)))];
   if (!urls.length) { alert("http(s)로 시작하는 URL을 입력하세요"); return; }
-  const height = Number($("quality").value) || null;
+  const height = Number($("quality").value) || null, follow_original = $("withOriginal").checked;
   $("urlBtn").disabled = true;
   const created = [], dups = [], errors = [], left = [];   // left: 등록하지 않아 칸에 남길 주소
   try {
     for (const url of urls) {
       try {
-        created.push(await api("/api/notes", { method: "POST", body: JSON.stringify({ url, video_height: height }) }));
+        created.push(await api("/api/notes", { method: "POST", body: JSON.stringify({ url, video_height: height, follow_original }) }));
       } catch (err) {
         if (err.status === 409 && err.detail?.existing) {
           const ex = err.detail.existing;
@@ -883,7 +897,7 @@ $("urlForm").addEventListener("submit", async (e) => {
             if (confirm(`${err.detail.message}\n"${titleOf(ex)}"\n\n${prompt}`)) { await open(ex.id); }
             else if (confirm("그래도 새로 분석할까요?\n\n새 노트를 만들고 처음부터 다시 분석합니다 (영상은 다시 내려받고 구독 사용량을 씁니다).")) {
               try {
-                created.push(await api("/api/notes", { method: "POST", body: JSON.stringify({ url, video_height: height, force: true }) }));
+                created.push(await api("/api/notes", { method: "POST", body: JSON.stringify({ url, video_height: height, follow_original, force: true }) }));
               } catch (err2) { errors.push(`${url}: ${err2.message}`); left.push(url); }
             } else { $("urls").focus(); return; }   // 둘 다 취소: 아무것도 하지 않는다 (주소도 그대로)
           } else dups.push(`${ex.swap === "broken" ? "이미 등록됨 (원문·요약을 다시 맞춰야 함)" : ex.status === "done" && !ex.swap ? "이미 분석함" : "이미 등록됨"} · ${titleOf(ex)}`);
@@ -940,6 +954,8 @@ $("directForm").addEventListener("submit", async (e) => {
 const setSwitching = (on) => { $("content").classList.toggle("switching", on); $("chatForm").classList.toggle("switching", on); };
 
 async function open(id) {
+  if (place === "notes") chatPlace = { n: graphChat.length, top: $("msgs").scrollTop, open: $("app").classList.contains("aside-open") };
+  else if (place !== "note") chatPlace = null;
   leaveGraph();
   if (current !== id) {
     evToast?.close();
@@ -957,50 +973,105 @@ async function open(id) {
   if (moved && current === id) focusHeading();
 }
 
-// ---------- 첫 화면 ----------
-// 새 노트 칸 · 처리 중이거나 실패한 노트 · 최근 노트와 그 첫 줄 · 픽셀 마을 거리.
-// 거리는 village.js가 그린다: window.drawHomeVillage(el)이 있으면 빈 #homeVillage(본문 너비, 높이 160px)를 넘겨 부른다.
-// 비어 있으면 보이지 않는다. 다른 화면으로 가면 요소가 사라지므로, 움직임은 el.isConnected가 false면 멈춘다
-function showWelcome() {
+// ---------- 홈 (맨 앞 화면) ----------
+// 왼쪽: 새 노트 칸 · 처리 중이거나 실패한 노트 · 날마다 쌓인 노트 · 최근 노트와 그 첫 줄
+// 오른쪽: 노트·도구 수 · 자주 나온 주제 · 여러 노트에 나왔는데 아직 설치하지 않은 도구
+let homeTools = null, toolsFor = -1;   // 설치·사용 기록까지 붙은 도구 (/api/village)와 그때의 노트 수. 못 읽으면 도구 자리만 비운다
+function showHome() {
   enterPlace("home");
   drawHome();
   loadList();
 }
 function drawHome() {
-  $("composerPop").append($("composer"));   // 이미 첫 화면이면 새 노트 칸이 #content 안에 있다: 갈아 끼울 때 함께 지워지지 않게 빼 둔다
-  $("content").innerHTML = `<div class="home"><h1 class="vh">첫 화면</h1>
-    <section class="hadd"><div id="homeAdd"></div>
-      <p class="muted">영상은 내려받아 Gemini가 자세히 옮겨 적고, Claude가 핵심 내용과 요약을 정리합니다. 끝나면 알려 드립니다.</p></section>
-    <div id="homeJobs"></div><div id="homeRecent"></div>
-    <div id="homeVillage"></div></div>`;
+  $("composerPop").append($("composer"));   // 이미 홈이면 새 노트 칸이 #content 안에 있다: 갈아 끼울 때 함께 지워지지 않게 빼 둔다
+  $("content").innerHTML = `<div class="home"><h1 class="vh">홈</h1>
+    <div class="hmain"><section class="hadd"><div id="homeAdd"></div>
+        <p class="muted">영상은 내려받아 Gemini가 자세히 옮겨 적고, Claude가 핵심 내용과 요약을 정리합니다. 끝나면 알려 드립니다.</p></section>
+      <div id="homeJobs"></div><div id="homeDays"></div><div id="homeRecent"></div></div>
+    <div class="hside"><div id="homeStats"></div><div id="homeTopics"></div><div id="homeTools"></div></div></div>`;
   placeComposer();
+  toolsFor = -1;
   renderHome();
-  if (!isPhone()) loadVillageJs().then(() => { const el = $("homeVillage");   /* 휴대폰의 첫 화면은 목록뿐이다 */ if (el && !el.firstChild) window.drawHomeVillage?.(el); });
 }
+const topTags = (n) => {
+  const counts = new Map();
+  allNotes.forEach((x) => (x.tags || []).forEach((t) => counts.set(t, (counts.get(t) || 0) + 1)));
+  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, n);
+};
+/* 최근 30일 동안 날마다 쌓인 노트 수. 가장 많은 날에만 숫자를 쓰고, 나머지는 막대에 마우스를 올리면 보인다 */
+function daysHtml(done) {
+  const by = new Map(), today = new Date(), days = [];
+  for (const n of done) { const d = dateOf(n.created_at); by.set(d, (by.get(d) || 0) + 1); }
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
+    days.push([d, by.get(`${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`) || 0]);
+  }
+  const sum = days.reduce((s, [, c]) => s + c, 0), top = Math.max(...days.map(([, c]) => c)), best = days.findIndex(([, c]) => c === top);
+  if (!sum) return "";
+  const say = (d) => `${d.getMonth() + 1}월 ${d.getDate()}일`;
+  return `<section><h2>날마다 쌓인 노트<span class="num">최근 30일 ${sum}개</span></h2>
+    <div class="days" role="img" aria-label="최근 30일 동안 노트 ${sum}개가 쌓였습니다. 가장 많은 날은 ${say(days[best][0])}, ${top}개입니다.">${days.map(([d, c], i) =>
+      `<span data-tip="${say(d)} (${"일월화수목금토"[d.getDay()]}) ${c}개">${i === best ? `<b class="num">${c}</b>` : ""}<i style="height:${c ? Math.max(4, Math.round(c / top * 96)) : 0}px"></i><small class="num">${i === 29 ? "오늘" : d.getDay() === 1 && i < 27 ? `${d.getMonth() + 1}/${d.getDate()}` : ""}</small></span>`).join("")}</div></section>`;
+}
+function statsHtml(done) {
+  const week = done.filter((n) => ["오늘", "이번 주"].includes(whenGroup(n.created_at))).length, v = homeTools;
+  const row = (go, name, sub, n) => `<a class="srow" href="#${go}" data-go="${go}"><span>${name}<small>${sub}</small></span><b class="num">${n}</b></a>`;
+  const built = v && v.tools.filter((t) => t.installed.length).length;
+  return row("notes", "노트", week ? `이번 주에 ${week}개` : "이번 주에는 없음", done.length)
+    + (v ? row("tools", "노트에 나온 도구", `아직 설치 안 함 ${v.tools.length - built}개`, v.tools.length) + row("village", "설치한 도구", `써 본 것 ${v.tried.length}개`, built + v.extra.length) : "");
+}
+function topicsHtml() {
+  const list = topTags(8);
+  return list.length ? `<section><h2>자주 나온 주제</h2>${list.map(([t, c]) => `<button type="button" class="topic" data-topic="${esc(t)}" title="이 태그가 붙은 노트 보기">
+    <span>${esc(t)}</span><i><i style="width:${Math.round(c / list[0][1] * 100)}%"></i></i><b class="num">${c}</b></button>`).join("")}</section>` : "";
+}
+function wantHtml() {
+  const list = (homeTools?.tools || []).filter((t) => !t.installed.length && t.status !== "안 맞음" && t.sources.length > 1)
+    .sort((a, b) => b.sources.length - a.sources.length).slice(0, 6);
+  return list.length ? `<section><h2>여러 노트에 나온 도구</h2><p class="muted">아직 설치하지 않은 것입니다.</p>${list.map((t) => `<button type="button" class="wrow" data-want="${esc(t.key)}">
+    ${typeIco(t.type)}<span>${esc(t.name)}</span><small class="num">노트 ${t.sources.length}개</small></button>`).join("")}</section>` : "";
+}
+$("content").addEventListener("click", async (e) => {
+  if (place !== "home") return;
+  const topic = e.target.closest("[data-topic]"), want = e.target.closest("[data-want]");
+  if (topic) filterTag(topic.dataset.topic);
+  if (want) {   // 도구 창고에서 그 도구를 펼쳐 그 자리로 간다
+    const key = want.dataset.want;
+    Object.assign(tbView, { q: "", theme: "", type: "", filter: "", top: 0 });
+    tbOpen.add(key);
+    await showTools();
+    const row = place === "tools" && $("tbBody").querySelector(`[data-key="${CSS.escape(key)}"]`);
+    if (row) { row.scrollIntoView({ block: "start" }); row.animate([{ background: "var(--accent-soft)" }, {}], 2400); }
+  }
+});
 const gists = new Map();   // 노트 id → 요약의 첫 줄 (그 요약을 만든 시각이 바뀌면 다시 받는다)
 function gistOf(summary) {
   const lines = String(summary || "").split("\n").map((l) => l.trim()), at = lines.findIndex((l) => /^#+\s*핵심/.test(l));
   return plain((lines.slice(at + 1).find((l) => l && !/^(#|\||---|```)/.test(l)) || "").replace(/\[[\d:~–\-\s]+\]/g, ""));
 }
 function renderHome() {
-  if (!$("homeRecent")) return;
+  if (!$("homeRecent") || !notesReady) return;
   const put = (id, html) => { const el = $(id); if (el._html !== html) { el._html = html; el.innerHTML = html; } };
   const busy = allNotes.filter((n) => BUSY.includes(n.status)).reverse().sort((a, b) => (b.status === "running") - (a.status === "running")), failed = allNotes.filter((n) => n.status === "error" && !n.completed_note);
-  const recent = allNotes.filter((n) => n.status === "done" && !n.swap).slice(0, 6);
+  const done = allNotes.filter((n) => n.status === "done" && !n.swap), recent = done.slice(0, 5);
   const job = (n) => `<a class="jrow ${n.status}" href="#${n.id}" data-open="${n.id}" title="${esc(n.title)}">
     ${n.status === "running" ? `<span class="spinner"></span>` : ico(n.status === "error" ? "warn" : "clock")}
     <b>${esc(n.title)}</b>
     <span class="js">${n.status === "error" ? esc(errorText(n.error).text) : n.status === "queued" ? "차례를 기다리는 중" : n.status === "waiting" ? `${esc(waitTitle(n))}${n.retry_at ? ` · ${fmtWhen(n.retry_at)}에 다시 시작` : ""}` : esc(n.stage)}</span>
     ${n.status !== "running" ? "" : n.progress === "timed" ? timedBar(n) : n.progress === "download" ? downloadBar(n.download) : ""}</a>`;
   put("homeJobs", (busy.length ? `<section><h2>처리 중<span class="num">${busy.length}</span></h2>${busy.slice(0, 5).map(job).join("")}
-      ${busy.length > 5 ? `<p class="muted">외 ${busy.length - 5}개는 왼쪽 목록에 있습니다.</p>` : ""}</section>` : "")
+      ${busy.length > 5 ? `<p class="muted">외 ${busy.length - 5}개는 <a href="#notes" data-go="notes">노트</a>에 있습니다.</p>` : ""}</section>` : "")
     + (failed.length ? `<section><h2>실패<span class="num">${failed.length}</span></h2>${failed.slice(0, 3).map(job).join("")}
-      ${failed.length > 3 ? `<p class="muted">외 ${failed.length - 3}개는 왼쪽 목록에 있습니다.</p>` : ""}</section>` : ""));
+      ${failed.length > 3 ? `<p class="muted">외 ${failed.length - 3}개는 <a href="#notes" data-go="notes">노트</a>에 있습니다.</p>` : ""}</section>` : ""));
   tickProgress();
+  if (toolsFor !== done.length) { toolsFor = done.length; api("/api/village").then((v) => { homeTools = v; renderHome(); }, () => {}); }   // 홈을 열 때와 노트가 끝날 때마다
+  put("homeStats", allNotes.length ? `<section>${statsHtml(done)}</section>` : "");
+  put("homeDays", daysHtml(done)); put("homeTopics", topicsHtml()); put("homeTools", wantHtml());
   put("homeRecent", recent.length ? `<section><h2>최근 노트</h2>${recent.map((n) => `<a class="rrow" href="#${n.id}" data-open="${n.id}" title="${esc(n.title)}">
       <b>${esc(n.title)}</b><span class="gist">${esc(gists.get(n.id)?.text || "") || "&nbsp;"}</span>
       <span class="rs">${kindTag(n)}${n.channel ? `<span>${esc(n.channel)}</span>` : ""}<span class="num">${dateOf(n.created_at, 5, 16)}</span></span></a>`).join("")}</section>`
     : allNotes.length ? "" : `<section class="first"><h2>이렇게 씁니다</h2>
+      <p>노트가 쌓이면 <a href="#notes" data-go="notes">노트</a> 화면에서 모아 둔 노트 전체에 궁금한 것을 물을 수 있습니다.</p>
       <p>여러 노트를 묶어 비교하거나, 최근 일주일 노트로 트렌드 리포트를 만들 수도 있습니다.</p>
       <p><kbd>Ctrl K</kbd> 빠른 열기, 태그별 보기, 그래프로 쌓인 노트를 둘러보고, 노트마다 내 메모를 남겨 <code>[[ ]]</code>로 다른 노트와 연결하세요.</p></section>`);
   // 목록 응답에는 요약이 없어서 보여 줄 노트만 따로 받는다
@@ -1017,16 +1088,18 @@ function setHash(hash) {
 function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   if (h === "graph") showGraph(null);
+  else if (h === "notes") showNotes();
   else if (h === "trash") showTrash();
   else if (h === "export") showExport();
   else if (h === "tools") showTools();
+  else if (h === "guide") showGuide();
   else if (h === "village") openVillage();
   else if (h) open(h);
-  else showWelcome();
+  else showHome();
 }
 window.addEventListener("popstate", route);
 
-// 노트를 못 읽었을 때: 정말 없는 노트(404)만 첫 화면으로. 서버가 잠깐 응답하지 않는 등
+// 노트를 못 읽었을 때: 정말 없는 노트(404)만 노트 화면으로. 서버가 잠깐 응답하지 않는 등
 // 일시적인 오류면 보던 화면을 그대로 두고 알림만 띄운 뒤 다시 시도한다.
 function showLoadError(err) {
   $("loadErr")?.remove();
@@ -1057,7 +1130,7 @@ async function refresh(light = false) {
   try { n = await fetchNote(id, light); }
   catch (err) {
     if (current !== id) return;
-    if (err.status === 404) { err.detail?.trashed ? showTrashedNote(id) : showWelcome(); return; }
+    if (err.status === 404) { err.detail?.trashed ? showTrashedNote(id) : showNotes(); return; }
     showLoadError(err);
     clearTimeout(pollTimer);
     pollTimer = setTimeout(refresh, 5000);
@@ -1080,6 +1153,13 @@ async function refresh(light = false) {
   // 결과를 맞추는 중이면 상태와 상관없이 계속 확인한다 (이전 원문으로 되돌리는 경우는 상태가 이미 '완료'다)
   if (["queued", "running", "waiting"].includes(n.status) || n.swap === "pending")
     pollTimer = setTimeout(() => refresh(true), n.progress === "download" ? 1500 : n.status === "waiting" ? 30000 : 3000);
+}
+
+// 원본 영상은 쇼츠가 끝난 뒤에 분석된다: 쇼츠를 열어 둔 동안에도 목록을 새로 받을 때마다 상태를 맞춘다
+const origState = (n) => n.status === "done" ? "" : n.status === "error" ? " (분석 실패)" : " (분석 중)";
+function syncOrigState() {
+  const id = noteData && originalLink(noteData)?.note?.id, now = id && allNotes.find((x) => x.id === id);
+  if (now && $("origState")) $("origState").textContent = origState(now);
 }
 
 const presetLabel = (key) => presets.find((p) => p.key === key)?.label;
@@ -1105,6 +1185,8 @@ function renderNote(n) {
   }).join("");
   const srcNotes = !srcRows ? "" : n.note_ids.length > 5 ? `<details class="srcnotes"><summary>묶은 노트 ${n.note_ids.length}개</summary><ul>${srcRows}</ul></details>`
     : `<div class="srcnotes">묶은 노트 ${n.note_ids.length}개<ul>${srcRows}</ul></div>`;
+  const orig = originalLink(n)?.note;
+  const origin = !orig ? "" : `<div class="srcnotes">이 쇼츠의 원본 영상<ul><li><a href="#${orig.id}" data-open="${orig.id}">${esc(titleOf(orig))}</a><span id="origState">${origState(orig)}</span></li></ul></div>`;
   const leftOut = n.left_out?.length
     ? noticeHtml(`노트 ${n.left_out.length}개는 읽을 수 없거나 묶을 수 없어 뺐습니다: ${n.left_out.map(esc).join(", ")}`) : "";
   // 있기는 한데 글자가 깨져 읽을 수 없는 파일 (메모는 메모 칸에서 알린다)
@@ -1190,7 +1272,7 @@ function renderNote(n) {
   // 따로 그려서, 진행 상황이 바뀌어도 편집 중인 메모나 펼쳐 둔 추출본이 초기화되지 않게 한다.
   if (!$("nMain")) $("content").innerHTML = `<div id="nTop"></div><div id="nBar"></div><div id="nMain"></div><div id="nExtras"></div><div id="nExtract"></div>`;
   $("nTop").innerHTML = `
-    <header class="head"><h1>${titleHtml(n.title)}</h1><div class="facts">${facts}</div><div class="ntags">${tags}</div>${srcNotes}</header>
+    <header class="head"><h1>${titleHtml(n.title)}</h1><div class="facts">${facts}</div><div class="ntags">${tags}</div>${srcNotes}${origin}</header>
     ${status}
     ${damaged}${leftOut}
     ${n.status === "done" && n.error ? noticeHtml(`마지막 작업(다시 요약 등)은 실패했습니다 (이전 요약을 보여줍니다). ${errorHtml(n.error, "")}`) : ""}`;
@@ -1307,7 +1389,7 @@ async function onNoteClick(e) {
       case "mklink":
         b.disabled = true;
         try {
-          await api("/api/notes", { method: "POST", body: JSON.stringify({ url: b.dataset.url }) });
+          await api("/api/notes", { method: "POST", body: JSON.stringify({ url: b.dataset.url, follow_original: $("withOriginal").checked }) });
         } catch (err) {
           if (!(err.status === 409 && err.detail?.existing)) { b.disabled = false; throw err; }   // 이미 있으면 그 노트와 연결된다
         }
@@ -1348,7 +1430,7 @@ async function onNoteClick(e) {
           memo = { ...memo, editing: false };
         }
         await api(`/api/notes/${id}`, { method: "DELETE" });
-        showWelcome();
+        showNotes();
         toast({ icon: "trash", title: "휴지통으로 옮겼습니다", body: n.title, timeout: 10000, actions: [
           { label: "되돌리기", fn: () => restoreNote(id, true) },
           { label: "휴지통 보기", fn: () => showTrash() }] });
@@ -1362,7 +1444,7 @@ async function cancelJob(id) {
   let r;
   try { r = await api(`/api/notes/${id}/cancel`, { method: "POST" }); }
   catch (err) { alert(err.message); }
-  if (id === current && r && r.deleted) showWelcome();
+  if (id === current && r && r.deleted) showNotes();
   else if (id === current) { lastRender = ""; await refresh(); }
   else await loadList();
 }
@@ -1405,7 +1487,7 @@ let villageJs = null;
 function loadVillageJs() {
   villageJs ??= new Promise((done) => {
     const s = document.createElement("script");
-    s.src = "/static/village.js?v=1";
+    s.src = "/static/village.js?v=3";
     s.onload = () => done();
     s.onerror = () => { villageJs = null; s.remove(); done(); };
     document.head.append(s);
@@ -1620,7 +1702,7 @@ async function showTools() {
       <button type="button" class="btn" data-go="export" title="00 도구 창고.md로 Obsidian 보관함에 함께 내보냅니다">${ico("out")}Obsidian으로 내보내기</button></div>
     <div class="tbbar">
       <div class="search">${ico("search")}<input id="tbSearch" type="search" class="field" aria-label="도구 찾기" placeholder="이름·설명·태그·노트 제목·메모에서 찾기" autocomplete="off" value="${esc(tbView.q)}"></div>
-      <button type="button" class="btn line" id="tbSideOpen">${ico("list")}<span>쓰는 곳·종류</span></button>
+      <button type="button" class="btn line side-open" id="tbSideOpen">${ico("list")}<span>쓰는 곳·종류</span></button>
       <select id="tbSort" class="field" aria-label="정렬">
         <option value="theme">쓰는 곳별로 묶기</option><option value="count">많이 나온 순</option><option value="recent">최근 나온 순</option><option value="name">이름순</option></select>
     </div>
@@ -2141,11 +2223,17 @@ function linksCardHtml(L) {
     ${body || `<div class="mempty">아직 연결된 노트가 없습니다. 메모에 <code>[[</code>로 다른 노트를 연결하거나, 같은 태그의 노트가 쌓이면 여기에 나타납니다.</div>`}</section>`;
 }
 
+// 쇼츠를 분석하면서 찾은 원본·롱폼 영상의 링크 (없으면 undefined)
+function originalLink(n) {
+  const vid = n.original?.split("v=")[1];
+  return vid && (n.extra_links || []).find((l) => l.url.includes(vid));
+}
+
 // 영상 설명란·고정 댓글 속 링크: 골라서 노트로 만들 수 있다 (만든 노트는 그래프에서 이 영상과 연결됨)
 function ytLinksCardHtml(n) {
   if (n.kind !== "video" || !n.extract) return "";
   const busy = !!n.swap || ["queued", "running"].includes(n.status);
-  const L = n.extra_links || [];
+  const orig = originalLink(n), L = orig ? [orig, ...n.extra_links.filter((l) => l !== orig)] : n.extra_links || [];
   const fetchBtn = busy ? "" : `<button class="btn line sm" data-act="extras-fetch"
     title="영상은 다시 받지 않고 설명란·고정 댓글만 새로 가져와 추출본 끝에 붙인 뒤 다시 요약합니다">${ico(n.extras_at ? "refresh" : "download")}${n.extras_at ? "다시 가져오기" : "가져오기"}</button>`;
   const noteBtn = (l) => {
@@ -2155,7 +2243,7 @@ function ytLinksCardHtml(n) {
   };
   const rows = L.map((l) => `<div class="xrow"><div class="xt">
       <a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.url)}">${esc(l.text || hostOf(l.url))}</a>
-      <small title="${esc(l.src)} · ${esc(hostOf(l.url))}">${esc(l.src)} · ${esc(hostOf(l.url))}</small></div>${noteBtn(l)}</div>`).join("");
+      <small title="${esc(l.src)} · ${esc(hostOf(l.url))}">${l === orig ? "<b>원본 영상</b> · " : ""}${esc(l.src)} · ${esc(hostOf(l.url))}</small></div>${noteBtn(l)}</div>`).join("");
   const body = !n.extras_at
     ? `<div class="mempty">${n.extras_error ? "" : "이 노트에는 아직 영상 설명란·고정 댓글이 반영되지 않았습니다. "}가져오면 추출본 끝에 붙이고 요약을 다시 합니다 (영상은 다시 받지 않음).</div>`
     : rows || `<div class="mempty">${n.comments_error ? "설명란에 링크가 없습니다." : "설명란·고정 댓글에 링크가 없습니다."}</div>`;
@@ -2168,7 +2256,7 @@ function ytLinksCardHtml(n) {
 function renderExtras(n) {
   if (memo.editing && memo.nid === n.id) return;    // 메모 편집 중에는 다시 그리지 않음
   const box = $("nExtras");
-  const key = JSON.stringify([n.id, n.memo, n.damaged, memoDraft(n.id)?.at, n.links, allNotes.length, n.extra_links, n.extras_at, n.extras_error, n.comments_error,
+  const key = JSON.stringify([n.id, n.memo, n.damaged, memoDraft(n.id)?.at, n.links, allNotes.length, n.extra_links, n.original, n.extras_at, n.extras_error, n.comments_error,
     n.kind === "video" && ["queued", "running"].includes(n.status), !!n.extract]);
   if (!box || box.dataset.key === key) return;
   box.dataset.key = key;
@@ -2378,8 +2466,8 @@ window.addEventListener("beforeunload", (e) => {
 let d3Ready = null, graphSim = null, graphData = null, graphFocus = null;
 let graphZoom = null;   // 지금 그래프의 확대·축소 조작 { by(배율), to(배율), fit(), labels(), peek(노트 id) } — 키보드 단축키가 쓴다
 const GZ_MIN = 0.1, GZ_MAX = 8, GZ_STEP = 1.1;   // 확대 범위 10%~800%, 버튼·키 한 번에 10% (Shift+키는 2%)
-// 그래프 화면의 오른쪽 채팅은 노트 전체에 대해 묻는다 (채팅 대상 키 "graph")
-let inGraph = false, graphChat = [], graphSrc = new Set();
+// 그래프 화면의 오른쪽 칸과 노트 화면의 가운데에서는 노트 전체에 대해 묻는다. 두 곳은 같은 대화다 (채팅 대상 키 "graph")
+let askAll = false, graphChat = [], graphSrc = new Set();
 const graphRO = new ResizeObserver(() => fitGraphBox());
 
 function loadD3() {
@@ -2397,10 +2485,39 @@ function leaveGraph() {
   graphSim = null;
   graphZoom = null;
   graphRO.disconnect();
-  if (inGraph) { inGraph = false; $("msgs").innerHTML = ""; delete $("msgs").dataset.key; }
+  if (askAll) { askAll = false; $("msgs").innerHTML = ""; delete $("msgs").dataset.key; }
 }
 
 $("graphHelp").addEventListener("click", (e) => { if (e.target.closest("[data-help-close]")) closePop(true); });
+
+function openAllChat() {
+  askAll = true;
+  $("chat").hidden = false;
+  $("chatClear").hidden = false;
+  $("chatTitle").textContent = "노트 전체에 질문하기";
+  $("msgs").innerHTML = ""; delete $("msgs").dataset.key;
+  renderChat(graphChatView());
+  loadGraphChat();
+}
+// 노트 화면: 왼쪽은 목록, 가운데는 노트 전체에 묻는 채팅. 휴대폰에서는 목록이 먼저 보이고 채팅은 단추로 연다 (chat이면 바로 연다)
+function showNotes(chat = false) {
+  const back = chatPlace;
+  enterPlace("notes");
+  $("content").innerHTML = "";   // 가운데는 #chat이 쓴다
+  openAllChat();
+  if (chat || back?.open) $("app").classList.add("aside-open");
+  $("msgs").scrollTop = !chat && back && back.n === graphChat.length ? back.top : $("msgs").scrollHeight;
+  loadList();
+}
+// 아직 묻지 않았을 때: 무엇을 해 주는지와 눌러서 고쳐 물을 수 있는 예. 자주 나온 태그로 만든다
+function askStart() {
+  if (notesReady && !allNotes.some((n) => n.status === "done" && !n.swap)) return "아직 정리된 노트가 없습니다. ‘추가’로 노트를 만들면 여기에서 질문할 수 있습니다.";
+  const t = topTags(3).map(([tag]) => tag);
+  const asks = [t[0] && `${t[0]} 잘 쓰는 방법을 정리해 줘`, t[1] && `${t[1]} 중에서 먼저 써 볼 만한 것을 골라 줘`, t[2] && `${t[2]}에 대해 노트마다 말이 다른 부분이 있어?`].filter(Boolean);
+  return `<div class="askstart"><p><b>궁금한 것을 물으면 모아 둔 노트에서 찾아 답합니다.</b></p>
+    <p>질문과 관련된 노트를 골라 읽고, 어느 노트에서 나온 말인지 함께 알려 줍니다.</p>
+    ${asks.map((q) => `<button type="button" class="btn line" data-ask="${esc(q)}">${esc(q)}</button>`).join("")}</div>`;
+}
 
 async function showGraph(focusId = current) {
   endMemoEdit();
@@ -2410,13 +2527,7 @@ async function showGraph(focusId = current) {
   setHash("graph");
   setPlace("graph");
   setTimeout(focusHeading);
-  inGraph = true;
-  $("chat").hidden = false;
-  $("chatClear").hidden = false;
-  $("chatTitle").textContent = "노트 전체에 질문하기";
-  $("msgs").innerHTML = ""; delete $("msgs").dataset.key;
-  renderChat(graphChatView());
-  loadGraphChat();
+  openAllChat();
   const showTags = localStorage.getItem("graphTags") !== "0";
   $("content").innerHTML = `<div class="gpage"><div class="gtop"><h1>노트 그래프</h1><span class="muted num" id="gStats"></span>
       <label><input type="checkbox" id="gTags" ${showTags ? "checked" : ""}>태그 표시</label>
@@ -2648,11 +2759,11 @@ const srcHtml = (list) => list?.length
   ? `<div class="msrc gsrc"><h3>참고한 노트 ${list.length}개</h3>${list.map((s) => `<button type="button" data-open="${esc(s.id)}" data-src="${esc(s.id)}">${ico("note", "s")}<span>${esc(titleOf(s))}</span></button>`).join("")}</div>`
   : "";
 const graphChatView = () => ({ id: "graph", kind: "graph", extract: true, chat: graphChat });
-const chatTarget = () => current || (inGraph ? "graph" : null);
+const chatTarget = () => current || (askAll ? "graph" : null);
 
 async function loadGraphChat() {
   try { graphChat = await api("/api/graph/chat"); } catch { return; }
-  if (!inGraph) return;
+  if (!askAll) return;
   if (!streams.graph) markGraphSources([...graphChat].reverse().find((m) => m.role === "assistant")?.sources);
   renderChat(graphChatView());
 }
@@ -2671,13 +2782,15 @@ $("chatClear").addEventListener("click", async () => {
 $("msgs").addEventListener("click", (e) => {
   const w = e.target.closest(".why");
   if (w) { findEvidence(w); return; }
+  const ask = e.target.closest("[data-ask]");
+  if (ask) { $("q").value = ask.dataset.ask; $("q").focus(); return; }
   openLink(e);
 });
 $("msgs").addEventListener("mouseover", (e) => {
   const a = e.target.closest("[data-open]");
-  if (inGraph) peekGraphNode(a ? a.dataset.open : null);
+  if (askAll) peekGraphNode(a ? a.dataset.open : null);
 });
-$("msgs").addEventListener("mouseleave", () => { if (inGraph) peekGraphNode(null); });
+$("msgs").addEventListener("mouseleave", () => { if (askAll) peekGraphNode(null); });
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-copy], [data-chat-idx]");
   if (!b) return;
@@ -2709,12 +2822,13 @@ function renderChat(n) {
   $("sendBtn").disabled = !ready && !s;   // 답변 중이면 '중단'은 언제나 누를 수 있게
   $("sendBtn").innerHTML = s ? `${ico("stop")}중단` : "전송";
   $("sendBtn").title = s ? "답변 작성을 멈춥니다" : "";
-  const key = `${n.id}:${n.chat.length}:${s ? "s" : ""}:${fail ? fail.at : ""}:${ready ? "" : why}`;
+  const key = `${n.id}:${n.chat.length}:${s ? "s" : ""}:${fail ? fail.at : ""}:${ready ? "" : why}:${n.chat.length ? "" : place + notesReady + allNotes.filter((x) => x.status === "done").length}`;
   if ($("msgs").dataset.key === key) return;    // 바뀐 게 없으면 다시 그리지 않음 (스트리밍 중 덮어쓰기 방지)
   $("msgs").dataset.key = key;
   chatLog = n.chat.slice();
   if (!n.chat.length && !s && !fail) {
     $("msgs").innerHTML = `<div class="hint">${!ready ? why
+      : n.kind === "graph" && place === "notes" ? askStart()
       : n.kind === "graph" ? "저장한 노트 전체에서 관련 노트를 찾아 답합니다. 답에 쓴 노트는 그래프에 테두리로 표시됩니다.<br>예: 지금까지 본 AI 에이전트 관련 내용 정리해줘 / 프롬프트 작성 팁이 나온 노트는?"
       : n.kind === "bundle" ? "예: 공통으로 강조하는 트렌드는? / 서로 다른 주장을 표로 비교해줘" : "예: 핵심 주장의 근거가 뭐야? / 언급된 도구들을 정리해줘"}</div>`;
     return;
@@ -2729,6 +2843,12 @@ function renderChat(n) {
   $("msgs").scrollTop = $("msgs").scrollHeight;
 }
 
+const chatSeen = (nid) => chatTarget() === nid && $("chat").getClientRects().length > 0;   // 그 채팅이 지금 화면에 보이나
+async function showChat(nid) {
+  if (nid === "graph") return showNotes(true);
+  await open(nid);
+  if (!chatSeen(nid)) $("app").classList.add("aside-open");
+}
 const chatUrl = (nid, action) => nid === "graph" ? `/api/graph/chat/${action}` : `/api/notes/${nid}/chat/${action}`;
 
 async function streamChat(nid, text, onDelta, signal, onSources) {
@@ -2805,23 +2925,26 @@ $("chatForm").addEventListener("submit", async (e) => {
     delete streams[nid];
     // 다른 노트를 보고 있어도 기억해 두었다가 돌아오면 보여 준다 (질문을 다시 보낼 수 있도록)
     chatErrors[nid] = { question: text, message: err.message, stopped: s.stopped, partial: s.text, at: Date.now() };
+    const seen = chatSeen(nid);
     if (chatTarget() === nid) {
       $("msgs").dataset.key = "";
       await refreshChat(nid);
       $("q").value = $("q").value || text;   // 입력창이 비어 있으면 질문을 되돌려 놓는다
       $("msgs").scrollTop = $("msgs").scrollHeight;
-    } else if (!s.stopped) {
+    }
+    if (!seen && !s.stopped) {
       toast({ kind: "err", title: "답변 실패", body: err.message, timeout: 0,
-        actions: [{ label: "보기", fn: () => nid === "graph" ? showGraph(null) : open(nid) }] });
+        actions: [{ label: "보기", fn: () => showChat(nid) }] });
     }
     return;
   }
   cancelAnimationFrame(raf);
   delete streams[nid];
-  // 다른 노트를 보고 있으면 화면은 건드리지 않고 알림만 (답변은 서버에 저장됨)
+  // 다른 노트를 보고 있으면 화면은 건드리지 않고 알림만 (답변은 서버에 저장됨). 좁은 창에서 채팅을 닫아 두었을 때도 알린다
+  const seen = chatSeen(nid);
   if (chatTarget() === nid) { $("msgs").dataset.key = ""; await refreshChat(nid); $("q").focus(); }
-  else toast({ kind: "ok", icon: "chat", title: "답변 완료", body: nid === "graph" ? "노트 전체에 대한 질문" : allNotes.find((x) => x.id === nid)?.title || "",
-    actions: [{ label: "보기", fn: () => nid === "graph" ? showGraph(null) : open(nid) }] });
+  if (!seen) toast({ kind: "ok", icon: "chat", title: "답변 완료", body: nid === "graph" ? "노트 전체에 대한 질문" : allNotes.find((x) => x.id === nid)?.title || "",
+    actions: [{ label: "보기", fn: () => showChat(nid) }] });
 });
 
 $("q").addEventListener("keydown", (e) => {
@@ -2849,7 +2972,7 @@ function watchJobs(notes) {
     if (!was || was === n.status || !BUSY.includes(was)) continue;
     if (n.status === "done") {
       if (n.error) notifyJob(n, "warn", "다시 처리하지 못했습니다. 이전 결과를 유지합니다", errorText(n.error).text);
-      else notifyJob(n, "ok", "분석 완료");
+      else notifyJob(n, "ok", "분석 완료", n.original && BUSY.includes(notes.find((x) => x.url === n.original)?.status) ? "원본 영상도 이어서 분석합니다" : "");
     } else if (n.completed_note) notifyJob(n, "ok", "이미 분석한 콘텐츠입니다.", n.completed_note.title);
     else if (n.status === "error") notifyJob(n, "err", "처리 실패", errorText(n.error).text);
     else if (n.status === "waiting" && was !== "waiting")
@@ -2886,7 +3009,7 @@ function offerDesktopNotify() {
 async function pollList() {
   try {
     if (!selectMode) await loadList();
-    if (searchQ || searchTag || selectMode) { allNotes = (await api("/api/notes")).map(fixNote); renderHome(); watchJobs(allNotes); }
+    if (searchQ || searchTag || selectMode) { allNotes = (await api("/api/notes")).map(fixNote); renderHome(); watchJobs(allNotes); syncOrigState(); }
     if (noteData?.id === current && noteData?.status === "error") {
       const row = allNotes.find((n) => n.id === current);
       if (row && JSON.stringify(row.completed_note || null) !== JSON.stringify(noteData.completed_note || null)) await refresh();
@@ -3003,11 +3126,11 @@ function showHit(i) {
 }
 
 // 지금 열린 노트의 추출본(없으면 요약)에서 찾아 표시
-function revealEvidence(query, fromGraph = false) {
+function revealEvidence(query, from = "") {
   evToast?.close();
   let where = "원문 추출본", hits = pickHits(rankBlocks(query, textBlocks($("extractCard"))));
   if (!hits.length) { where = "요약"; hits = pickHits(rankBlocks(query, textBlocks($("summaryCard")))); }
-  const back = fromGraph ? [{ label: "← 그래프로", fn: () => history.back() }] : [];
+  const back = from ? [{ label: from === "graph" ? "← 그래프로" : "← 질문으로", fn: () => history.back() }] : [];
   if (!hits.length) {
     hitList = []; showHit(0);
     evToast = toast({ kind: "warn", title: "원문에서 뚜렷한 근거를 찾지 못했습니다",
@@ -3028,7 +3151,8 @@ async function findEvidence(btn) {
   const clean = block.cloneNode(true);
   clean.querySelectorAll(".why, a.wl").forEach((x) => x.remove());   // 노트 제목은 비교에서 뺀다
   const query = ownText(clean);
-  if (!inGraph) { if (noteData) revealEvidence(query); return; }
+  if (!askAll) { if (noteData) revealEvidence(query); return; }
+  const from = place;
   const linksIn = (el) => [...el.querySelectorAll("a.wl[data-open]")].filter((a) => !a.closest(".msrc")).map((a) => a.dataset.open);
   let ids = linksIn(block);
   if (!ids.length) {
@@ -3053,7 +3177,7 @@ async function findEvidence(btn) {
     } finally { btn.disabled = false; }
   }
   await open(best);
-  if (current === best && noteData) revealEvidence(query, true);
+  if (current === best && noteData) revealEvidence(query, from);
 }
 
 // ---------- 진행률 ----------
@@ -3180,11 +3304,11 @@ function setChatWidth(w, save = true) {
 api("/api/presets").then((p) => { presets = p; if (noteData) { lastRender = ""; refresh(); } }).catch(() => {});
 api("/api/settings").then((s) => { uploadMaxMb = s.upload_max_mb || uploadMaxMb; showFileName(); }).catch(() => {});
 setNav(navMode, false);
-if (location.hash.length > 1) {   // 주소로 바로 열었을 때: 첫 화면을 잠깐 보이지 않고 갈 곳의 틀부터
+if (location.hash.length > 1) {   // 주소로 바로 열었을 때: 홈을 잠깐 보이지 않고 갈 곳의 틀부터
   const h = location.hash.slice(1);
-  setPlace(["graph", "tools", "village", "trash", "export"].includes(h) ? h : "note");
+  setPlace(["notes", "graph", "tools", "village", "trash", "export"].includes(h) ? h : "note");
   $("content").innerHTML = LOADING;
-} else drawHome();
+} else { setPlace("home"); drawHome(); }
 loadList().then(() => { if (location.hash.length > 1) route(); });
 // 노트 정보(meta.json)가 깨져 목록에서 뺀 노트가 있으면 알린다 (파일은 그대로라 고치면 다시 보인다)
 api("/api/broken-notes").then((ids) => {
