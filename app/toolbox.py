@@ -1,7 +1,8 @@
 """도구 창고: 노트 요약(summary.md)에 나온 GitHub 저장소·스킬·플러그인·MCP를 한곳에 모은다.
 
-모으기는 부를 때마다 요약 파일에서 다시 한다 (규칙 기반이라 AI 사용량을 쓰지 않는다). 사용자가 붙인 ⭐·상태·메모만
-notes/_toolbox.json에 따로 둔다. 그래서 노트를 지우거나 다시 요약하면 창고 목록도 따라 바뀌고, 붙여 둔 표시·메모는 남는다.
+모으기는 부를 때마다 요약 파일에서 다시 한다 (규칙 기반이라 AI 사용량을 쓰지 않는다). 사용자가 붙인 ⭐·상태·메모와
+Claude·Codex가 밖에서 찾아 쓰기로 한 도구(found)만 notes/_toolbox.json에 따로 둔다. 그래서 노트를 지우거나 다시 요약하면
+창고 목록도 따라 바뀌고, 붙여 둔 표시·메모와 밖에서 찾은 도구는 남는다.
 
 항목 하나 = GitHub 저장소 하나(gh:주인/저장소) 또는 저장소 주소 없이 설치 명령만 나온 플러그인·MCP(plugin:이름@마켓, mcp:이름).
 플러그인·MCP 이름이 노트에 나온 저장소 이름과 같으면 그 저장소 항목에 설치 명령으로 붙인다.
@@ -12,6 +13,7 @@ import json
 import math
 import re
 import threading
+from datetime import datetime
 
 from . import config, pipeline as P
 from .redact import redact_text
@@ -20,6 +22,8 @@ USER_FILE = "_toolbox.json"
 STATUSES = ("", "써 볼 것", "쓰는 중", "써 봄", "안 맞음")
 TYPES = ("스킬", "플러그인", "MCP", "오픈소스")
 MEMO_MAX = 4000
+PICKS_MAX = 20   # 저장소 하나에서 골라 쓴 도구 수
+_KEY = re.compile(r"(?:gh|plugin|mcp):[\w./@-]{1,200}|extra:[\w ./@-]{1,200}")
 _lock = threading.Lock()
 
 # 테마 = 어디에 쓰는 도구인가 (보여 주는 순서, 픽셀 마을의 구역). 분류는 이름·저장소 → 설명·노트 속 문장 순으로 아래 규칙을
@@ -435,7 +439,12 @@ def collect() -> list[dict]:
                 _scan_cache.pop(nid, None)
             _collect_cache.update(key=key, items=items, about=about)
         out = copy.deepcopy(_collect_cache["items"])
+    known = {k for it in out for k in _keys(it)}
+    out += [_found_item(k, picks) for k, u in user.items() if k not in known and _KEY.fullmatch(k) and (picks := _picks(u))]
     for it in out:
+        it["found"] = [p for k in _keys(it) for p in _picks(user.get(k))]
+        for p in it["found"]:   # 노트에 설명이나 설치 명령이 없으면 고를 때 확인한 것으로
+            it["desc"], it["installs"] = it["desc"] or p["desc"], it["installs"] or p["installs"]
         u = _mark(user, it)
         it.update(star=u["star"], status=u["status"], memo=u["memo"],
                   type=u["type"] if u["type"] in TYPES else it["auto_type"],
@@ -496,7 +505,9 @@ def search(query: str, items: list[dict], kind: str = "") -> list[dict]:
     forms = [(w, *(o for o in _LOAN.get(_stem(w), ()) if o not in stems)) for w in words]
     hits = []
     for it in items:
-        texts = (f"{it['name']} {it['repo']}", f"{it['desc']} {it['memo']}", " ".join([it["theme"], about(it["key"]), *(s["line"] for s in it["sources"])]))
+        found = it.get("found", ())   # 밖에서 찾아 넣은 기록
+        texts = (f"{it['name']} {it['repo']}", " ".join([it["desc"], it["memo"], *(f"{p['name']} {p['desc']}" for p in found)]),
+                 " ".join([it["theme"], about(it["key"]), *(s["line"] for s in it["sources"]), *(p["why"] for p in found)]))
         hits.append([[max(_match(f, p) for f in form) for p in map(_pieces, texts)] for form in forms])
     n = max(len(items), 100)   # 도구가 몇 개뿐이면 어떤 낱말이든 흔해 보여서 맞는 것까지 버려진다
     df = [sum(any(h[j]) for h in hits) for j in range(len(forms))]
@@ -651,6 +662,35 @@ def _entry(u) -> dict:
             "memo": text("memo"), "type": text("type"), "theme": _OLD_THEMES.get(text("theme"), text("theme"))}
 
 
+def _keys(it: dict) -> tuple:
+    """이 도구의 키와, 합쳐지기 전에 쓰던 키들"""
+    return it["key"], *it.get("old_keys", ())
+
+
+def _picks(u) -> list[dict]:
+    """밖에서 찾아 넣은 기록 [{name, type, theme, url, desc, installs, why, date}]. 손으로 고쳤거나 다른 PC에서 온 파일일 수 있어 온전한 것만 쓴다."""
+    out, found = [], u.get("found") if isinstance(u, dict) else None
+    for p in found if isinstance(found, list) else ():
+        if isinstance(p, dict) and p.get("type") in TYPES and all(isinstance(p.get(k), str) for k in ("name", "url", "desc", "why", "date")) \
+                and p["name"] and p["url"].startswith(("https://", "http://")):
+            cmds = p.get("installs")
+            out.append({**p, "installs": [c for c in cmds if isinstance(c, str)] if isinstance(cmds, list) else []})
+    return out
+
+
+def _found_item(key: str, picks: list[dict]) -> dict:
+    """노트에는 없고 밖에서 찾아 넣기만 한 도구 → 창고 항목. 한 저장소에서 여러 개를 골랐으면 한 항목에 모두 적는다."""
+    m = _GH.match(picks[0]["url"]) if key.startswith("gh:") else None
+    repo = (_repo_key(m[1], m[2]) or ("", ""))[1] if m else ""
+    one = len(picks) == 1
+    it = {"key": key, "name": picks[0]["name"] if one or not repo else repo, "repo": repo,
+          "url": f"https://github.com/{repo}" if repo else picks[-1]["url"],
+          "desc": picks[0]["desc"] if one else " / ".join(f"{p['name']}: {p['desc']}" for p in picks),
+          "installs": list(dict.fromkeys(c for p in picks for c in p["installs"])), "sources": [], "tags": [],
+          "auto_type": picks[0]["type"], "latest": max(p["date"] for p in picks)}
+    return {**it, "auto_theme": next((p["theme"] for p in picks if p.get("theme") in THEMES), None) or _theme(it)}
+
+
 def _mark(user: dict, it: dict) -> dict:
     """이 도구에 붙인 내 표시. 따로 있던 플러그인 항목이 합쳐졌으면 거기 붙인 표시도 이어받는다 (같은 칸에 둘 다 있으면 지금 키의 것, 메모는 둘 다)."""
     out = _entry(user.get(it["key"]))
@@ -661,9 +701,9 @@ def _mark(user: dict, it: dict) -> dict:
 
 
 def save_user(key: str, star: bool | None = None, status: str | None = None, memo: str | None = None,
-              type: str | None = None, theme: str | None = None) -> dict:
-    """type·theme은 자동 분류를 고칠 때만 ("": 자동으로 되돌리기)."""
-    if not re.fullmatch(r"(?:gh|plugin|mcp):[\w./@-]{1,200}|extra:[\w ./@-]{1,200}", key or ""):
+              type: str | None = None, theme: str | None = None, found: list[dict] | None = None) -> dict:
+    """type·theme은 자동 분류를 고칠 때만 ("": 자동으로 되돌리기). found는 밖에서 찾아 넣은 기록 전체 ([]: 창고에서 빼기)."""
+    if not _KEY.fullmatch(key or ""):
         raise P.UserError("잘못된 항목입니다")
     if status is not None and status not in STATUSES:
         raise P.UserError("알 수 없는 상태입니다")
@@ -681,8 +721,9 @@ def save_user(key: str, star: bool | None = None, status: str | None = None, mem
         if set(it.get("old_keys", ())) & set(data):   # 합쳐진 항목의 표시를 지금 키로 옮긴다 (남겨 두면 지운 표시가 되살아난다)
             cur.update({k: v for k, v in _mark(data, it).items() if v})
             for k in it["old_keys"]:
-                data.pop(k, None)
-        for k, v in (("star", star), ("status", status), ("memo", memo), ("type", type), ("theme", theme)):
+                if picks := _picks(data.pop(k, None)):
+                    cur["found"] = _picks(cur) + picks
+        for k, v in (("star", star), ("status", status), ("memo", memo), ("type", type), ("theme", theme), ("found", found)):
             if v is not None:
                 cur[k] = v
         cur = {k: v for k, v in cur.items() if v}   # 빈 값은 적지 않는다
@@ -697,12 +738,43 @@ def save_user(key: str, star: bool | None = None, status: str | None = None, mem
     return _entry(cur)
 
 
+def save_found(name: str, type: str, theme: str, url: str, desc: str, install: str = "", why: str = "") -> dict:
+    """밖에서 찾아 쓰기로 한 도구를 창고에 넣는다. 이미 창고에 있는 저장소면 그 항목에 기록만 붙고, 같은 이름으로 또 넣으면 새 내용으로 바뀐다."""
+    name, desc, why = (_clean(redact_text(str(x or ""))) for x in (name, desc, why))
+    url = redact_text(str(url or "").strip())
+    if not name or len(name) > 80 or not desc:
+        raise P.UserError("도구 이름(80자까지)과 하는 일이 필요합니다")
+    if type not in TYPES:
+        raise P.UserError(f"종류는 {', '.join(TYPES)} 중 하나여야 합니다")
+    if theme not in THEMES:
+        raise P.UserError(f"쓰는 곳은 {', '.join(THEMES)} 중 하나여야 합니다")
+    if not re.fullmatch(r"https?://[^\s<>\"'`]{4,500}", url):
+        raise P.UserError("GitHub 저장소나 공식 페이지 주소(https://…)가 필요합니다")
+    installs = [c[:500] for line in redact_text(str(install or "")).splitlines() if (c := line.strip(" `"))][:6]
+    m, cmds = _GH.match(url), "\n".join(installs)
+    if m and (repo := _repo_key(m[1], m[2])):
+        key = repo[0]
+    elif type == "MCP" and (m := _MCP_NAME.search(cmds)):
+        key = f"mcp:{m[1].lower()}"
+    elif type == "플러그인" and (m := _PLUGIN.search(cmds)):
+        key = f"plugin:{m[1]}@{m[2]}".lower()
+    else:
+        key = "extra:" + re.sub(r"[^\w./@-]+", "-", name.lower()).strip("-")
+    was = {k for it in collect() for k in _keys(it)}
+    old = [p for p in _picks(load_user().get(key)) if p["name"].lower() != name.lower()]
+    save_user(key, found=[*old, {"name": name, "type": type, "theme": theme, "url": url, "desc": desc, "installs": installs, "why": why,
+                                 "date": datetime.now().strftime("%Y-%m-%d")}][-PICKS_MAX:])
+    return {"key": key, "name": name, "new": key not in was}
+
+
 def merge_user(entries) -> int:
     """다른 PC에서 가져온 표시 중 여기에 없는 것만 더한다. 더한 수를 돌려준다."""
     mine, added = load_user(), 0
     for key, u in (entries.items() if isinstance(entries, dict) else ()):
-        fields = {k: v for k, v in _entry(u).items() if v}
-        if key in mine or not fields:
+        fields = {k: v for k, v in _entry(u).items() if v and key not in mine}
+        if (picks := _picks(u)) and not _picks(mine.get(key)):
+            fields["found"] = picks
+        if not fields:
             continue
         try:
             save_user(key, **fields)
@@ -736,18 +808,20 @@ def markdown(names: dict[str, str], items: list[dict] | None = None) -> str | No
     stars = sum(1 for x in items if x["star"])
     out = ['---\ndeepdive_id: "toolbox"\n---', "# 도구 창고", "",
            f"노트 요약에 나온 스킬·플러그인·MCP·GitHub 저장소 {len(items)}개" + (f" (⭐ {stars}개)" if stars else "")
+           + (f" (밖에서 찾아 넣은 것 {n}개 포함)" if (n := sum(1 for x in items if not x["sources"])) else "")
            + ". 앱의 도구 창고에서 즐겨찾기·상태·메모를 붙이면 다음 내보내기에 반영됩니다.", ""]
     for theme, group in _grouped(items):
         out += [f"## {THEME_ICONS[theme]} {theme} ({len(group)})", ""]
         for it in group:
             out.append(f"### {'⭐ ' if it['star'] else ''}{it['name']}")
             head = [f"[{it['repo']}]({it['url']})" if it["url"] else "", it["type"],
-                    it["status"] and f"상태: {it['status']}", f"나온 노트 {len(it['sources'])}개"]
+                    it["status"] and f"상태: {it['status']}", f"나온 노트 {len(it['sources'])}개" if it["sources"] else "외부에서 찾음"]
             out.append("- " + " · ".join(x for x in head if x))
             if it["desc"]:
                 out.append(f"- {it['desc']}")
             if it["memo"]:
                 out.append("- 내 메모: " + redact_text(it["memo"].strip()).replace("\n", "\n  "))
+            out += [f"- 고른 이유 ({p['date']}): {p['why']}" for p in it.get("found", ()) if p["why"]]
             srcs = [f"[[{names[s['id']]}]]" for s in it["sources"] if s["id"] in names]
             if srcs:
                 out.append("- 나온 노트: " + " · ".join(srcs))
@@ -855,8 +929,9 @@ def install_prompt(keys: list[str], target: str = "claude", items: list[dict] | 
             titles = [s["title"] for s in it["sources"][:2]]
             if titles:
                 out.append("- 소개된 영상: " + " · ".join(f"「{t}」" for t in titles))
+            out += [f"- 고른 이유: {p['why']}" for p in it.get("found", ()) if p["why"]]
             if it["installs"]:
-                label = "노트에 나온 설치 명령" if target == "claude" else "노트에 나온 설치 명령 (참고용)"
+                label = ("노트에 나온 " if it["sources"] else "찾을 때 확인한 ") + "설치 명령" + ("" if target == "claude" else " (참고용)")
                 out += [f"- {label}:", "  ```", *(f"  {_prompt_command(c, target)}" for c in it["installs"]), "  ```"]
             out.append("")
     return {"text": redact_text("\n".join(out).rstrip() + "\n"), "count": len(picked), "missing": len(want) - len(picked)}

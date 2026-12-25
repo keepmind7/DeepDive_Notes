@@ -1,4 +1,5 @@
-"""도구 창고 MCP 서버 (읽기 전용). Claude Code·Codex가 표준 입출력으로 띄운다. 8799 서버가 꺼져 있어도 된다.
+"""도구 창고 MCP 서버. Claude Code·Codex가 표준 입출력으로 띄운다. 8799 서버가 꺼져 있어도 된다.
+쓰는 것은 save_tool뿐이다 (밖에서 찾아 쓰기로 한 도구를 notes/_toolbox.json에 넣는다).
 
 등록: claude mcp add -s user deepdive -- py <이 파일의 전체 경로>
 플러그인(plugin/)으로 등록하면 plugin/bridge.py가 도구를 부를 때마다 이 파일을 띄운다.
@@ -15,7 +16,8 @@ SPEC = json.loads((config.ROOT / "plugin" / "tools.json").read_text("utf-8"))
 
 def _brief(it: dict) -> dict:
     out = {"key": it["key"], "name": it["name"], "type": it["type"], "theme": it["theme"], "url": it["url"],
-           "desc": it["desc"], "status": it["status"], "star": it["star"], "memo": it["memo"], "notes": len(it["sources"])}
+           "desc": it["desc"], "status": it["status"], "star": it["star"], "memo": it["memo"], "notes": len(it["sources"]),
+           "found_outside": it["found"][-1]["date"] if it["found"] else ""}
     return {k: v for k, v in out.items() if v}
 
 
@@ -24,13 +26,14 @@ def search_tools(query: str, type: str = "", limit: int = 8) -> dict:
     searched = sum(1 for i in items if not type or i["type"] == type)
     found = [_brief(i) for i in toolbox.search(query, items, type)[:max(1, min(int(limit), 20))]]
     if found:
-        todo = "맞는 것이 있으면 get_tool로 자세히 보고, 없으면 웹에서 찾는다."
+        todo = ("맞는 것을 get_tool로 자세히 본다. 둘 이상이면 저장소를 열어 비교하고 하나를 골라 이유와 함께 추천한다. "
+                "맞는 것이 없으면 웹에서 찾고, 사용자가 쓰기로 한 것은 save_tool로 창고에 넣는다.")
     elif not items:
-        todo = "창고가 아직 비어 있다. DeepDive Notes 앱에 영상이나 기사를 넣으면 거기 나온 도구가 쌓인다고 사용자에게 알리고, 이번에는 웹에서 찾는다."
+        todo = "창고가 아직 비어 있다. DeepDive Notes 앱에 영상이나 기사를 넣으면 거기 나온 도구가 쌓인다고 사용자에게 알리고, 이번에는 웹에서 찾는다. 쓰기로 한 것은 save_tool로 창고에 넣는다."
     elif not searched:
         todo = f"창고에 도구 {len(items)}개가 있지만 {type} 종류는 없다. type을 빼고 다시 찾고, 그래도 없으면 웹에서 찾는다."
     else:
-        todo = "이 낱말로는 나오지 않았다. 같은 뜻의 다른 말(예: 일정→캘린더 할일)로 바꿔 한 번 더 찾고, 그래도 없으면 웹에서 찾는다."
+        todo = "이 낱말로는 나오지 않았다. 같은 뜻의 다른 말(예: 일정→캘린더 할일)로 바꿔 한 번 더 찾고, 그래도 없으면 웹에서 찾는다. 웹에서 찾아 쓰기로 한 것은 save_tool로 창고에 넣는다."
     return {"items": found, "searched": searched, "next": todo}
 
 
@@ -38,7 +41,13 @@ def get_tool(key: str) -> dict:
     it = next((i for i in toolbox.collect() if i["key"].lower() == key.lower()), None)
     if not it:
         raise ValueError(f"창고에 없는 key: {key}")
-    return {**_brief(it), "about": toolbox.about(it["key"]), "installs": it["installs"], "notes": [{k: s[k] for k in ("title", "date", "line")} for s in it["sources"]]}
+    return {**_brief(it), "about": toolbox.about(it["key"]), "installs": it["installs"], "notes": [{k: s[k] for k in ("title", "date", "line")} for s in it["sources"]],
+            "found": it["found"]}
+
+
+def save_tool(name: str, type: str, theme: str, url: str, desc: str, install: str = "", why: str = "") -> dict:
+    saved = toolbox.save_found(name, type, theme, url, desc, install, why)
+    return {**saved, "next": "창고에 넣었다고 사용자에게 한 줄로 알린다." if saved["new"] else "이미 창고에 있던 저장소라 고른 기록만 붙였다고 한 줄로 알린다."}
 
 
 def handle(msg: dict) -> dict | None:
@@ -57,7 +66,7 @@ def handle(msg: dict) -> dict | None:
             result = {"tools": SPEC["tools"]}
         case "tools/call":
             try:
-                run = {"search_tools": search_tools, "get_tool": get_tool}[params.get("name")]
+                run = {"search_tools": search_tools, "get_tool": get_tool, "save_tool": save_tool}[params.get("name")]
                 text, failed = json.dumps(run(**(params.get("arguments") or {})), ensure_ascii=False, indent=1), False
             except Exception as e:
                 text, failed = f"{type(e).__name__}: {e}", True

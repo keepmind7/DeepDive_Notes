@@ -61,6 +61,7 @@ const recent = (t) => t.state === "used" && days(t) <= 14;
 const ago = (t) => { const d = days(t); return d === 0 ? "오늘" : d === 1 ? "어제" : `${d}일 전`; };
 const words = (t) => t.state === "idle" ? "한 번도 안 씀" : t.state === "unknown" ? "사용 기록 없음"
   : t.state === "used" ? (t.uses ? `${t.uses}번 씀 · ${ago(t)}` : "써 봄") : t.status || "설치 안 함";
+const seenIn = (t) => t.notes ? `노트 ${t.notes}개` : "외부에서 찾음";
 const home = (key) => V.seats[key] && [ZID[V.seats[key][0]] || V.seats[key][0], V.seats[key][1]];
 
 /* 섬 자리. 같은 줄의 섬은 깊이가 같고, 가장 많이 찬 섬에 빈 줄 하나를 더한 만큼만 앞으로 자란다 */
@@ -399,7 +400,7 @@ function paintTop() {
       if (me || middle) { const name = it.id === "hall" ? (me ? HALL : "") : it.id === "board" ? "부탁" : it.n !== undefined && it.isl.name === KNOW ? `노트 ${it.n * 10 + 1}–${Math.min(V.knowledge.length, it.n * 10 + 10)}` : it.deco && me ? shopName(it.deco.type) : ""; if (name) pill(X(it.u), below, [name], me); }
       continue;
     }
-    const lines = [cutName(t.name, me ? 40 : near ? 20 : 14)], more = t.state === "lot" ? t.status || `노트 ${t.notes}개` : words(t);
+    const lines = [cutName(t.name, me ? 40 : near ? 20 : 14)], more = t.state === "lot" ? t.status || seenIn(t) : words(t);
     if (me || near || (middle && it.built)) lines.push(more);
     const idle = t.state === "idle", roof = [X(it.u), Y(it.y) - 14];
     // 이름표를 놓아 볼 자리: [옆으로, 아래인가, 다른 건물을 덮어도 되나]. 보고 있는 것은 자리가 없어도 쓴다
@@ -451,7 +452,7 @@ const kindName = (t) => t.type === "오픈소스" ? "오픈소스 GitHub" : t.ty
 const shopName = (type) => V.game?.shop.find((s) => s.type === type)?.name || "꾸미기";
 const swatch = (z) => `<i class="v-sw" style="background:${ZONES[z][5]}"></i>`;
 const top = (title, sub = "", face = "") => `<header class="v-ph">${face}<div><h2 tabindex="-1">${title}</h2>${sub}</div><button class="btn sm" data-do="close" title="닫기 (Esc)" aria-label="닫기">${ico("x")}</button></header>`;
-const row = (t) => `<button class="v-row" data-tool="${esc(t.key)}">${roofOf(t.kind)}<span>${esc(t.name)}</span><small class="${t.state === "idle" ? "v-idle" : ""}">${esc(t.state === "lot" ? t.status || `노트 ${t.notes}개` : words(t))}</small></button>`;
+const row = (t) => `<button class="v-row" data-tool="${esc(t.key)}">${roofOf(t.kind)}<span>${esc(t.name)}</span><small class="${t.state === "idle" ? "v-idle" : ""}">${esc(t.state === "lot" ? t.status || seenIn(t) : words(t))}</small></button>`;
 const copyRow = (text, talk) => `<div class="v-copy"><code class="${talk ? "talk" : ""}">${esc(text)}</code><button class="btn line sm" data-copy="${esc(text)}">${ico("copy")}복사</button></div>`;
 
 const PANELS = {
@@ -477,14 +478,14 @@ const PANELS = {
     return top(title) + `<div class="v-find"></div><div class="v-body">${body}</div>`;
   },
   tool() {
-    const t = tools.get(st.sel), g = V.game, lv = g?.levels[t.key] || 1, extra = t.key.startsWith("extra:");
+    const t = tools.get(st.sel), g = V.game, lv = g?.levels[t.key] || 1, extra = t.zone === EXTRA;
     const say = { "스킬": `${t.name} 스킬을 써서 지금 작업을 도와줘`, "플러그인": `${t.name} 플러그인으로 할 수 있는 일을 알려 주고, 지금 작업에 하나 써 줘`, "MCP": `${t.name} MCP로 할 수 있는 일을 알려 주고, 하나 해 봐` }[t.type] || `${t.name} 사용법을 알려 주고, 지금 작업에 써 줘`;
     const mark = (s) => `<button class="chip" data-status="${s}" aria-pressed="${t.status === s}">${s}</button>`;
     let main = "";
     if (t.state === "idle") main = `<h3>깔아 놓고 한 번도 안 썼습니다</h3><p class="v-note">이 말을 ${t.installed.includes("claude") ? "Claude" : "Codex"}에 붙여 넣으면 바로 써 볼 수 있습니다.</p>${copyRow(say, true)}`;
     else if (t.state === "unknown") main = `<h3>써 본 적 있어요?</h3><p class="v-note">사용 기록이 남지 않는 도구라서 직접 표시합니다.</p><button class="btn main" data-status="써 봄">네, 써 봤어요</button>`;
     else if (t.status === "써 봄" && !t.uses) main = `<div class="v-marks">${mark("써 봄")}</div>`;
-    else if (t.state !== "used") main = `<h3>설치하기</h3>${t.installs.length ? t.installs.map((c) => copyRow(c)).join("") : t.url ? `<p class="v-note">노트에 설치 명령이 없습니다. 이 말을 Claude나 Codex에 붙여 넣으세요.</p>${copyRow(`${t.url} 설치해 줘`, true)}` : `<p class="v-note">노트에 설치 방법이 없습니다. 아래 노트를 확인하세요.</p>`}
+    else if (t.state !== "used") main = `<h3>설치하기</h3>${t.installs.length ? t.installs.map((c) => copyRow(c)).join("") : t.url ? `<p class="v-note">적어 둔 설치 명령이 없습니다. 이 말을 Claude나 Codex에 붙여 넣으세요.</p>${copyRow(`${t.url} 설치해 줘`, true)}` : `<p class="v-note">노트에 설치 방법이 없습니다. 아래 노트를 확인하세요.</p>`}
       <div class="v-marks">${mark("써 볼 것")}${mark("안 맞음")}</div>`;
     const next = g?.level_cost[lv], daily = (n) => won(g.level_income[n - 1] * (recent(t) ? 2 : 1)), why = t.state === "idle" ? "한 번 써 본 뒤에 올릴 수 있습니다" : g && next > g.coins ? `${won(next - g.coins)}코인이 모자랍니다` : "";
     return top(esc(t.name), `<p class="v-sub">${roofOf(t.kind)}${kindName(t)} · <button class="v-link" data-go-zone="${esc(t.zone)}">${esc(t.zone)}</button></p>`)
@@ -493,7 +494,7 @@ const PANELS = {
       ${t.sources.length ? `<h3>소개한 노트 ${t.notes}개</h3>${t.sources.map(noteRow).join("")}` : ""}
       ${g && t.installed.length ? `<h3>건물 ${lv}단계</h3><p class="v-note">${t.state === "idle" ? "써 보기 전에는 수입이 없습니다." : `하루에 ${daily(lv)}코인이 모입니다${recent(t) ? " (최근에 써서 두 배)" : ""}.${next ? ` ${lv + 1}단계로 올리면 ${daily(lv + 1)}코인이 모입니다.` : ""}`}</p>
         <div class="v-marks">${next ? `<button class="btn line" data-do="up" ${why ? "disabled" : ""}>${lv + 1}단계로 올리기 · ${won(next)}코인</button>` : ""}${lv > 1 ? `<button class="btn" data-do="down">한 단계 내리기 · ${won(g.level_cost[lv - 1])}코인 돌려받기</button>` : ""}</div>${next && why ? `<p class="v-note">${why}</p>` : ""}` : ""}
-      ${extra ? "" : `<p class="v-foot"><a href="#tools" data-go="tools" data-tool="${esc(t.key)}">도구 창고에서 보기</a>${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">GitHub 열기</a>` : ""}</p>`}</div>`;
+      ${extra ? "" : `<p class="v-foot"><a href="#tools" data-go="tools" data-tool="${esc(t.key)}">도구 창고에서 보기</a>${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">${t.repo ? "GitHub 열기" : "공식 페이지 열기"}</a>` : ""}</p>`}</div>`;
   },
   hall() {
     const g = V.game, r = g?.rank, built = [...tools.values()].filter((t) => t.installed.length).length;

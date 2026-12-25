@@ -486,6 +486,12 @@ def toolbox_save(body: ToolIn):
                              theme=body.theme)
 
 
+@app.delete("/api/toolbox")
+def toolbox_drop(key: str):
+    """밖에서 찾아 넣은 도구를 창고에서 뺀다 (노트에 나온 도구는 노트를 따라가므로 그대로다)."""
+    return toolbox.save_user(key, found=[])
+
+
 @app.post("/api/toolbox/prompt")
 def toolbox_prompt(body: ToolPromptIn):
     """고른 항목 → Claude Code·Codex에 붙여 넣을 설치 요청문 (테마별)."""

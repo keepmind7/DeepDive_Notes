@@ -29,7 +29,7 @@ flowchart LR
 | `app/export_obsidian.py` / `app/transfer.py` | Obsidian 내보내기 / zip 옮기기 |
 | `app/usage.py` / `app/redact.py` | 남은 사용량 / 기본 키·토큰 가리기 |
 | `app/static/` | 화면. `index.html`, `app.css`, `guide.js`, `village.js`와 함께 넣어 둔 라이브러리 |
-| `mcp_server.py` / `plugin/` | 창고를 읽는 MCP / 플러그인과 `find-my-skills` 스킬 |
+| `mcp_server.py` / `plugin/` | 창고에서 찾고 새로 고른 도구를 넣는 MCP / 플러그인과 `find-my-skills` 스킬 |
 | `prompts/` | agy·claude 지시문 |
 
 ## 노트 저장
@@ -43,7 +43,7 @@ flowchart LR
 | `memo.md` / `chat.jsonl` / `guide.json` | 내 메모 / 채팅 / 사용법에서 뽑은 것 |
 | `source.*` | 직접 넣은 글과 파일 |
 
-`notes/` 바로 아래의 `_toolbox.json`(즐겨찾기·메모), `_village.json`(마을), `_graph_chat.jsonl`(노트 전체 채팅)은 모든 노트가 함께 쓴다.
+`notes/` 바로 아래의 `_toolbox.json`(즐겨찾기·메모, 밖에서 찾은 도구), `_village.json`(마을), `_graph_chat.jsonl`(노트 전체 채팅)은 모든 노트가 함께 쓴다.
 
 ## CLI를 부를 때 주의할 점
 

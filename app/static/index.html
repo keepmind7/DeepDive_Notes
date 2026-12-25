@@ -1070,7 +1070,7 @@ function statsHtml(done) {
   const row = (go, name, sub, n) => `<a class="srow" href="#${go}" data-go="${go}"><span>${name}<small>${sub}</small></span><b class="num">${n}</b></a>`;
   const built = v && v.tools.filter((t) => t.installed.length).length;
   return row("notes", "노트", week ? `이번 주에 ${week}개` : "이번 주에는 없음", done.length)
-    + (v ? row("tools", "노트에 나온 도구", `아직 설치 안 함 ${v.tools.length - built}개`, v.tools.length) + row("village", "설치한 도구", `써 본 것 ${v.tried.length}개`, built + v.extra.length) : "");
+    + (v ? row("tools", "모은 도구", `아직 설치 안 함 ${v.tools.length - built}개`, v.tools.length) + row("village", "설치한 도구", `써 본 것 ${v.tried.length}개`, built + v.extra.length) : "");
 }
 function topicsHtml() {
   const list = topTags(8);
@@ -1754,7 +1754,7 @@ const TB_TYPE = { 스킬: ["bolt", "Claude Code·Codex에 일하는 방법을 �
   MCP: ["link", "Claude Code·Codex를 다른 앱이나 자료에 이어 주는 연결"], 오픈소스: ["code", "따로 내려받아 쓰는 프로그램이나 소스"] };
 const themeIco = (t, cls = "") => ico(TB_THEME_ICO[t] || "t10", cls);
 const typeIco = (t, cls = "") => ico(TB_TYPE[t]?.[0] || "code", cls);
-const toolCount = () => { const s = tb.items.filter((x) => x.star).length; return `노트에 나온 도구 ${tb.items.length}개${s ? ` · 즐겨찾기 ${s}개` : ""}`; };
+const toolCount = () => { const s = tb.items.filter((x) => x.star).length; return `모은 도구 ${tb.items.length}개${s ? ` · 즐겨찾기 ${s}개` : ""}`; };
 
 async function showTools() {
   if (place === "tools") tbView.top = 0;   // 이미 이 화면이면 맨 위로
@@ -1789,7 +1789,7 @@ async function showTools() {
     if (key) e.target.open ? tbOpen.add(key) : tbOpen.delete(key);
   }, true);
   loadList();   // 목록의 선택 표시 해제
-  try { tb = await api("/api/toolbox"); }
+  try { tb = await api("/api/toolbox"); for (const it of tb.items) it.found ??= []; }   // 앱을 다시 켜기 전(예전 서버)에는 found가 없다
   catch (err) { if ($("tbBody")) $("tbBody").innerHTML = failHtml(err); return; }
   if (location.hash !== "#tools" || !$("tbBody")) return;
   if (tb.user_ok === false) toast({ kind: "err", title: "도구 창고 설정 파일을 읽지 못했습니다",
@@ -1895,7 +1895,7 @@ function drawToolPanels() {
 
 function toolHay(it) {
   return [it.name, it.repo, it.desc, it.memo, it.type, it.theme, it.status, ...it.tags, ...it.installs,
-    ...it.sources.map((s) => s.title)].join(" ").toLowerCase();
+    ...it.sources.map((s) => s.title), it.sources.length ? "" : "외부에서 찾음", ...it.found.flatMap((p) => [p.name, p.desc, p.why])].join(" ").toLowerCase();
 }
 
 function renderTools() {
@@ -1949,14 +1949,14 @@ function toolCmd(c) {
 const toolMemo = (it) => it.memo ? `<div class="tbmemo">${ico("edit", "s")}<span>${esc(it.memo)}</span></div>` : "";
 
 function toolRow(it) {
-  const name = it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener" title="GitHub에서 열기: ${esc(it.repo)}">${esc(it.name)}</a>` : `<span>${esc(it.name)}</span>`;
+  const name = it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener" title="${it.repo ? `GitHub에서 열기: ${esc(it.repo)}` : "공식 페이지 열기"}">${esc(it.name)}</a>` : `<span>${esc(it.name)}</span>`;
   const pickOpts = (list, cur, auto) => [["", `자동 (${auto})`], ...list.map((t) => [t, t])]
     .map(([v, l]) => `<option value="${esc(v)}" ${(v ? cur === v && cur !== auto : cur === auto) ? "selected" : ""}>${esc(l)}</option>`).join("");
   const statOpts = tb.statuses.map((x) => `<option value="${esc(x)}" ${it.status === x ? "selected" : ""}>${esc(x || "상태 없음")}</option>`).join("");
   const picked = tbSel.has(it.key), more = it.installs.length - 2;
   return `<div class="tbrow ${picked ? "picked" : ""}" data-key="${esc(it.key)}" data-theme="${esc(it.theme)}">
     <label class="cbx"><input type="checkbox" class="tbpick" data-pick ${picked ? "checked" : ""} aria-label="${esc(it.name)} 고르기" title="설치 요청문에 넣기"></label>
-    <div class="tbname">${name}${it.status ? ` <span class="badge on">${esc(it.status)}</span>` : ""}</div>
+    <div class="tbname">${name}${it.status ? ` <span class="badge on">${esc(it.status)}</span>` : ""}${it.sources.length ? "" : ` <span class="badge" title="노트에 없던 도구라 Claude·Codex가 밖에서 찾아 넣었습니다">외부에서 찾음</span>`}</div>
     <span class="tbplace" title="쓰는 곳">${themeIco(it.theme)}${esc(it.theme)}</span>
     <span class="tbtype" title="${esc(TB_TYPE[it.type]?.[1] || "종류")}">${typeIco(it.type)}${esc(it.type)}</span>
     <button type="button" class="tbstar" data-star title="${it.star ? "즐겨찾기 빼기" : "즐겨찾기"}" aria-label="${esc(it.name)} 즐겨찾기" aria-pressed="${it.star}">${ico("star")}</button>
@@ -1964,17 +1964,20 @@ function toolRow(it) {
       ${it.desc ? `<div class="tbdesc">${esc(it.desc)}</div>` : it.sources[0] ? `<div class="tbdesc none">설명 없음 · 「${esc(it.sources[0].title)}」에 나옴</div>` : ""}
       ${toolMemo(it)}
       ${it.installs.slice(0, 2).map(toolCmd).join("")}
-      <details class="tbmore" ${tbOpen.has(it.key) ? "open" : ""}><summary>${ico("right", "s")}나온 노트 ${it.sources.length}개${tbView.sort === "recent" && it.latest ? ` (최근 ${esc(it.latest)})` : ""}${more > 0 ? ` · 설치 명령 ${more}개 더` : ""} · 상태·메모 고치기</summary>
+      <details class="tbmore" ${tbOpen.has(it.key) ? "open" : ""}><summary>${ico("right", "s")}${it.sources.length ? `나온 노트 ${it.sources.length}개` : "고른 이유"}${tbView.sort === "recent" && it.latest ? ` (최근 ${esc(it.latest)})` : ""}${more > 0 ? ` · 설치 명령 ${more}개 더` : ""} · 상태·메모 고치기</summary>
         ${it.installs.slice(2).map(toolCmd).join("")}
         ${it.repo && it.repo !== it.name ? `<div class="tbsrc"><small>GitHub 저장소 ${esc(it.repo)}</small></div>` : ""}
         ${it.sources.map((s) => `<div class="tbsrc"><a href="#${esc(s.id)}">${esc(s.title)}</a> <small class="num">${esc(s.date)}</small>
           ${s.line ? `<div class="ln">${esc(s.line)}</div>` : ""}</div>`).join("")}
+        ${it.found.map((p) => `<div class="tbsrc">${p.name === it.name ? "밖에서 찾아 넣음" : `밖에서 찾아 넣음: ${esc(p.name)}`} <small class="num">${esc(p.date)}</small>
+          ${p.why ? `<div class="ln">${esc(p.why)}</div>` : ""}</div>`).join("")}
         <div class="tbedit">
           <label>상태 <select class="field" data-field="status">${statOpts}</select></label>
           <label>쓰는 곳 <select class="field" data-field="theme">${pickOpts(tb.themes, it.theme, it.auto_theme)}</select></label>
           <label>종류 <select class="field" data-field="type">${pickOpts(tb.types, it.type, it.auto_type)}</select></label>
           <small>쓰는 곳과 종류는 자동으로 짐작한 것입니다. 틀리면 고치세요.</small>
           <textarea class="field" data-field="memo" aria-label="${esc(it.name)} 메모" placeholder="내 메모 (써 본 느낌, 어디에 쓸지…). 칸을 벗어나면 저장되고, 설치 요청문에도 들어갑니다" maxlength="4000">${esc(tbUnsaved.get(it.key)?.memo ?? it.memo)}</textarea>
+          ${it.sources.length ? "" : `<button type="button" class="btn line sm" data-drop>${ico("trash")}창고에서 빼기</button>`}
         </div>
       </details>
     </div></div>`;
@@ -2115,9 +2118,22 @@ function redrawTool(key) {
   if (again) tbRowOf(key).querySelector(again).focus({ preventScroll: true });   // 다시 그려도 키보드 자리는 그대로
 }
 
+// 밖에서 찾아 넣은 도구를 창고에서 뺀다 (노트에 나온 도구는 노트를 따라가므로 이 단추가 없다)
+async function dropTool(key) {
+  const it = tb.items.find((x) => x.key === key);
+  if (!confirm(`‘${it.name}’을(를) 창고에서 뺄까요? 설치한 도구는 지워지지 않습니다.`)) return;
+  try { await api(`/api/toolbox?key=${encodeURIComponent(key)}`, { method: "DELETE" }); }
+  catch (err) { toast({ kind: "err", title: "창고에서 빼지 못했습니다", body: err.message }); return; }
+  tb.items = tb.items.filter((x) => x.key !== key);
+  tbSel.delete(key); saveSel();
+  renderTools();
+}
+
 async function onToolClick(e) {
   const c = e.target.closest("[data-cmd]");
   if (c) { copyMarkdown(c.dataset.cmd, c, true); return; }
+  const d = e.target.closest("[data-drop]");
+  if (d) { dropTool(d.closest(".tbrow").dataset.key); return; }
   const s = e.target.closest("[data-star]");
   if (!s) return;
   const key = s.closest(".tbrow").dataset.key;

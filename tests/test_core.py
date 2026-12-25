@@ -3443,7 +3443,7 @@ def test_blocked_comments_on_new_video_are_reported(notes_dir, monkeypatch):
 
 
 def test_mcp_server_searches_toolbox_read_only(notes_dir):
-    """Claude Code·Codex처럼 별도 프로그램으로 띄워 본다. 8799 서버 없이 동작하고 노트 폴더는 그대로다."""
+    """Claude Code·Codex처럼 별도 프로그램으로 띄워 본다. 8799 서버 없이 동작하고, 찾기만 하면 노트 폴더는 그대로다."""
     import os
     import subprocess
     import sys
@@ -3461,11 +3461,52 @@ def test_mcp_server_searches_toolbox_read_only(notes_dir):
     assert sorted(got) == [1, 2, 3, 4, 5, 6, 7], run.stderr.decode("utf-8", "replace")
     text = lambda i: got[i]["result"]["content"][0]["text"]
     assert got[1]["result"]["protocolVersion"] == "2025-06-18" and "search_tools" in got[1]["result"]["instructions"]
-    assert [x["name"] for x in got[2]["result"]["tools"]] == ["search_tools", "get_tool"]
+    assert [x["name"] for x in got[2]["result"]["tools"]] == ["search_tools", "get_tool", "save_tool"]
     assert json.loads(text(3))["items"][0]["key"] == "gh:example/demo-fx" and json.loads(text(4))["items"] == []
     assert json.loads(text(5))["notes"][0]["title"] == "픽셀 이펙트 모음"
     assert got[6]["result"]["isError"] and got[7]["error"]["code"] == -32601
     assert {p: p.read_bytes() for p in notes_dir.rglob("*") if p.is_file()} == before
+
+
+def test_tools_found_outside_stay_in_the_warehouse(notes_dir, tmp_path_factory, monkeypatch):
+    """밖에서 찾아 쓰기로 한 도구: 넣으면 찾기·화면·설치 요청문에 나오고, 다른 PC로 옮겨지고, 뺄 수 있다. 내 메모와 노트에 나온 도구는 그대로다."""
+    import mcp_server
+    from app import toolbox as T
+    nid = _done_note(notes_dir, "픽셀 이펙트 모음", "글")
+    (notes_dir / nid / "summary.md").write_text("- [demo-fx](https://github.com/example/demo-fx) — 픽셀 게임 이펙트", encoding="utf-8")
+    T.save_user("gh:example/demo-fx", memo="좋음")
+    assert mcp_server.search_tools("PDF 표 추출")["items"] == []
+    pdf = {"name": "table-grab", "type": "오픈소스", "theme": "업무 자동화·앱 연결", "url": "https://github.com/Example/table-grab/tree/main/docs", "desc": "PDF에서 표를 추출해 엑셀로 바꾸는 도구",
+           "install": "pip install table-grab\nexport API_KEY=abcd1234efgh5678", "why": "한글 표를 읽고 최근까지 갱신된다"}
+    assert mcp_server.save_tool(**pdf)["new"] and not mcp_server.save_tool(**pdf)["new"]   # 또 넣어도 하나다
+    found = mcp_server.search_tools("PDF 표 추출")["items"]
+    assert [x["key"] for x in found] == ["gh:example/table-grab"] and found[0]["found_outside"]
+    assert mcp_server.get_tool("gh:example/table-grab")["found"][0]["why"] == pdf["why"]
+    assert "abcd1234" not in (notes_dir / T.USER_FILE).read_text(encoding="utf-8")
+
+    c = client()
+    items = {x["key"]: x for x in c.get("/api/toolbox").json()["items"]}
+    it = items["gh:example/table-grab"]
+    assert len(items) == 2 and (it["url"], it["type"], it["theme"], it["sources"], len(it["found"])) \
+        == ("https://github.com/Example/table-grab", "오픈소스", "업무 자동화·앱 연결", [], 1)
+    save = next(t for t in mcp_server.SPEC["tools"] if t["name"] == "save_tool")["inputSchema"]["properties"]
+    assert (save["type"]["enum"], save["theme"]["enum"]) == (list(T.TYPES), list(T.THEMES))   # 플러그인 설명과 앱이 어긋나지 않게
+    text = T.install_prompt(["gh:example/table-grab"])["text"]
+    assert "고른 이유: 한글 표를" in text and "pip install table-grab" in text and "외부에서 찾음" in T.markdown({})
+    # 이미 노트에 나온 저장소면 그 항목에 기록만 붙고, 붙여 둔 메모는 남는다
+    assert not mcp_server.save_tool("demo-fx-extra", "스킬", "게임·3D", "https://github.com/example/demo-fx", "눈 내리는 효과 스킬")["new"]
+    fx = next(x for x in T.collect() if x["key"] == "gh:example/demo-fx")
+    assert (fx["memo"], len(fx["sources"]), len(fx["found"]), fx["desc"]) == ("좋음", 1, 1, "픽셀 게임 이펙트")
+    with pytest.raises(P.UserError):
+        T.save_found("bad", "스킬", "기타", "javascript:alert(1)", "나쁜 주소")
+
+    got = c.get("/api/transfer").content
+    here = config.NOTES_DIR
+    monkeypatch.setattr(config, "NOTES_DIR", tmp_path_factory.mktemp("other-pc"))
+    assert client().post("/api/transfer", content=got).json()["marks"] == 2 and len(T.collect()) == 2
+    monkeypatch.setattr(config, "NOTES_DIR", here)
+    assert c.delete("/api/toolbox", params={"key": "gh:example/table-grab"}).status_code == 200
+    assert [x["key"] for x in T.collect()] == ["gh:example/demo-fx"]
 
 
 def test_plugin_connects_before_app_was_started(notes_dir, tmp_path_factory):
@@ -3484,7 +3525,7 @@ def test_plugin_connects_before_app_was_started(notes_dir, tmp_path_factory):
         return json.loads(p.stdout.readline())["result"]
     search = lambda i: ask(i, "tools/call", name="search_tools", arguments={"query": "픽셀"})
     try:
-        assert ask(1, "initialize")["serverInfo"]["name"] == "deepdive-notes" and len(ask(2, "tools/list")["tools"]) == 2
+        assert ask(1, "initialize")["serverInfo"]["name"] == "deepdive-notes" and len(ask(2, "tools/list")["tools"]) == 3
         off = search(3)
         assert off["isError"] and "run." in off["content"][0]["text"]
         (home / ".deepdive-notes").write_text(str(config.ROOT), encoding="utf-8")
