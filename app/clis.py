@@ -1,6 +1,7 @@
 """agy / claude CLI를 subprocess로 호출한다. 구독 OAuth만 사용 (API 키 제거)."""
 import json
 import os
+import signal
 import subprocess
 import tempfile
 import threading
@@ -43,6 +44,12 @@ def _env() -> dict:
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 
+# macOS·Linux: 터미널 창을 닫으면 오는 신호를 종료 요청으로 바꿔, 서버가 실행 중인 CLI를 정리하고 꺼지게 한다.
+# CLI는 묶음(세션)이 따로라 창을 닫아도 함께 꺼지지 않고, 남으면 구독 사용량을 계속 쓴다.
+if os.name != "nt" and signal.getsignal(signal.SIGHUP) == signal.SIG_DFL:
+    signal.signal(signal.SIGHUP, lambda *_: signal.raise_signal(signal.SIGTERM))
+
+
 def kill_tree(proc: subprocess.Popen) -> None:
     """프로세스와 그 자식들까지 종료 (agy·claude는 하위 프로세스를 띄울 수 있음)."""
     if proc.poll() is not None:
@@ -51,7 +58,10 @@ def kill_tree(proc: subprocess.Popen) -> None:
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True,
                        creationflags=NO_WINDOW)
     else:
-        proc.kill()
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)   # _popen이 CLI마다 세션을 따로 만든다
+        except OSError:   # 막 끝난 프로세스
+            pass
 
 
 def _popen(args: list[str], *, cwd: Path, stdin: bool) -> subprocess.Popen:
@@ -67,6 +77,7 @@ def _popen(args: list[str], *, cwd: Path, stdin: bool) -> subprocess.Popen:
             errors="replace",
             env=_env(),
             creationflags=NO_WINDOW,
+            start_new_session=os.name != "nt",   # macOS·Linux: 하위 프로세스까지 한 묶음으로 끝낼 수 있게
         )
     except FileNotFoundError:
         name = Path(args[0]).stem.upper()

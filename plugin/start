@@ -1,0 +1,11 @@
+#!/bin/sh
+# 도구 창고 MCP 연결을 띄운다 (macOS·Linux). Windows에서는 옆의 start.cmd가 쓰인다.
+# Dock에서 연 앱은 PATH가 짧아서 brew와 python.org가 python을 넣는 자리도 본다.
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+bridge="$(dirname "$0")/bridge.py"
+venv="$(cat "$HOME/.deepdive-notes" 2>/dev/null)/.venv/bin/python"
+for py in "$venv" python3.13 python3.14 python3.15 python3.12 python3.11; do
+  "$py" -c "" 2>/dev/null && exec "$py" -I -X utf8 "$bridge"
+done
+# 3.11 이상이 없으면 macOS에 딸린 3.9로라도 떠서 무엇을 해야 하는지 알린다
+exec python3 -I -X utf8 "$bridge"

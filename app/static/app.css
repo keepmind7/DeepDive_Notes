@@ -168,6 +168,8 @@ select.field { width: auto; padding-right: 6px; font-size: var(--t-s); }
 
 /* 알림: toast({ kind, icon, title, body, actions, timeout }) */
 /* 목록 칸과 사용량을 가리지 않게 가운데 칸 왼쪽 아래에 뜬다 */
+/* 앱(서버)이 꺼졌을 때 다시 켜질 때까지 위쪽에 띄워 두는 알림 */
+.offline { position: fixed; top: 12px; left: 50%; translate: -50% 0; z-index: 70; width: max-content; max-width: calc(100vw - 24px); padding: 8px 16px; border-radius: var(--r-l); background: var(--err); color: var(--surface); font-size: var(--t-m); font-weight: 600; box-shadow: var(--pop); }
 .toasts { --x: calc(var(--rail-w) + 12px); position: fixed; left: var(--x); bottom: calc(12px + var(--foot)); z-index: 60; display: grid; gap: 8px; width: min(360px, calc(100vw - var(--x) - 12px)); pointer-events: none; }
 .app:has(> .side:not([hidden])) ~ .toasts { --x: calc(var(--rail-w) + var(--side-w) + 12px); }
 .toast { pointer-events: auto; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 0 12px; padding: 12px 8px 12px 16px; border-radius: var(--r-l); background: var(--surface); box-shadow: var(--pop); font-size: var(--t-s); animation: pop .18s cubic-bezier(.2,.8,.3,1); }

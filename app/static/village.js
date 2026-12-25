@@ -493,7 +493,7 @@ const PANELS = {
       ${t.sources.length ? `<h3>소개한 노트 ${t.notes}개</h3>${t.sources.map(noteRow).join("")}` : ""}
       ${g && t.installed.length ? `<h3>건물 ${lv}단계</h3><p class="v-note">${t.state === "idle" ? "써 보기 전에는 수입이 없습니다." : `하루에 ${daily(lv)}코인이 모입니다${recent(t) ? " (최근에 써서 두 배)" : ""}.${next ? ` ${lv + 1}단계로 올리면 ${daily(lv + 1)}코인이 모입니다.` : ""}`}</p>
         <div class="v-marks">${next ? `<button class="btn line" data-do="up" ${why ? "disabled" : ""}>${lv + 1}단계로 올리기 · ${won(next)}코인</button>` : ""}${lv > 1 ? `<button class="btn" data-do="down">한 단계 내리기 · ${won(g.level_cost[lv - 1])}코인 돌려받기</button>` : ""}</div>${next && why ? `<p class="v-note">${why}</p>` : ""}` : ""}
-      ${extra ? "" : `<p class="v-foot"><a href="#tools" data-go="tools">도구 창고에서 보기</a>${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">GitHub 열기</a>` : ""}</p>`}</div>`;
+      ${extra ? "" : `<p class="v-foot"><a href="#tools" data-go="tools" data-tool="${esc(t.key)}">도구 창고에서 보기</a>${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">GitHub 열기</a>` : ""}</p>`}</div>`;
   },
   hall() {
     const g = V.game, r = g?.rank, built = [...tools.values()].filter((t) => t.installed.length).length;
@@ -803,7 +803,7 @@ window.showVillage = async (el) => {
   window.hideVillage();
   root = el; root.innerHTML = `<div class="empty">마을을 불러오는 중입니다.</div>`;
   try { await Promise.all([prepare(), load(true)]); } catch (e) {
-    if (root === el) { el.innerHTML = `<div class="empty"><h1>픽셀 마을</h1><p>${esc(e.message)}</p><button class="btn line">다시 시도</button></div>`; el.querySelector("button").onclick = () => window.showVillage(el); }
+    if (root === el) { el.innerHTML = `<div class="empty loadfail"><h1>픽셀 마을</h1><p>${esc(e.message)}</p><button class="btn line">다시 시도</button></div>`; el.querySelector("button").onclick = () => window.showVillage(el); }
     return;
   }
   if (root !== el || !el.isConnected) return;

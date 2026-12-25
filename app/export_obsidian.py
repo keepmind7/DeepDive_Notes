@@ -66,7 +66,7 @@ def _check_dir(raw: str) -> Path:
         raise P.UserError("내보낼 폴더를 입력하세요")
     dest = Path(os.path.expandvars(os.path.expanduser(raw)))
     if not dest.is_absolute():
-        raise P.UserError("폴더는 C:\\ 로 시작하는 전체 경로로 입력하세요")
+        raise P.UserError("폴더는 %s 로 시작하는 전체 경로로 입력하세요" % ("C:\\" if os.name == "nt" else "/"))
     dest = dest.resolve()
     _check_protected(dest)
     if dest.exists() and not dest.is_dir():
@@ -103,34 +103,49 @@ def target_folder(dir_: str, sub: str | None) -> tuple[Path, Path, str]:
     return dest, root, sub
 
 
-# 폴더 고르기: 서버가 이 컴퓨터(localhost)에서 돌기 때문에 Windows 폴더 선택 창을 띄울 수 있다.
+# 폴더 고르기: 서버가 이 컴퓨터(localhost)에서 돌기 때문에 운영체제의 폴더 선택 창을 띄울 수 있다.
 # 브라우저의 폴더 선택은 전체 경로를 알려 주지 않는다. tkinter는 서버 스레드에서 띄우면 불안정해서 따로 실행한다.
+# macOS는 Homebrew Python에 tkinter가 없어서 기본으로 있는 osascript를 쓴다 (취소하면 -128 오류).
 _PICK_SCRIPT = r"""
 import json, sys, tkinter as tk
 from tkinter import filedialog
 r = tk.Tk(); r.withdraw(); r.attributes("-topmost", True); r.update()
-p = filedialog.askdirectory(parent=r, initialdir=sys.argv[1] or None, title=sys.argv[2], mustexist=False)
+p = filedialog.askdirectory(parent=r, initialdir=sys.argv[1], title=sys.argv[2], mustexist=False)
 print(json.dumps(p or ""))
+"""
+_PICK_APPLESCRIPT = """
+on run argv
+  try
+    tell current application to activate
+  end try
+  set begin to (POSIX file (item 1 of argv)) as alias
+  return POSIX path of (choose folder with prompt (item 2 of argv) default location begin)
+end run
 """
 
 
 def pick_folder(initial: str = "") -> str | None:
     """폴더 선택 창을 띄워 고른 경로를 돌려준다. 취소하면 None."""
     if not _picking.acquire(blocking=False):
-        raise P.UserError("폴더 선택 창이 이미 열려 있습니다. 작업 표시줄을 확인하세요")
+        raise P.UserError("폴더 선택 창이 이미 열려 있습니다. 다른 창 뒤에 있는지 확인하세요")
     try:
         start = Path(os.path.expandvars(os.path.expanduser((initial or "").strip().strip('"') or default_dir())))
         while start.is_absolute() and not start.is_dir() and start.parent != start:
             start = start.parent
+        mac = sys.platform == "darwin"
+        cmd = ["osascript", "-e", _PICK_APPLESCRIPT] if mac else [sys.executable, "-c", _PICK_SCRIPT]
         try:
-            r = subprocess.run([sys.executable, "-c", _PICK_SCRIPT, str(start) if start.is_dir() else "",
-                                "Obsidian으로 내보낼 폴더 고르기"],
+            r = subprocess.run([*cmd, str(start if start.is_dir() else Path.home()), "Obsidian으로 내보낼 폴더 고르기"],
                                capture_output=True, text=True, encoding="utf-8", timeout=600,
                                creationflags=NO_WINDOW)   # 선택 창만 보이고 검은 콘솔 창은 안 뜨게
         except (OSError, subprocess.TimeoutExpired):
             raise P.UserError("폴더 선택 창을 열 수 없습니다. 경로를 직접 입력하세요")
+        if mac and "-128" in r.stderr:
+            return None
         if r.returncode:
             raise P.UserError("폴더 선택 창을 열 수 없습니다. 경로를 직접 입력하세요")
+        if mac:
+            return str(Path(r.stdout.rstrip("\n")))
         try:
             picked = json.loads((r.stdout or "").strip().splitlines()[-1])
         except (ValueError, IndexError):

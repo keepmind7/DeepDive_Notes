@@ -235,6 +235,17 @@ def test_cancel_or_abort_keeps_note_with_memo(notes_dir):
     assert P.cancel(nid2)["deleted"] is True          # 아무것도 없는 노트는 삭제
 
 
+def test_cancel_pasted_text_goes_to_trash(notes_dir):
+    """붙여 넣은 글은 다시 받을 주소가 없으므로, 대기 중에 취소해도 휴지통에서 되돌릴 수 있어야 한다."""
+    nid = make_note(kind="text", title="붙여 넣은 글")["id"]
+    (notes_dir / nid / "source.txt").write_text("여기에만 있는 글", encoding="utf-8")
+    P._pending.append(nid)
+    P.cancel(nid)
+    assert not (notes_dir / nid).exists()
+    P.restore_note(nid)
+    assert (notes_dir / nid / "source.txt").read_text(encoding="utf-8") == "여기에만 있는 글"
+
+
 def test_reextract_keeps_memo_and_chat(notes_dir):
     nid = make_note(kind="video", url="https://youtu.be/y")["id"]
     d = notes_dir / nid
@@ -440,9 +451,12 @@ def test_chat_stop_kills_process(notes_dir, sleepy_claude):
         if P._chats.get(nid) is not None:
             break
         time.sleep(0.1)
+    asking = client().get(f"/api/notes/{nid}").json()["chat"]   # 답변 중에 새로고침해도 질문이 보인다
+    assert [(m["content"], m["pending"]) for m in asking] == [("질문", True)]
     assert P.stop_chat(nid)["stopped"]
     t.join(15)
     assert not t.is_alive() and time.monotonic() - t0 < 15
+    assert client().get(f"/api/notes/{nid}").json()["chat"] == []
     assert box and nid not in P._chats
     assert P.read_chat(nid) == []                     # 중단된 답변은 기록하지 않음
 
@@ -1653,6 +1667,50 @@ def test_toolbox_collects_repos_plugins_and_commands(notes_dir):
     assert next(iter(items)) == "gh:cathrynlavery/diagram-design" or len(next(iter(T.collect()))["sources"]) == 2
 
 
+def test_toolbox_keeps_marketplace_step_and_moves_marks(notes_dir):
+    """마켓 추가 줄이 빠지면 설치가 실패한다. 마켓이 알려 준 저장소에 붙이고, 따로 있던 항목의 내 표시는 이어받는다."""
+    from app import toolbox as T
+    write = lambda title, text: (notes_dir / _done_note(notes_dir, title, "x") / "summary.md").write_text(text, encoding="utf-8")
+    write("코덱스", "- [Codex](https://github.com/openai/codex) — 터미널 코딩 도구")
+    write("플러그인", """- [codex-plugin-cc](https://github.com/openai/codex-plugin-cc) — Claude Code에서 Codex를 부른다
+```text
+/plugin marketplace add openai/codex-plugin-cc
+/plugin install codex@openai-codex
+/plugin marketplace add nutlope/hallmark
+/plugin install hallmark@hallmark
+```""")
+    T.save_user("plugin:codex@openai-codex", star=True, memo="전에 쓴 메모")
+    items = {i["key"]: i for i in T.collect()}
+    assert set(items) == {"gh:openai/codex", "gh:openai/codex-plugin-cc", "plugin:hallmark@hallmark"}
+    assert items["gh:openai/codex"]["installs"] == []
+    it = items["gh:openai/codex-plugin-cc"]
+    assert it["installs"] == ["/plugin marketplace add openai/codex-plugin-cc", "/plugin install codex@openai-codex"]
+    assert it["star"] and it["memo"] == "전에 쓴 메모"
+    T.save_user(it["key"], memo="")                                   # 지운 메모가 옛 항목에서 되살아나지 않는다
+    it = next(i for i in T.collect() if i["key"] == it["key"])
+    assert it["star"] and it["memo"] == ""
+    assert items["plugin:hallmark@hallmark"]["url"] == "https://github.com/nutlope/hallmark"
+    text = T.install_prompt(["plugin:hallmark@hallmark"], "claude")["text"]
+    assert text.index("/plugin marketplace add nutlope/hallmark") < text.index("/plugin install hallmark@hallmark")
+
+
+def test_toolbox_search_uses_what_notes_say_about_the_tool(notes_dir):
+    """주소가 든 줄에 설명이 없어도 다른 줄의 설명으로 찾고, 종류 이름('MCP')만 겹친 도구는 내놓지 않는다."""
+    import mcp_server
+    from app import toolbox as T
+    assert mcp_server.search_tools("코드 리뷰")["searched"] == 0      # 빈 창고에서도 오류 없이 안내한다
+    (notes_dir / _done_note(notes_dir, "도구 셋", "x") / "summary.md").write_text("""## 핵심 내용
+- **1위 Firecrawl**: 웹 페이지를 긁어 글로 바꾼다.
+- **2위 Notion MCP**: 노션 문서를 읽고 쓴다.
+## 링크
+github.com/firecrawl/firecrawl
+github.com/makenotion/notion-mcp
+""", encoding="utf-8")
+    keys = lambda q, kind="": [i["key"] for i in T.search(q, T.collect(), kind)]
+    assert keys("웹 페이지 긁기") == ["gh:firecrawl/firecrawl"]
+    assert keys("DB 조회 MCP") == [] and keys("노션 문서 MCP") == ["gh:makenotion/notion-mcp"]
+
+
 def test_toolbox_user_marks_and_export(notes_dir, tmp_path_factory):
     from app import export_obsidian as X, toolbox as T
     a = _done_note(notes_dir, "도표 영상", "y")
@@ -2827,7 +2885,7 @@ def test_summary_and_extract_are_read_from_the_same_version(notes_dir, monkeypat
     if reader == "chat":
         seen = []
 
-        def answer(key, cwd, prompt, system, busy):
+        def answer(key, cwd, prompt, system, *_):
             threads[0].join(5)
             assert not threads[0].is_alive()   # 답변을 기다리는 동안은 바꾸기를 막지 않는다
             seen.append(prompt)
@@ -3377,6 +3435,33 @@ def test_mcp_server_searches_toolbox_read_only(notes_dir):
     assert json.loads(text(5))["notes"][0]["title"] == "픽셀 이펙트 모음"
     assert got[6]["result"]["isError"] and got[7]["error"]["code"] == -32601
     assert {p: p.read_bytes() for p in notes_dir.rglob("*") if p.is_file()} == before
+
+
+def test_plugin_connects_before_app_was_started(notes_dir, tmp_path_factory):
+    """앱을 켠 적이 없어도 플러그인은 붙고 할 일을 알려 준다. 앱을 켜면(위치 파일이 생기면) 같은 연결에서 바로 찾는다."""
+    import os
+    import subprocess
+    import sys
+    home, elsewhere = tmp_path_factory.mktemp("home"), tmp_path_factory.mktemp("project")
+    (elsewhere / "json.py").write_text("raise SystemExit('작업 폴더의 파일을 불러왔다')", encoding="utf-8")
+    p = subprocess.Popen([sys.executable, "-I", "-X", "utf8", str(config.ROOT / "plugin" / "bridge.py")], cwd=elsewhere, stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, env={**os.environ, "HOME": str(home), "USERPROFILE": str(home), "NOTES_DIR": str(notes_dir)})
+
+    def ask(i, method, **params):
+        p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}).encode() + b"\n")
+        p.stdin.flush()
+        return json.loads(p.stdout.readline())["result"]
+    search = lambda i: ask(i, "tools/call", name="search_tools", arguments={"query": "픽셀"})
+    try:
+        assert ask(1, "initialize")["serverInfo"]["name"] == "deepdive-notes" and len(ask(2, "tools/list")["tools"]) == 2
+        off = search(3)
+        assert off["isError"] and "run." in off["content"][0]["text"]
+        (home / ".deepdive-notes").write_text(str(config.ROOT), encoding="utf-8")
+        on = search(4)
+        assert not on["isError"] and "비어 있다" in on["content"][0]["text"]
+    finally:
+        p.stdin.close()
+        p.wait(15)
 
 
 def test_notes_move_to_another_pc(notes_dir, tmp_path_factory, monkeypatch):

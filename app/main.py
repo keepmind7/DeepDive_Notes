@@ -280,6 +280,7 @@ def detail(nid: str):
         meta = _get(nid)
         swap, summary, extract = pipeline.read_pair(nid)
     memo = (pipeline.read_text(nid, "memo.md") or "").rstrip()
+    asking = pipeline.pending_question(nid)   # 대화보다 먼저 읽는다: 그사이 답변이 끝나도 저장된 답이 빠지지 않게
     return {
         **meta,
         "completed_note": pipeline.completed_note_for(meta),
@@ -290,7 +291,7 @@ def detail(nid: str):
         "damaged": pipeline.damaged_files(nid),   # 있기는 한데 글자가 깨져 읽을 수 없는 파일 이름
         "summary": summary,
         "extract": extract,
-        "chat": pipeline.read_chat(nid),
+        "chat": pipeline.read_chat(nid) + asking,
         "memo": memo or None,
         "memo_version": pipeline.memo_version(memo),
         "links": pipeline.note_links(nid),
@@ -380,7 +381,8 @@ def _question(body: "ChatIn") -> str:
 
 @app.get("/api/graph/chat")
 def graph_chat():
-    return pipeline.read_graph_chat()
+    asking = pipeline.pending_question(pipeline.GRAPH_CHAT)
+    return pipeline.read_graph_chat() + asking
 
 
 @app.delete("/api/graph/chat")

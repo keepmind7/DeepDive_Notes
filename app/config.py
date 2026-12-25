@@ -29,10 +29,16 @@ def _find_cli(env_var: str, name: str, candidates: list[Path]) -> str:
     return name  # 못 찾으면 이름 그대로 (실행 시 'CLI를 찾을 수 없음' 오류)
 
 
-AGY = _find_cli("AGY_PATH", "agy", [_LOCALAPPDATA / "agy" / "bin" / "agy.exe"])
+AGY = _find_cli("AGY_PATH", "agy", [
+    _LOCALAPPDATA / "agy" / "bin" / "agy.exe",
+    _HOME / ".local" / "bin" / "agy",          # macOS·Linux
+])
 CLAUDE = _find_cli("CLAUDE_PATH", "claude", [
     _HOME / ".local" / "bin" / "claude.exe",   # 네이티브 설치
     _APPDATA / "npm" / "claude.cmd",           # npm 전역 설치
+    _HOME / ".local" / "bin" / "claude",       # macOS·Linux 네이티브 설치
+    Path("/opt/homebrew/bin/claude"),          # Homebrew·npm (Apple 칩)
+    Path("/usr/local/bin/claude"),             # Homebrew·npm (Intel Mac)
 ])
 
 # 모델 (비워두면 각 CLI의 기본 모델)

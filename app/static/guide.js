@@ -63,7 +63,7 @@ async function loadGuide() {
   catch (err) {
     if (!$("guBody")) return;
     if (gu) guTimer = setTimeout(loadGuide, 5000);
-    else $("guBody").innerHTML = noticeHtml(`사용법을 불러오지 못했습니다: ${esc(err.message)}`);
+    else $("guBody").innerHTML = failHtml(err);
     return;
   }
   if (!$("guBody")) return;   // 그사이 다른 화면으로 갔다

@@ -1,0 +1,17 @@
+# 내 노트 저장소(비공개)에 올릴 것만 고른다. 휴지통, 잠금 파일, 이 컴퓨터에서만 쓰는 기록, 받은 영상은 올리지 않는다.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/_toolbox.json
+!/_village.json
+!/_graph_chat.jsonl
+!/20*/
+/20*/*
+!/20*/meta.json
+!/20*/summary.md
+!/20*/extract.md
+!/20*/memo.md
+!/20*/chat.jsonl
+!/20*/guide.json
+!/20*/source.*

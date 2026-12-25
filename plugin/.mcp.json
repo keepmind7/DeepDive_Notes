@@ -1,11 +1,7 @@
 {
   "mcpServers": {
     "deepdive": {
-      "command": "py",
-      "args": [
-        "-c",
-        "import pathlib,runpy,sys; f=pathlib.Path.home()/'.deepdive-notes'; f.is_file() or sys.exit('DeepDive Notes: run.bat을 한 번 실행한 뒤 다시 연결하세요'); r=f.read_text('utf-8'); sys.path.insert(0,r); runpy.run_path(r+'/mcp_server.py',run_name='__main__')"
-      ]
+      "command": "${CLAUDE_PLUGIN_ROOT}/start"
     }
   }
 }

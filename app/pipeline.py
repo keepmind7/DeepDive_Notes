@@ -11,9 +11,11 @@ import queue
 import re
 import shutil
 import socket
+import sys
 import threading
 import time
 import traceback
+import unicodedata
 import urllib.request
 import uuid
 from collections import Counter
@@ -483,6 +485,7 @@ _FILE_KINDS = {".pdf": "pdf", ".png": "image", ".jpg": "image", ".jpeg": "image"
 
 
 def create_file_note(filename: str, data_b64: str, title: str = "") -> dict:
+    filename = unicodedata.normalize("NFC", filename)   # Mac은 한글 파일 이름의 자모를 풀어 보내기도 한다 (그대로 두면 검색되지 않는다)
     ext = Path(filename).suffix.lower()
     kind = _FILE_KINDS.get(ext)
     if not kind:
@@ -798,13 +801,21 @@ def _ever_processed(nid: str, d: Path) -> bool:
 
 
 def _remove_or_restore(nid: str, reason: str) -> dict:
-    """취소·중단 후 정리: 요약이 있으면 완료로, 처리된 적이 있으면 실패로 되돌리고, 아무 결과가 없으면 삭제."""
+    """취소·중단 후 정리: 요약이 있으면 완료로, 처리된 적이 있으면 실패로 되돌리고, 아무 결과가 없으면 삭제.
+    직접 넣은 글·파일은 다시 받을 곳이 없으므로 취소하면 휴지통으로, 중단하면 실패로 남긴다."""
     d = note_dir(nid)
     _cleanup_temp(d)
     if (d / "summary.md").exists():
         return {**update_meta(nid, status="done", stage=DONE, error=None, retry_at=None, progress=None,
                               refresh_extras=None, **_drop_reextract(nid)), "deleted": False}
     if _ever_processed(nid, d):
+        return {**update_meta(nid, status="error", stage=FAILED, error=reason, retry_at=None, progress=None),
+                "deleted": False}
+    if read_meta(nid).get("kind") in ("text", "pdf", "image"):   # 직접 넣은 글·파일은 여기에만 있을 수 있다: 휴지통에 남긴다
+        with _lock:
+            running = _running["nid"] == nid
+        if not running:
+            return delete_note(nid)
         return {**update_meta(nid, status="error", stage=FAILED, error=reason, retry_at=None, progress=None),
                 "deleted": False}
     with _lock:
@@ -2610,7 +2621,8 @@ _YT_BLOCK = re.compile(r"not a bot|HTTP Error 403|HTTP Error 429|Too Many Reques
 # 영상 정보는 받았는데 영상 파일을 받다가 거부된 403. 12-22 실제 사례: 13:35에 거부, 2~3분 뒤 같은 PC에서 같은 영상이
 # 정상으로 받아짐 → 첫 번째는 짧게 기다렸다 다시 해 본다 (그다음부터는 다른 차단과 같이 길게)
 _YT_VIDEO_403 = re.compile(r"unable to download video data: HTTP Error 403", re.I)
-_YT_UPDATE = "계속 막히면 yt-dlp를 최신으로 올리세요: py -m pip install --user -U \"yt-dlp[default]\""
+_YT_UPDATE = ("계속 막히면 yt-dlp를 최신으로 올리세요: "
+              + ('py -m pip install --user -U "yt-dlp[default]"' if os.name == "nt" else f'"{sys.executable}" -m pip install -U "yt-dlp[default]"'))
 
 
 def _yt_block_hint(msg: str) -> str:
@@ -2642,7 +2654,7 @@ def _yt_block_wait(msg: str, tries: int) -> float:
 # 다시 해도 같은 오류는 넣지 않는다. (Gemini·Claude CLI 오류는 DownloadError·requests 오류가 아니라 해당 없음)
 _NET_DROP = re.compile(r"Connection aborted|Connection reset|Connection refused|ConnectionResetError|RemoteDisconnected"
                        r"|IncompleteRead|Failed to establish a new connection|Read timed out|ConnectTimeout|ReadTimeout"
-                       r"|getaddrinfo failed|Temporary failure in name resolution"
+                       r"|getaddrinfo failed|nodename nor servname|Temporary failure in name resolution"
                        r"|WinError 100(?:53|54|60|61)|\b100(?:53|54|60|61)\b", re.I)
 _NET_DROP_HINT = ("영상·글을 받는 도중 연결이 끊겼습니다 (인터넷·회사망·상대 서버의 순간적인 문제). "
                   "보통 잠시 뒤 다시 하면 됩니다. 계속되면 인터넷 연결이나 VPN·프록시를 확인하세요.")
@@ -3022,6 +3034,14 @@ def _read_chat_file(p: Path) -> list[dict]:
 
 _chats: dict[str, object] = {}   # 노트별 답변 중인 claude 프로세스 (채팅 중단용, 뜨기 전에는 None)
 _chat_stop: set[str] = set()
+_chat_q: dict[str, str] = {}     # 답변 중인 질문
+
+
+def pending_question(key: str) -> list[dict]:
+    """지금 답변을 쓰고 있는 질문. 저장된 대화 뒤에 붙여 보내면 새로고침한 화면도 '답변 작성 중'을 이어서 보인다."""
+    with _lock:
+        q = _chat_q.get(key) if key not in _chat_stop else None
+    return [{"role": "user", "content": q, "pending": True}] if q else []
 
 
 def stop_chat(nid: str) -> dict:
@@ -3067,8 +3087,8 @@ def chat_stream(nid: str, message: str, scope: str = "general"):
     system = _prompt("chat_system.md") + "\n\n" + _prompt(CHAT_SCOPES[scope])
     if read_meta(nid).get("kind") == "bundle":
         system += "\n\n" + _prompt("chat_bundle.md")
-    answer = yield from _stream_answer(nid, d, prompt, system, "이 노트에서 이미 답변을 작성하고 있습니다.")
-    _append_chat(d / "chat.jsonl", message, answer)
+    answer = yield from _stream_answer(nid, d, prompt, system, "이 노트에서 이미 답변을 작성하고 있습니다.",
+                                       message, d / "chat.jsonl")
     yield {"done": True, "content": answer}
 
 
@@ -3102,13 +3122,14 @@ def _append_chat(path: Path, message: str, answer: str, **extra) -> None:
             f.write(json.dumps({"role": role, "content": content, "at": _now(), **more}, ensure_ascii=False) + "\n")
 
 
-def _stream_answer(key: str, cwd: Path, prompt: str, system: str, busy_msg: str):
-    """claude 답변 조각({"delta"})을 흘려보내고, 다 받은 전체 답변을 return 한다 (yield from으로 받음).
+def _stream_answer(key: str, cwd: Path, prompt: str, system: str, busy_msg: str, question: str, log: Path, **extra):
+    """claude 답변 조각({"delta"})을 흘려보내고, 다 받은 전체 답변을 log에 적은 뒤 return 한다 (yield from으로 받음).
     key 하나에 답변은 한 번에 하나만 — stop_chat(key)로 중단한다."""
     with _lock:   # 같은 대화에서 답변을 두 개 동시에 만들지 않는다 (자리만 먼저 잡아 둠)
         if key in _chats:
             raise RuntimeError(busy_msg)
         _chats[key] = None
+        _chat_q[key] = question
     answer = None
 
     def on_start(proc) -> None:
@@ -3126,9 +3147,11 @@ def _stream_answer(key: str, cwd: Path, prompt: str, system: str, busy_msg: str)
                 yield ev
             else:
                 answer = ev["result"]
+        _append_chat(log, question, answer, **extra)   # 자리를 비우기 전에: 그사이 대화를 읽은 화면이 답을 놓치지 않게
     finally:
         with _lock:
             _chats.pop(key, None)
+            _chat_q.pop(key, None)
             _chat_stop.discard(key)
     return answer
 
@@ -3203,6 +3226,8 @@ def _term_stats(text: str) -> tuple[Counter, int]:
 
 def _bm25(q: set[str], texts: list[str]) -> list[float]:
     """BM25. 모든 노트에 나오는 말(예: AI 노트만 모았을 때의 'AI')도 조금은 점수가 되도록 idf 하한을 둔다."""
+    if not texts:
+        return []
     tfs, lens = [], []
     for text in texts:
         counts, length = _term_stats(text)
@@ -3395,6 +3420,6 @@ def graph_chat_stream(message: str, scope: str = "general"):
     system = _prompt("graph_chat.md") + "\n\n" + _prompt(CHAT_SCOPES[scope])
     config.NOTES_DIR.mkdir(parents=True, exist_ok=True)
     answer = yield from _stream_answer(GRAPH_CHAT, config.NOTES_DIR, prompt, system,
-                                       "이미 노트 전체에 대한 답변을 작성하고 있습니다.")
-    _append_chat(_graph_chat_path(), message, answer, sources=sources)
+                                       "이미 노트 전체에 대한 답변을 작성하고 있습니다.",
+                                       message, _graph_chat_path(), sources=sources)
     yield {"done": True, "content": answer, "sources": sources}

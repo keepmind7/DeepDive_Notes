@@ -1,6 +1,8 @@
 notes/
 __pycache__/
 *.pyc
+.venv/
+.DS_Store
 .env
 작업용/
 프로젝트_내용정리.md
