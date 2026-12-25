@@ -80,10 +80,13 @@ def _popen(args: list[str], *, cwd: Path, stdin: bool) -> subprocess.Popen:
             start_new_session=os.name != "nt",   # macOS·Linux: 하위 프로세스까지 한 묶음으로 끝낼 수 있게
         )
     except FileNotFoundError:
-        name = Path(args[0]).stem.upper()
+        name = Path(args[0]).stem
+        if args[0] in ("agy", "claude") and (now := config.find_cli(name)) != name:   # 앱을 켠 뒤에 설치했다
+            setattr(config, name.upper(), now)
+            return _popen([now, *args[1:]], cwd=cwd, stdin=stdin)
         raise CliError(
-            f"CLI를 찾을 수 없음: {args[0]} — 설치 여부를 확인하거나, "
-            f"환경변수 {name}_PATH에 실행 파일의 전체 경로를 지정하세요."
+            f"CLI를 찾을 수 없음: {args[0]} — 설치 여부를 확인하세요. 방금 설치했다면 앱을 껐다가 다시 켜고, 그래도 못 찾으면 "
+            f"환경변수 {name.upper()}_PATH에 실행 파일의 전체 경로를 지정하세요."
         )
 
 

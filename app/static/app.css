@@ -330,6 +330,7 @@ mark { border-radius: 2px; background: var(--warn-soft); color: var(--ink); box-
 .home .composer h2 { font-size: var(--t-xl); }
 .home section > p.muted { font-size: var(--t-s); }
 .home .hadd > p { margin-top: 8px; }
+#homeCli .notice { margin: 0 0 20px; }
 /* 숫자 */
 .srow { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 -12px; padding: 8px 12px; border-radius: var(--r); color: var(--ink); text-decoration: none; }
 .srow span { font-weight: 500; } .srow small { display: block; color: var(--muted); font-size: var(--t-s); font-weight: 400; }
@@ -634,6 +635,11 @@ body.resizing { cursor: col-resize; user-select: none; }
 .gzoom input { width: 110px; height: var(--ctl-s); margin: 0 4px; }
 .gzoom #gzPct { min-width: 50px; }
 #graphHelp { width: 380px; padding: 16px; }
+#tbUse { width: 460px; padding: 16px; }
+#tbUse h3 { padding-left: 0; }
+#tbUse .tbcmd { margin-bottom: 4px; }
+#tbUse .tbcmd code { flex: 1; word-break: break-all; }
+#tbUse [data-help-close] { margin-top: 12px; }
 #graphHelp ul { margin: 8px 0; padding-left: 20px; }
 #graphHelp li { margin: 6px 0; }
 /* 노트 전체 채팅의 '참고한 노트' (.msrc 자리에) */
@@ -890,7 +896,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 /* ═════════ 12. 화면 머리글 (도구 창고·휴지통·내보내기) ═════════ */
 .phead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: var(--ctl); }
 .phead h1 { font-size: var(--t-xl); line-height: 1.3; }
-.phead > .btn { margin-left: auto; }
+.phead > .btn, .phead > .pbtns { margin-left: auto; }
+.pbtns { display: flex; gap: 4px; }
 .narrow { max-width: 860px; }
-@media (max-width: 760px) { .phead > [data-go=export] { display: none; } }   /* 휴대폰은 더보기 메뉴에 있다 */
+@media (max-width: 760px) { .phead [data-go=export] { display: none; } }   /* 휴대폰은 더보기 메뉴에 있다 */
 .pop > h2 { font-size: var(--t-read); }

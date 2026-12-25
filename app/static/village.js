@@ -330,7 +330,7 @@ function moveSign(i) {
   i.el.style.transform = `translate(${Math.round(x - i.sw / 2)}px, ${Math.round(y - i.sh / 2)}px)`;
 }
 const rank = (t) => [t.state === "idle" ? 0 : t.state === "lot" && t.status === "써 볼 것" ? 1 : t.notes >= 3 ? 2 : 3, -t.notes, t.latest ? -Date.parse(t.latest) : 0];
-const unused = () => [...tools.values()].filter((t) => t.state === "idle" || t.state === "lot").sort((a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; });
+const unused = () => [...tools.values()].filter((t) => (t.state === "idle" || t.state === "lot") && (!st.kind || t.kind === st.kind)).sort((a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; });
 const pins = () => unused().filter((t) => rank(t)[0] < 3).slice(0, 10);
 
 const css = {};
@@ -456,13 +456,13 @@ const copyRow = (text, talk) => `<div class="v-copy"><code class="${talk ? "talk
 
 const PANELS = {
   list() {
-    const q = st.query.trim(), only = picked();
+    const q = st.query.trim(), only = picked(), notes = q && !st.kind ? V.knowledge.filter((n) => n.title.toLowerCase().includes(q.toLowerCase())) : [];
     let body;
     if (st.unused) {
       const all = unused(), pin = pins().length;
       body = `<p class="v-note">깔고 안 쓴 것, 써 볼 것, 여러 노트에 나온 것 차례입니다. 앞의 ${pin}개는 마을에 번호로 표시했습니다.</p><ol class="v-rank">${all.map((t, i) => `<li>${i < pin ? `<b>${i + 1}</b>` : "<b></b>"}${row(t)}</li>`).join("")}</ol>`;
     } else if (only) {
-      const hits = [...tools.values()].filter((t) => only.has(t.key)), notes = q ? V.knowledge.filter((n) => n.title.toLowerCase().includes(q.toLowerCase())) : [];
+      const hits = [...tools.values()].filter((t) => only.has(t.key));
       body = hits.length + notes.length ? hits.map(row).join("") + notes.map(noteRow).join("") : `<p class="v-note">찾는 것이 없습니다.</p>`;
     } else body = BANDS.map(([name, band]) => {
       const zones = (Array.isArray(band) ? band : Object.keys(ZONES).filter((z) => ZONES[z][0] === band)).filter((z) => L.isl.has(z));
@@ -473,7 +473,7 @@ const PANELS = {
         return `<details class="v-zone" data-zone="${esc(z)}" ${st.openZone === z ? "open" : ""}><summary>${swatch(z)}<span>${esc(z)}<small>${ZONES[z][6]}</small></span><b class="num">${z === KNOW ? V.knowledge.length : z === HALL ? "" : mine.length}</b><span class="v-dots" aria-hidden="true">${dots}</span></summary>${more}</details>`;
       }).join("");
     }).join("");
-    const title = st.unused ? `안 써 본 것 ${unused().length}개` : only ? `찾은 것 ${only.size}개` : "마을 안내판";
+    const title = st.unused ? `안 써 본 것 ${unused().length}개` : only ? `찾은 것 ${only.size + notes.length}개` : "마을 안내판";
     return top(title) + `<div class="v-find"></div><div class="v-body">${body}</div>`;
   },
   tool() {
@@ -749,7 +749,7 @@ function search(q) { ui.input.value = st.query = q; st.unused = false; redraw();
 const DO = {
   close: () => hide(), collect, undo, up: () => level(true), down: () => level(false), end: () => endDeco(), put: () => put(st.spot), unput: () => { st.spot = null; hud(); view(); },
   list: () => st.panel === "list" && !st.unused ? hide() : (st.unused = false, redraw(), show("list", undefined, true)),
-  unused: () => { if (st.unused) return hide(); st.query = ui.input.value = ""; st.kind = ""; st.unused = true; redraw(); show("list"); goAll(); },
+  unused: () => { if (st.unused) return hide(); st.query = ui.input.value = ""; st.unused = true; redraw(); show("list"); goAll(); },
   deco: () => st.deco ? endDeco() : startDeco({ type: null }), move: () => startDeco({ move: st.arg }), remove: removeDeco,
   motion: () => { mem.set("motion", moving() ? "off" : "on"); motionButton(); tick(); },
   h0: () => { mem.set("hint", 1); hud(); }, h1: () => { mem.set("hint", 2); openItem(itemOf([...tools.values()].find((t) => t.state === "idle").key), true); },

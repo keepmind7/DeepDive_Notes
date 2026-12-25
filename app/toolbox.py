@@ -78,7 +78,7 @@ _NOT_OWNER = {"features", "orgs", "topics", "sponsors", "settings", "marketplace
               "security", "explore", "new", "organizations", "codespaces", "users", "issues", "pulls"}
 # 설치 명령 (명령 글자는 ASCII만: '...add a/b로' 같은 조사·'→ /reload-plugins' 같은 안내는 빠진다. 백틱도 끊는다)
 _CMD = re.compile(r"(?:(?:/plugin|claude plugin|agy plugin) install|(?:/plugin|claude plugin) marketplace add|codex plugin (?:marketplace )?add|"
-                  r"npx skills add|(?:claude|codex) mcp add|git clone)"
+                  r"npx skills(?:@[\w.]+)? add|(?:claude|codex) mcp add|git clone)"
                   r"[ \t]+[!-_a-~]+(?:[ \t]+[!-_a-~]+)*")
 _PLUGIN = re.compile(r"(?:install|add)\s+([\w.][\w.-]*)(?:@|\s+(?:--marketplace|-m)[ =]+)([\w.-]+)")
 _MARKET_FIRST = re.compile(r"codex plugin add\s+(?:--marketplace|-m)[ =]+([\w.-]+)\s+([\w.][\w.-]*)")
@@ -86,7 +86,7 @@ _MARKET_FIRST = re.compile(r"codex plugin add\s+(?:--marketplace|-m)[ =]+([\w.-]
 _MARKET_ADD = re.compile(r"(?:/plugin|claude plugin|codex plugin) marketplace add\s+(?:https?://)?(?:github\.com/)?"
                          r"([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9_.-]+)", re.I)
 _BUILTIN_MARKETS = {"claude-plugins-official"}   # Claude Code에 처음부터 들어 있어 더할 필요가 없다
-_REPO_ARG = re.compile(r"(?:npx skills add|codex plugin marketplace add)\s+"
+_REPO_ARG = re.compile(r"(?:npx skills(?:@[\w.]+)? add|codex plugin marketplace add)\s+"
                        r"([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9_.-]+)(?=@|\s|$)")
 _MCP_NAME = re.compile(r"(?:claude|codex) mcp add\s+(?:-{1,2}[\w-]+(?:[ =](?!-)[^\s]+)?\s+)*([\w.][\w.-]*)")
 _ASK = re.compile(r"(?:https?://)?github\.com/\S+?[^\n]*?설치해\s?(?:줘|주세요)")   # Claude에게 '<주소> 설치해 줘'
@@ -112,7 +112,14 @@ def _clean(line: str) -> str:
     return re.sub(r"\s+", " ", s).strip()[:220]
 
 
-def _type(it: dict) -> str:
+# 이름과 명령만으로 모르면 노트가 '…는 MCP 서버다'라고 적은 문장을 본다
+_SAID_KIND = (("MCP", re.compile(r"MCP 서버(?:이?다|입니다|가 되)", re.I)), ("플러그인", re.compile(r"플러그인(?:이다|입니다|으로,)")),
+              ("스킬", re.compile(r"스킬(?:이다|입니다|로 구성)")))
+_NAMED_PLUGIN = re.compile(r"/plugin install ([\w.-]+)(?![\w.@-])")   # 마켓 이름이 빠져 쓸 수 없는 명령이라도 종류는 알려 준다
+
+
+def _type(it: dict, said: str = "") -> str:
+    """said: 노트가 이 도구를 설명한 글"""
     name = it["name"].lower() + " " + it.get("repo", "").lower()
     cmds = " ".join(it["installs"]).lower()
     desc = (it.get("desc") or "").lower()
@@ -123,7 +130,7 @@ def _type(it: dict) -> str:
         return "플러그인"
     if "skill" in name or "npx skills" in cmds or "스킬" in desc:
         return "스킬"
-    return "오픈소스"
+    return next((kind for kind, rx in _SAID_KIND if rx.search(f"{desc} / {said}")), "오픈소스")
 
 
 def _scan(text: str) -> tuple[dict, list[tuple[str, tuple[str, ...], tuple[str, ...], str]]]:
@@ -357,11 +364,20 @@ def _tell(notes: list[tuple[set, list]], items: dict[str, dict]) -> dict[str, li
     return told
 
 
-def _explain(told: list[tuple[int, str]]) -> tuple[str, str]:
+_SAYS_NOTHING = set("오픈소스 무료 무료다 공식 소스 코드 원본 원문 저장소 깃허브 github 영상 영상에서 소개한 설명란 출처 적힌 링크 주소".split())
+
+
+def _hollow(text: str, it: dict) -> bool:
+    """이름과 '오픈소스 저장소' 같은 말뿐이라 무엇을 하는 도구인지 알 수 없는 설명인가"""
+    known = _SAYS_NOTHING | {w for w, *_ in _words(f"{it['name']} {it['repo']}")}
+    return sum(len(w) for w, *_ in _words(text) if w not in known) < 3
+
+
+def _explain(told: list[tuple[int, str]], it: dict) -> tuple[str, str]:
     """모은 글 → (설명이 없을 때 쓸 한 줄, 찾을 때 쓰는 글)"""
     told = sorted(told, key=lambda t: t[0])
     about = " / ".join(dict.fromkeys(text for _, text in told))[:_ABOUT_MAX]
-    is_a, said = [], []
+    named, is_a, said = [], [], []
     for rank, text in told:
         if rank == 5 or " | " in text:
             continue
@@ -369,12 +385,15 @@ def _explain(told: list[tuple[int, str]]) -> tuple[str, str]:
             text = re.sub(r"^(?:/plugin|npx|claude|codex) .*?\((.+)\)$", r"\1", text)
         parts = re.split(r"(?<=다\.)\s", text)
         parts = [p for p in parts if not p.endswith(":") and "다음과 같" not in p] or [""]
+        if _hollow(parts[0], it):
+            continue
+        named += parts if rank == 0 and len(parts) == 1 else []
         is_a += [re.sub(r"^[^:.]{1,12}: ", "", s) for s in parts if _IS_A.search(s)]
-        said += [parts[0]] if rank != 4 and parts[0] else []
-    desc = (is_a + said + [""])[0]
+        said += [parts[0]] if rank != 4 else []
+    desc = (named + is_a + said + [""])[0]
     if desc.endswith("다.") and len(desc) < 20:   # 'Upstash의 MCP 서버다.'만으로는 무엇을 하는지 모른다
         desc += next((f" {text}" for rank, text in told if rank == 4 and desc not in text), "")
-    return desc, about
+    return desc or next((f"{text} 도구" for rank, text in told if rank == 5), ""), about   # 분류만 적힌 목록이면 그 분류라도
 
 
 # 창고를 열 때마다 모든 요약을 처음부터 훑으면 노트 70개에 0.4초쯤 걸리고 노트가 늘수록 느려진다.
@@ -453,19 +472,21 @@ def _pieces(text: str) -> tuple[frozenset, frozenset]:
 
 
 def _match(word: str, pieces: tuple[frozenset, frozenset]) -> float:
-    """낱말이 글에 얼마나 들어 있나 (0~1). 한국어는 조각이 절반은 맞아야 하고('회의록' ↔ '회의'),
-    영어는 줄기가 같거나 다섯 글자 넘는 낱말이 통째로 들어 있어야 한다('crawl' ↔ 'firecrawl')."""
+    """낱말이 글에 얼마나 들어 있나 (0~1). 한국어는 조각이 절반은 맞아야 하고, 세 글자 낱말은 앞 두 글자에 뜻이 있다('회의록' ↔ '회의').
+    영어는 줄기가 같거나 다섯 글자 넘는 줄기가 통째로 들어 있어야 한다('crawl' ↔ 'firecrawl', 'recorder' ↔ 'recordly')."""
     if word >= "가":
         cut = [word[i:i + 2] for i in range(max(1, len(word) - 1))]
         share = sum(c in pieces[0] for c in cut) / len(cut)
-        return share if share >= 0.5 else 0
-    return 1 if word in pieces[1] else 0.9 if _stem(word) in pieces[1] or (len(word) > 4 and any(word in t for t in pieces[1])) else 0
+        return 0.8 if len(word) == 3 and share == 0.5 and cut[0] in pieces[0] else share if share >= 0.5 else 0
+    stem = _stem(word)
+    return 1 if word in pieces[1] else 0.9 if stem in pieces[1] or (len(stem) > 4 and any(stem in t for t in pieces[1])) else 0
 
 
 def search(query: str, items: list[dict], kind: str = "") -> list[dict]:
     """하려는 일에 맞는 도구를 맞는 순서로. items는 collect()의 결과 전체 (kind는 그 가운데 이 종류만).
     이름 > 하는 일·내 메모 > 노트가 설명한 글과 쓰는 곳 순으로 무겁게 보고, 종류·태그는 보지 않는다 ('MCP'만 겹친 도구가 줄줄이 나온다).
-    요청의 흔한 낱말 한둘만 겹친 도구는 버리므로 맞는 것이 없으면 빈 목록이다."""
+    요청의 흔한 낱말 한둘만 겹친 도구는 버리므로 맞는 것이 없으면 빈 목록이다. 요청을 거의 다 담은 도구는 점수가 낮아도 남긴다
+    (노트가 딸린 줄에서만 설명한 도구는 '한글 문서 읽기' 같은 짧은 요청에서 점수가 낮다)."""
     asked = P._ASKING_RE.sub(" ", query.lower())
     for text in (_KIND_WORD.sub(" ", asked), asked, query.lower()):
         words = list(dict.fromkeys(w for w in _WORD.findall(text) if len(w) > 1 or w >= "가"))
@@ -486,10 +507,12 @@ def search(query: str, items: list[dict], kind: str = "") -> list[dict]:
             continue
         weights = [6 * name + 2 * desc + 0.7 * told for name, desc, told in hit]
         score = sum(f * w / (w + 2.5) for f, w in zip(worth, weights))
-        ranked.append((score * (1 + 0.01 * min(len(it["sources"]), 5)), it))   # 많이 나온 도구는 점수가 거의 같을 때만 앞에
+        best = [max(h) for h in hit]
+        covers = min(sum(best) / len(best), sum(f * b for f, b in zip(worth, best)) / sum(worth)) >= 0.6
+        ranked.append((score * (1 + 0.01 * min(len(it["sources"]), 5)), covers, it))   # 많이 나온 도구는 점수가 거의 같을 때만 앞에
     ranked.sort(key=lambda x: -x[0])
-    least = max(min(2.0, 0.2 * sum(worth)), 0.4 * ranked[0][0]) if ranked else 0
-    return [it for score, it in ranked if score > 0 and score >= least]
+    least = min(2.0, 0.2 * sum(worth))
+    return [it for score, covers, it in ranked if score > 0 and score >= 0.4 * ranked[0][0] and (covers or score >= least)]
 
 
 def _own_repo(name: str, repo: str) -> bool:
@@ -512,7 +535,7 @@ def _collect(notes: list[tuple[dict, str]]) -> tuple[list[dict], dict[str, str]]
                                         "sources": [], "_tags": {}})
             if f["name"] != f["repo"].split("/")[1] and it["name"] == it["repo"].split("/")[1]:
                 it["name"] = f["name"]   # 노트가 붙인 이름(예: Everything Claude Code)이 있으면 그걸로
-            it["desc"] = it["desc"] or f["desc"]
+            it["desc"] = it["desc"] or ("" if _hollow(f["desc"], it) else f["desc"])
             it["installs"] += f["installs"]
             it["sources"].append({**src, "line": f["line"]})
             for t in m.get("tags") or []:
@@ -550,7 +573,8 @@ def _collect(notes: list[tuple[dict, str]]) -> tuple[list[dict], dict[str, str]]
         for s in it["sources"]:
             here.setdefault(s["id"], set()).add(it["key"])
     told = _tell([(here.get(m["id"], set()), _scan_note(m["id"], text)[2]) for m, text in notes], items)
-    explained = {key: _explain(told.get(key, [])) for key in items}
+    explained = {key: _explain(told.get(key, []), it) for key, it in items.items()}
+    plugins = {name.lower() for m, text in notes for name in _NAMED_PLUGIN.findall(_scan_note(m["id"], text)[3])}
 
     short = {}
     for it in items.values():
@@ -568,7 +592,9 @@ def _collect(notes: list[tuple[dict, str]]) -> tuple[list[dict], dict[str, str]]
         tags = it.pop("_tags")
         it["tags"] = [t for t, _ in sorted(tags.items(), key=lambda x: -x[1])][:5]
         it["desc"] = it["desc"] or explained[it["key"]][0]
-        it["auto_type"] = _type(it)
+        it["auto_type"] = _type(it, explained[it["key"]][1])
+        if it["auto_type"] == "오픈소스" and it["repo"].split("/")[-1].lower() in plugins:
+            it["auto_type"] = "플러그인"
         it["auto_theme"] = _theme(it)
         it["latest"] = it["sources"][0]["date"] if it["sources"] else ""
         out.append(it)

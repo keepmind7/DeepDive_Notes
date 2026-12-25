@@ -7,6 +7,7 @@ import io
 import json
 import queue
 import re
+import sys
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -1709,6 +1710,36 @@ github.com/makenotion/notion-mcp
     keys = lambda q, kind="": [i["key"] for i in T.search(q, T.collect(), kind)]
     assert keys("웹 페이지 긁기") == ["gh:firecrawl/firecrawl"]
     assert keys("DB 조회 MCP") == [] and keys("노션 문서 MCP") == ["gh:makenotion/notion-mcp"]
+
+
+def test_toolbox_describes_tools_from_the_notes_and_finds_short_requests(notes_dir):
+    """링크 글이 '오픈소스 저장소'뿐이면 노트의 설명을 쓰고, 종류도 그 글에서 안다. 요청을 다 담은 도구는 딸린 줄에만 나와도 찾는다."""
+    from app import toolbox as T
+    (notes_dir / _done_note(notes_dir, "도구 둘", "x") / "summary.md").write_text("""## 핵심 내용
+- **DroidPod**: 안드로이드 폰 자체가 MCP 서버가 되게 하는 앱이다.
+- **Kordoc**: 공공기관 양식을 다룬다.
+  - 한글 문서를 읽어 표까지 옮긴다.
+## 링크
+- [DroidPod](https://github.com/hyunseob/droidpod) — 무료 오픈소스 저장소
+- [Kordoc](https://github.com/chrisryugj/kordoc) — Kordoc 소스 저장소
+""", encoding="utf-8")
+    items = {i["name"]: i for i in T.collect()}
+    assert (items["DroidPod"]["type"], items["Kordoc"]["type"]) == ("MCP", "오픈소스")
+    assert "MCP 서버" in items["DroidPod"]["desc"] and items["Kordoc"]["desc"].startswith("공공기관 양식을 다룬다.")
+    assert [i["name"] for i in T.search("한글 문서 읽기", list(items.values()))] == ["Kordoc"]
+
+
+def test_cli_installed_after_start_is_found(tmp_path, monkeypatch):
+    """앱을 켠 뒤에 claude를 설치해도 다시 켜지 않고 쓸 수 있다. 없으면 무엇을 할지 알린다."""
+    from app import clis
+    monkeypatch.setattr(config, "CLAUDE", "claude")
+    monkeypatch.setattr(config, "find_cli", lambda name: name)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(clis.CliError, match="CLI를 찾을 수 없음: claude.*앱을 껐다가 다시 켜고"):
+        clis._run(["claude", "-c", "print(1)"], cwd=tmp_path, timeout=30)
+    monkeypatch.setattr(config, "find_cli", lambda name: sys.executable)
+    assert clis._run(["claude", "-c", "print(1)"], cwd=tmp_path, timeout=30).stdout.strip() == "1"
+    assert config.CLAUDE == sys.executable
 
 
 def test_toolbox_user_marks_and_export(notes_dir, tmp_path_factory):

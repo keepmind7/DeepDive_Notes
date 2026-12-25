@@ -19,7 +19,7 @@
         "properties": {
           "query": {
             "type": "string",
-            "description": "하려는 일이나 도구 이름. 한국어와 영어 핵심어를 함께 넣으면 잘 찾는다 (예: 브라우저 자동화 browser automation)"
+            "description": "하려는 일이나 도구 이름. 글자가 같은 것만 찾으므로 한국어·영어 핵심어에 같은 뜻의 다른 말까지 함께 넣는다 (예: 일정 캘린더 할일 calendar todo). 설명은 넣지 말고 낱말만 3~7개"
           },
           "type": {
             "type": "string",

@@ -181,6 +181,17 @@
   <button type="button" class="btn" data-help-close>닫기</button>
 </div>
 
+<div class="pop" id="tbUse" role="dialog" aria-label="Claude·Codex에서 창고 쓰기" hidden>
+  <h2>Claude·Codex에서 창고 쓰기</h2>
+  <p>플러그인을 한 번 등록하면, 도구를 추천해 달라고 할 때 이 창고에서 먼저 찾습니다. 터미널에 붙여 넣으세요. 새로 여는 대화부터 쓸 수 있습니다.</p>
+  <h3>Claude Code</h3>
+  <div class="tbcmd"><code>claude plugin install deepdive --marketplace keepmind7/DeepDive_Notes</code></div>
+  <h3>Codex (위에서부터 차례로)</h3>
+  <div class="tbcmd"><code>codex plugin marketplace add keepmind7/DeepDive_Notes</code></div>
+  <div class="tbcmd"><code>codex plugin add deepdive@deepdive</code></div>
+  <button type="button" class="btn" data-help-close>닫기</button>
+</div>
+
 <div class="pop" id="usageBox" role="dialog" aria-label="구독 사용량" hidden>
   <div class="top0"><h2>구독 사용량</h2><button type="button" class="btn" id="usageRefresh" title="지금 다시 조회"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg>다시 조회</button></div>
   <div id="usageBody">불러오는 중…</div>
@@ -262,14 +273,21 @@ async function httpError(res) {
   err.status = res.status; err.detail = d;
   return err;
 }
+// Claude·Gemini를 아예 쓸 수 없는 상태(설치 안 됨, 로그인 풀림)이면 무엇을 하면 되는지. 잠깐 늦거나 한 번 실패한 것이면 ""
+const LOGGED_OUT = { claude: /\/login|API key/i, gemini: /authentication required|(log|sign) ?in\b|not (logged|signed) in/i };
+function cliTrouble(who, e = "") {
+  const [name, cmd] = who === "claude" ? ["Claude", "claude"] : ["Gemini(agy)", "agy"];
+  return /CLI를 찾을 수 없음/.test(e) ? `${name}가 설치되어 있지 않습니다. README의 ‘설치와 실행’을 보고 ${cmd}를 설치해 주세요.`
+    : LOGGED_OUT[who].test(e) ? `${name} 로그인이 필요합니다. 터미널에서 ${cmd}를 열어 로그인해 주세요.` : "";
+}
 // 노트에 적힌 실패 사유 → 읽는 사람을 위한 첫 줄. 프로그램이 뱉은 말은 raw에 그대로 남겨 접어서 보인다.
 // 이미 우리말 문장인 사유(페이지를 못 가져옴 등)는 그대로 쓴다
 function errorText(e, again = " '다시 시도'를 눌러 주세요.") {
   const raw = String(e || "").trim(), [head, ...rest] = raw.split("\n\n");
   // 서버가 해결 방법까지 우리말로 적은 사유는 그대로 보인다 (날 오류 이름으로 시작하는 줄은 빼고)
   if (/[가-힣]/.test(head) && !/^(agy|claude)\b|^\w*(Error|Exception)\b/i.test(head)) return { text: head, raw: rest.join("\n\n") };
-  if (/^claude\b[^]*(\/login|API key)/i.test(raw)) return { text: "Claude 로그인이 풀렸습니다. 터미널에서 claude를 열어 다시 로그인한 뒤 '다시 시도'를 눌러 주세요.", raw };
-  if (/^(agy|gemini)\b[^]*(authentication required|(log|sign) ?in\b|not (logged|signed) in)/i.test(raw)) return { text: "Gemini(agy) 로그인이 필요합니다. 터미널에서 agy를 열어 로그인한 뒤 '다시 시도'를 눌러 주세요.", raw };
+  const who = /^claude\b/i.test(raw) ? "claude" : /^(agy|gemini)\b/i.test(raw) ? "gemini" : "", trouble = who && cliTrouble(who, raw);
+  if (trouble) return { text: trouble + (again && ` 그런 다음${again}`), raw };
   if (/^(agy|gemini)\b/i.test(raw)) return { text: `Gemini가 ${/시간 초과/.test(raw) ? "제때 답하지" : "답을 주지"} 않았습니다.${again}`, raw };
   if (/^claude\b/i.test(raw)) return { text: `Claude가 ${/시간 초과/.test(raw) ? "제때 답하지" : "답을 주지"} 않았습니다.${again}`, raw };
   if (/DownloadError|yt-dlp/i.test(raw)) return { text: `영상을 내려받지 못했습니다.${again}`, raw };
@@ -295,7 +313,7 @@ function setOff(off) {
   // 다시 켜졌다: 못 저장한 메모를 보내고, 불러오지 못한 화면은 다시 연다
   if (memo.editing && !memo.conflict && memo.text !== memo.saved) flushMemo().catch(() => {});
   for (const [key, patch] of tbUnsaved) saveTool(key, patch, true);
-  setTimeout(() => { if (document.querySelector("#content .loadfail")) route(); });
+  setTimeout(() => { if (document.querySelector("#content .loadfail")) route(); else if (askAll && chatLost) loadGraphChat(); });
 }
 const failHtml = (err) => `<div class="empty loadfail"><p>${isOff ? "앱이 다시 켜지면 이 화면을 저절로 다시 불러옵니다." : esc(err.message)}</p><button type="button" class="btn line" data-reload>다시 시도</button></div>`;
 document.addEventListener("click", (e) => { if (e.target.closest("[data-reload]")) route(); });
@@ -1018,11 +1036,12 @@ function showHome() {
 function drawHome() {
   $("composerPop").append($("composer"));   // 이미 홈이면 새 노트 칸이 #content 안에 있다: 갈아 끼울 때 함께 지워지지 않게 빼 둔다
   $("content").innerHTML = `<div class="home"><h1 class="vh">홈</h1>
-    <div class="hmain"><section class="hadd"><div id="homeAdd"></div>
+    <div class="hmain"><div id="homeCli"></div><section class="hadd"><div id="homeAdd"></div>
         <p class="muted">영상은 내려받아 Gemini가 자세히 옮겨 적고, Claude가 핵심 내용과 요약을 정리합니다. 끝나면 알려 드립니다.</p></section>
       <div id="homeJobs"></div><div id="homeDays"></div><div id="homeRecent"></div></div>
     <div class="hside"><div id="homeStats"></div><div id="homeTopics"></div><div id="homeTools"></div></div></div>`;
   placeComposer();
+  cliNotice();
   toolsFor = -1;
   renderHome();
 }
@@ -1742,7 +1761,8 @@ async function showTools() {
   tbReady = false;
   enterPlace("tools");
   $("content").innerHTML = `<div class="phead"><h1>도구 창고</h1><span class="muted num" id="tbInfo"></span>
-      <button type="button" class="btn" data-go="export" title="00 도구 창고.md로 Obsidian 보관함에 함께 내보냅니다">${ico("out")}Obsidian으로 내보내기</button></div>
+      <span class="pbtns"><button type="button" class="btn" data-pop="tbUse" aria-expanded="false">${ico("info")}Claude·Codex에서 쓰기</button>
+      <button type="button" class="btn" data-go="export" title="Obsidian으로 내보내기: 00 도구 창고.md로 보관함에 함께 들어갑니다">${ico("out")}내보내기</button></span></div>
     <div class="tbbar">
       <div class="search">${ico("search")}<input id="tbSearch" type="search" class="field" aria-label="도구 찾기" placeholder="이름·설명·태그·노트 제목·메모에서 찾기" autocomplete="off" value="${esc(tbView.q)}"></div>
       <button type="button" class="btn line side-open" id="tbSideOpen">${ico("list")}<span>쓰는 곳·종류</span></button>
@@ -2542,7 +2562,11 @@ function leaveGraph() {
   if (askAll) { askAll = false; $("msgs").innerHTML = ""; delete $("msgs").dataset.key; }
 }
 
-$("graphHelp").addEventListener("click", (e) => { if (e.target.closest("[data-help-close]")) closePop(true); });
+for (const id of ["graphHelp", "tbUse"]) $(id).addEventListener("click", (e) => { if (e.target.closest("[data-help-close]")) closePop(true); });
+$("tbUse").querySelectorAll(".tbcmd").forEach((c) => {
+  c.insertAdjacentHTML("beforeend", `<button type="button" class="btn sm" title="명령 복사" aria-label="명령 복사">${ico("copy")}</button>`);
+  c.lastChild.addEventListener("click", (e) => copyMarkdown(c.firstChild.textContent, e.currentTarget, true));
+});
 
 function openAllChat() {
   askAll = true;
@@ -2815,8 +2839,10 @@ const srcHtml = (list) => list?.length
 const graphChatView = () => ({ id: "graph", kind: "graph", extract: true, chat: graphChat });
 const chatTarget = () => current || (askAll ? "graph" : null);
 
+let chatLost = null;   // 지난 대화를 불러오지 못한 이유. 기록이 없는 것과 구별해 보이고, 앱이 다시 켜지면 다시 받는다
 async function loadGraphChat() {
-  try { graphChat = await api("/api/graph/chat"); } catch { return; }
+  try { graphChat = await api("/api/graph/chat"); chatLost = null; }
+  catch (err) { chatLost = err; if (askAll) renderChat(graphChatView()); return; }
   takeAsking("graph", graphChat);
   if (!askAll) return;
   if (!streams.graph) markGraphSources([...graphChat].reverse().find((m) => m.role === "assistant")?.sources);
@@ -2881,7 +2907,7 @@ const pendingInner = (s) => (s.text ? md(s.text)
 const pendingHtml = (s) => `<div class="msg assistant pending" id="pending">${pendingInner(s)}</div>`;
 
 // 답변이 실패·중단된 질문은 노트별로 기억해 둔다 (다른 노트를 보다가 실패해도 돌아왔을 때 보이도록)
-const chatErrors = {};
+const chatErrors = {}, ASK_AGAIN = " 다시 보내 주세요.";
 const Q_HINT = $("q").placeholder;
 
 function renderChat(n) {
@@ -2894,12 +2920,13 @@ function renderChat(n) {
   $("sendBtn").disabled = !ready && !s;   // 답변 중이면 '중단'은 언제나 누를 수 있게
   $("sendBtn").innerHTML = s ? `${ico("stop")}중단` : "전송";
   $("sendBtn").title = s ? "답변 작성을 멈춥니다" : "";
-  const key = `${n.id}:${n.chat.length}:${s ? "s" : ""}:${fail ? fail.at : ""}:${ready ? "" : why}:${n.chat.length ? "" : place + notesReady + allNotes.filter((x) => x.status === "done").length}`;
+  const key = `${n.id}:${n.chat.length}:${s ? "s" : ""}:${fail ? fail.at : ""}:${ready ? "" : why}:${n.chat.length ? "" : place + notesReady + (chatLost ? isOff : "") + allNotes.filter((x) => x.status === "done").length}`;
   if ($("msgs").dataset.key === key) return;    // 바뀐 게 없으면 다시 그리지 않음 (스트리밍 중 덮어쓰기 방지)
   $("msgs").dataset.key = key;
   chatLog = n.chat.slice();
   if (!n.chat.length && !s && !fail) {
     $("msgs").innerHTML = `<div class="hint">${!ready ? why
+      : n.kind === "graph" && chatLost ? failHtml(chatLost)
       : n.kind === "graph" && place === "notes" ? askStart()
       : n.kind === "graph" ? "저장한 노트 전체에서 관련 노트를 찾아 답합니다. 답에 쓴 노트는 그래프에 테두리로 표시됩니다.<br>예: 지금까지 본 AI 에이전트 관련 내용 정리해줘 / 프롬프트 작성 팁이 나온 노트는?"
       : n.kind === "bundle" ? "예: 공통으로 강조하는 트렌드는? / 서로 다른 주장을 표로 비교해줘" : "예: 핵심 주장의 근거가 뭐야? / 언급된 도구들을 정리해줘"}</div>`;
@@ -2908,7 +2935,7 @@ function renderChat(n) {
   $("msgs").innerHTML = n.chat.map((m, i) => msgHtml(m, i)).join("")
     + (s ? `<div class="msg user">${esc(s.question)}</div>${pendingHtml(s)}` : "")
     + (fail && !s ? `<div class="msg user">${esc(fail.question)}</div>
-        <div class="msg ${fail.stopped ? "assistant" : "err"}">${fail.stopped ? "답변을 중단했습니다." : `오류: ${esc(fail.message)}`}
+        <div class="msg ${fail.stopped ? "assistant" : "err"}">${fail.stopped ? "답변을 중단했습니다." : errorHtml(fail.message, ASK_AGAIN)}
         ${fail.partial ? `<details><summary>중단 전까지 받은 내용</summary>${md(fail.partial)}</details>` : ""}</div>` : "");
   $("msgs").querySelectorAll(".msg.assistant").forEach((el) => n.kind === "graph" ? linkWiki(el) : linkTimes(el, noteVid(n)));
   $("msgs").querySelectorAll(".msg.ans").forEach(addWhyButtons);
@@ -2966,7 +2993,7 @@ $("chatForm").addEventListener("submit", async (e) => {
   const text = $("q").value.trim(), nid = chatTarget();   // 노트 id 또는 "graph"(노트 전체)
   if (nid && streams[nid]) {   // 답변 중에는 버튼이 '중단'
     const s = streams[nid];
-    if (s.stopped) return;
+    if (s.stopped || Date.now() - s.at < 700) return;   // 방금 보냈다: '전송'을 두 번 누른 것이지 멈추라는 뜻이 아니다
     s.stopped = true;
     $("sendBtn").disabled = true;
     await api(chatUrl(nid, "stop"), { method: "POST" }).catch(() => {});   // 서버가 답변을 끊은 뒤에 연결을 닫는다
@@ -2982,7 +3009,7 @@ $("chatForm").addEventListener("submit", async (e) => {
     return;
   }
   delete chatErrors[nid];
-  streams[nid] = { question: text, text: "", ctrl: new AbortController(), stopped: false, graph: nid === "graph" };
+  streams[nid] = { question: text, text: "", ctrl: new AbortController(), stopped: false, at: Date.now(), graph: nid === "graph" };
   renderChat(nid === "graph" ? graphChatView() : noteData);
   $("q").value = "";   // 질문을 화면에 그린 뒤에 비운다 (그리다 실패하면 질문이 입력창에 남도록)
   let raf = 0;
@@ -3011,7 +3038,7 @@ $("chatForm").addEventListener("submit", async (e) => {
     if (err instanceof TypeError) err = new Error("답변을 받는 중에 앱과 연결이 끊겼습니다.");   // 받던 중에 서버가 꺼짐
     await chatFailed(nid, s, err.message);
     if (!seen && !s.stopped) {
-      toast({ kind: "err", title: "답변 실패", body: err.message, timeout: 0,
+      toast({ kind: "err", title: "답변 실패", body: errorText(err.message, ASK_AGAIN).text, timeout: 0,
         actions: [{ label: "보기", fn: () => showChat(nid) }] });
     }
     return;
@@ -3297,8 +3324,13 @@ function downloadBar(dl) {
 }
 
 // ---------- 구독 사용량 (서버가 claude/agy의 /usage를 조회, 1분 캐시) ----------
-function usageGroup(title, g) {
-  if (!g || g.error) return `<div class="ugroup"><h4>${title}</h4><div class="uerr">${esc(g?.error || "정보 없음")}</div></div>`;
+let usage = null;
+function usageGroup(title, who) {
+  const g = usage[who];
+  if (!g || g.error) {
+    const raw = g?.error || "정보 없음", { text } = errorText(raw, " 잠시 뒤 ‘다시 조회’를 눌러 주세요."), say = cliTrouble(who, raw) || text;
+    return `<div class="ugroup"><h4>${title}</h4><div class="uerr" ${say === raw ? "" : `title="${esc(raw)}"`}>${esc(say)}</div></div>`;
+  }
   return `<div class="ugroup"><h4>${title}</h4>${g.buckets.map((b) => {
     const r = b.remaining_pct, cls = r < 20 ? "low" : r < 50 ? "mid" : "";
     return `<div class="urow" title="${Math.round(b.used_pct)}% 사용">
@@ -3311,8 +3343,9 @@ async function loadUsage(force = false) {
   const btn = $("usageRefresh");
   btn.disabled = true; btn.classList.add("spin");
   try {
-    const u = await api(`/api/usage${force ? "?refresh=1" : ""}`);
-    $("usageBody").innerHTML = usageGroup("Claude", u.claude) + usageGroup("Gemini (agy)", u.gemini)
+    const u = usage = await api(`/api/usage${force ? "?refresh=1" : ""}`);
+    cliNotice();
+    $("usageBody").innerHTML = usageGroup("Claude", "claude") + usageGroup("Gemini (agy)", "gemini")
       + `<div class="ufoot">${u.fetched_at.slice(11, 16)} 기준</div>`;
     const minLeft = (g) => g && g.buckets ? Math.min(...g.buckets.map((b) => b.remaining_pct)) : null;
     const tag = (label, v) => `<span class="ur"><span>${label}</span><span>${v == null ? "?" : `${Math.round(v)}%`}</span></span>
@@ -3323,6 +3356,18 @@ async function loadUsage(force = false) {
   } finally { btn.disabled = false; btn.classList.remove("spin"); }
 }
 $("usageRefresh").addEventListener("click", () => loadUsage(true));
+// 홈: Claude나 Gemini를 쓸 수 없으면 노트를 넣기 전에 알린다
+function cliNotice() {
+  if (!$("homeCli")) return;
+  const say = usage ? ["gemini", "claude"].map((who) => cliTrouble(who, usage[who]?.error)).filter(Boolean) : [];
+  $("homeCli").innerHTML = say.length ? noticeHtml(`${say.map((t) => `<p>${esc(t)}</p>`).join("")}<p>그 전에는 새 노트를 정리하지 못합니다.</p>
+    <button type="button" class="btn line" id="cliAgain">다시 확인</button>`) : "";
+}
+document.addEventListener("click", (e) => {
+  if (e.target.id !== "cliAgain") return;
+  e.target.disabled = true; e.target.textContent = "확인하는 중…";
+  loadUsage(true).then(cliNotice);
+});
 
 // ---------- 채팅 답변 범위 (원문만 / + 일반 지식) ----------
 let chatScope = localStorage.getItem("chatScope") === "source" ? "source" : "general";

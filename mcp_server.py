@@ -30,7 +30,7 @@ def search_tools(query: str, type: str = "", limit: int = 8) -> dict:
     elif not searched:
         todo = f"창고에 도구 {len(items)}개가 있지만 {type} 종류는 없다. type을 빼고 다시 찾고, 그래도 없으면 웹에서 찾는다."
     else:
-        todo = "창고에 맞는 것이 없다. 핵심어를 바꿔 한 번 더 찾고, 그래도 없으면 웹에서 찾는다."
+        todo = "이 낱말로는 나오지 않았다. 같은 뜻의 다른 말(예: 일정→캘린더 할일)로 바꿔 한 번 더 찾고, 그래도 없으면 웹에서 찾는다."
     return {"items": found, "searched": searched, "next": todo}
 
 
