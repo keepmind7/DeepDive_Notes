@@ -1790,7 +1790,7 @@ def _process_article(nid: str, d: Path, meta: dict) -> str:
     return f"# {title}\n\n" + "\n".join(source_lines) + f"\n\n---\n\n{text}\n"
 
 
-_DIRECT_HINT = " 본문을 복사해 '직접 넣기'로 넣으면 분석할 수 있습니다."
+_DIRECT_HINT = " 본문을 복사해 '글·파일'에 붙여 넣으면 분석할 수 있습니다."
 _HTTP_REASONS = {
     401: "로그인이 필요한 페이지입니다 (HTTP 401).",
     403: "사이트가 자동 수집을 막고 있습니다 (HTTP 403, 봇 차단).",
@@ -1841,7 +1841,7 @@ def _fetch_page(url: str) -> str:
     if r is None and ssl_fail.error:
         raise RuntimeError("페이지를 가져오지 못함: 사이트의 보안 인증서를 확인할 수 없습니다 (HTTPS 인증서 오류). "
                            "가짜 사이트이거나 회사 네트워크가 연결을 가로채는 중일 수 있어, 확인되지 않은 내용은 요약하지 않습니다. "
-                           "브라우저에서 열어 경고가 없는지 확인하고, 믿을 수 있는 내용이면 본문을 복사해 [직접 넣기]로 넣으세요."
+                           "브라우저에서 열어 경고가 없는지 확인하고, 믿을 수 있는 내용이면 본문을 복사해 [글·파일]에 붙여 넣으세요."
                            f" ({ssl_fail.error[:160]})")
     if r is None:
         host = urlparse(url).hostname or ""
@@ -2720,7 +2720,7 @@ def _warm_caches() -> None:
     try:
         _rank_notes("미리 읽기", _graph_docs(), link_graph())
         search_notes("미리 읽기")
-        from . import toolbox   # 첫 🧰 도구 창고 열기가 느리지 않도록 요약을 미리 훑어 둔다
+        from . import toolbox   # 첫 도구 창고 열기가 느리지 않도록 요약을 미리 훑어 둔다
         toolbox.collect()
     except Exception:   # noqa: BLE001 — 미리 읽기 실패는 무시 (필요할 때 다시 읽는다)
         traceback.print_exc()

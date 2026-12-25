@@ -762,7 +762,7 @@ def test_fetch_page_explains_failures(monkeypatch):
     with pytest.raises(RuntimeError, match="DNS"):
         P._fetch_page("https://nowhere.invalid/a")
     monkeypatch.setattr(downloads, "fetch_response", lambda url, **kw: R(403))
-    with pytest.raises(RuntimeError, match="403.*직접 넣기"):
+    with pytest.raises(RuntimeError, match="403.*글·파일"):
         P._fetch_page("https://e.com/a")
     monkeypatch.setattr(downloads, "fetch_response", lambda url, **kw: R(200, "<html>ok</html>"))
     assert P._fetch_page("https://e.com/a") == "<html>ok</html>"
@@ -1553,7 +1553,7 @@ github.com/DietrichGebert/ponytail 설치해 줘
 ```
 - 설치: `npx skills add backnotprop/pstack`으로 넣는다.
 """
-_TOOLS_B = """- [Diagram Design](https://github.com/cathrynlavery/diagram-design) — 도표 스킬
+_TOOLS_B = """- [Diagram Design](https://github.com/cathrynlavery/diagram-design) — 3위, 도표 스킬
 - [Ponytail](https://github.com/DietrichGebert/ponytail.git) — 코드 최소화
 - [skills](https://github.com/mattpocock/skills) — 다른 사람의 skills
 """
@@ -1580,7 +1580,7 @@ def test_toolbox_collects_repos_plugins_and_commands(notes_dir):
     assert items["gh:a/one"]["sources"][0]["line"] == ""             # 주소만 나열한 줄은 설명으로 쓰지 않음
 
     d = items["gh:cathrynlavery/diagram-design"]                      # 두 노트 + 플러그인 명령이 한 항목으로
-    assert d["name"] == "Diagram Design" and d["desc"] == "도표 스킬" and len(d["sources"]) == 2
+    assert d["name"] == "Diagram Design" and d["desc"] == "도표 스킬" and len(d["sources"]) == 2   # 순위 영상의 '3위, '는 뺀다
     assert sorted(d["installs"]) == ["/plugin install diagram-design@diagram-design", "npx skills add cathrynlavery/diagram-design"]
     assert d["type"] == "플러그인" and d["tags"] == ["스킬", "디자인"] or d["tags"] == ["디자인", "스킬"]
     p = items["gh:dietrichgebert/ponytail"]
@@ -1615,9 +1615,9 @@ def test_toolbox_user_marks_and_export(notes_dir, tmp_path_factory):
     r = X.export(str(vault))
     assert r["toolbox"] == 3
     md = (vault / "DeepDive" / "00 도구 창고.md").read_text(encoding="utf-8")
-    assert md.startswith('---\ndeepdive_id: "toolbox"\n---\n# 🧰 도구 창고')
-    assert "## 🛠 작업 방식·습관 (1)" in md and "## 🎨 디자인·UI (1)" in md and "## 📚 스킬·플러그인 모음 (1)" in md
-    assert md.index("작업 방식·습관") < md.index("디자인·UI")                 # 테마 순서대로
+    assert md.startswith('---\ndeepdive_id: "toolbox"\n---\n# 도구 창고')
+    assert "## 📚 작업 방식·스킬 모음 (2)" in md and "## 🎨 프론트엔드·디자인 (1)" in md
+    assert md.index("프론트엔드·디자인") < md.index("작업 방식·스킬 모음")                 # 테마 순서대로
     assert "### ⭐ Ponytail" in md and "상태: 쓰는 중" in md and "- 내 메모: 코드가 부풀 때" in md
     assert "- 나온 노트: [[도표 영상]]" in md and "[DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail)" in md
     r2 = X.export(str(vault), toolbox=False)
@@ -1638,16 +1638,16 @@ def test_toolbox_themes_and_install_prompt(notes_dir):
     items = {x["key"]: x for x in data["items"]}
     assert data["themes"][-1] == "기타" and set(data["theme_icons"]) == set(data["themes"])
     theme = {k: v["theme"] for k, v in items.items()}
-    assert theme["gh:img2threejs/img2threejs"] == "게임·3D" and theme["gh:behisecc/vibesec-skill"] == "보안"
-    assert theme["gh:cathrynlavery/diagram-design"] == "디자인·UI" and theme["gh:mattpocock/skills"] == "스킬·플러그인 모음"
-    assert theme["gh:dietrichgebert/ponytail"] == "작업 방식·습관" and theme["gh:thedotmack/claude-mem"] == "기억·컨텍스트"
-    assert theme["mcp:notion"] == "앱 연결" and theme["gh:sudiptacmd/homedroid"] == "기타"
+    assert theme["gh:img2threejs/img2threejs"] == "게임·3D" and theme["gh:behisecc/vibesec-skill"] == "보안·원격"
+    assert theme["gh:cathrynlavery/diagram-design"] == "프론트엔드·디자인" and theme["gh:mattpocock/skills"] == "작업 방식·스킬 모음"
+    assert theme["gh:dietrichgebert/ponytail"] == "작업 방식·스킬 모음" and theme["gh:thedotmack/claude-mem"] == "기억·토큰 절약"
+    assert theme["mcp:notion"] == "업무 자동화·앱 연결" and theme["gh:sudiptacmd/homedroid"] == "PC·생활 도구"
 
     # 테마 고치기: 저장되고, 자동 분류는 그대로 남는다. 없는 테마는 400
-    r = c.put("/api/toolbox", json={"key": "gh:sudiptacmd/homedroid", "theme": "코딩 에이전트·앱"})
-    assert r.status_code == 200 and r.json()["theme"] == "코딩 에이전트·앱"
+    r = c.put("/api/toolbox", json={"key": "gh:sudiptacmd/homedroid", "theme": "코딩 에이전트"})
+    assert r.status_code == 200 and r.json()["theme"] == "코딩 에이전트"
     h = {x["key"]: x for x in c.get("/api/toolbox").json()["items"]}["gh:sudiptacmd/homedroid"]
-    assert (h["theme"], h["auto_theme"]) == ("코딩 에이전트·앱", "기타")
+    assert (h["theme"], h["auto_theme"]) == ("코딩 에이전트", "PC·생활 도구")
     assert c.put("/api/toolbox", json={"key": "gh:x/y", "theme": "없는 테마"}).status_code == 400
     c.put("/api/toolbox", json={"key": "gh:dietrichgebert/ponytail", "memo": "코드가 부풀 때\n쓰기"})
 
@@ -1661,8 +1661,8 @@ def test_toolbox_themes_and_install_prompt(notes_dir):
     assert t.startswith("# 도구 설치 요청 (5개)") and "Claude Code에서 설치하는 방법" in t and "Codex에서" not in t
     assert "README" in t and "내 확인을 받아" in t                           # 먼저 확인하고 설치
     heads = [ln for ln in t.splitlines() if ln.startswith("## ") and ln != "## 진행 방식"]
-    assert heads == ["## 🛠 작업 방식·습관", "## 🔌 앱 연결", "## 🎮 게임·3D", "## 🤖 코딩 에이전트·앱"]   # 테마 순서
-    assert "### 1. Ponytail · 오픈소스" in t and "- 저장소: https://github.com/DietrichGebert/ponytail" in t
+    assert heads == ["## 🤖 코딩 에이전트", "## 📚 작업 방식·스킬 모음", "## 🔌 업무 자동화·앱 연결", "## 🎮 게임·3D"]   # 테마 순서
+    assert "### 2. Ponytail · 오픈소스" in t and "- 저장소: https://github.com/DietrichGebert/ponytail" in t
     assert "(Claude에게 부탁) github.com/DietrichGebert/ponytail 설치해 줘" in t
     assert "- 내 메모: 코드가 부풀 때\n  쓰기" in t   # 줄마다 다른 명령일 수 있어 합치지 않는다
     assert "마켓플레이스 `claude-plugins-official`에서 찾아" in t and "/plugin install superpowers@claude-plugins-official" in t
@@ -3354,3 +3354,85 @@ def test_import_rejects_files_that_are_not_notes(notes_dir):
     assert client.post("/api/transfer", content=buf.getvalue()).json() == {"added": 1, "existing": 0, "bad": 1, "marks": 0}
     assert P.read_meta(good)["url"] is None   # 웹 주소가 아닌 링크는 화면에서 누를 수 없게 지운다
     assert sorted(p.name for p in notes_dir.iterdir()) == [good] and not (notes_dir.parent / "evil.txt").exists()
+
+
+def test_village_marks_installed_tools(notes_dir, tmp_path_factory, monkeypatch):
+    """설치한 도구는 창고 항목에 붙고(이름·설치 명령으로), 창고에 없는 것은 따로 온다. 설정 파일의 주소·토큰은 나가지 않는다."""
+    home = tmp_path_factory.mktemp("home")
+    claude, codex = home / ".claude", home / ".codex"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    monkeypatch.setenv("CODEX_HOME", str(codex))
+    for d in (claude / "skills" / "demo-skill", claude / "skills" / "find-my-skills", codex / "skills" / "demo-skill", codex / "skills" / "only-here"):
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text("x", encoding="utf-8")
+    (claude / "plugins").mkdir()
+    (claude / "plugins" / "installed_plugins.json").write_text(json.dumps({"plugins": {"demo-plug@market": [{}]}}), encoding="utf-8")
+    (claude / ".claude.json").write_text(json.dumps({
+        "mcpServers": {"demo": {"url": "https://secret.example/token123"}},
+        "skillUsage": {"demo-skill": {"usageCount": 1, "lastUsedAt": 1794748414576}, "old:demo-skill": {"usageCount": 2, "lastUsedAt": 1784748414576}, "broken": 1}}), encoding="utf-8")
+    (codex / "config.toml").write_text('[plugins."off@m"]\nenabled = false\n', encoding="utf-8")
+    nid = _done_note(notes_dir, "도구", "글")
+    (notes_dir / nid / "summary.md").write_text(
+        "- [demo-skill](https://github.com/a/demo-skill) — 스킬\n- [모음](https://github.com/a/many) — `/plugin install demo-plug@market`\n"
+        "- [demo-mcp](https://github.com/a/demo-mcp) — MCP\n- [빈 터](https://github.com/a/unused) — 안 깐 것", encoding="utf-8")
+    r = client().get("/api/village")
+    got = {t["key"]: (t["installed"], t["uses"], t["last_used"]) for t in r.json()["tools"]}
+    assert got["gh:a/demo-skill"] == (["claude", "codex"], 3, "2026-11-15")
+    assert got["plugin:demo-plug@market"][:2] == (["claude"], 0) and got["gh:a/demo-mcp"][:2] == (["claude"], None) and got["gh:a/unused"][0] == []
+    assert r.json()["knowledge"] == [] and [t["name"] for t in r.json()["extra"]] == ["only-here"] and "token123" not in r.text
+    assert client().put("/api/toolbox", json={"key": "extra:only-here", "status": "써 봄"}).status_code == 200   # 사용 기록이 없는 도구는 직접 표시한다
+    assert "extra:only-here" in client().get("/api/village").json()["tried"]
+    (claude / ".claude.json").write_text("{깨진 파일", encoding="utf-8")   # 설정이 깨져도 마을은 열린다
+    assert client().get("/api/village").status_code == 200
+
+
+def test_village_coins_follow_real_records_and_survive_a_broken_save(notes_dir, monkeypatch):
+    """코인은 기록에서 나오고, 치우거나 내리면 돌아오고, 수입은 최대 7일치다. 자리는 바뀌지 않는다. 저장이 깨지면 덮어쓰지 않는다."""
+    from app import village
+    ui = "프론트엔드·디자인"
+    made = lambda key, day, **k: {"key": key, "name": key[-1], "status": "", "theme": ui, "sources": [{"date": day}],
+                                  "installed": [], "uses": None, "last_used": "", **k}
+    tool = made("gh:a/b", "2026-12-02", installed=["claude"], uses=0)
+    tools = [tool, made("gh:a/c", "2026-12-03")]
+    monkeypatch.setattr(village.installed, "village", lambda: {"tools": [dict(t) for t in tools], "extra": []})
+    c = client()
+    act = lambda **b: c.post("/api/village", json=b)
+    first = _done_note(notes_dir, "노트", "글")
+    for i in range(20):
+        _done_note(notes_dir, f"노트 {i}", "글")
+    v = c.get("/api/village").json()
+    assert v["game"]["coins"] == 21 * 5 + 40 and [q["id"] for q in v["game"]["quests"]] == ["try:gh:a/b", "decide", "build"]
+    assert v["seats"] == {"gh:a/b": [ui, 0], "gh:a/c": [ui, 1]} and v["idle"] == ["gh:a/b"]
+    P.delete_note(first)
+    assert c.get("/api/village").json()["game"]["coins"] == 145                 # 노트를 지워도 줄지 않는다
+    assert act(do="place", type="flower", zone=ui, n=1).status_code == 400       # 도구가 있는 자리
+    assert act(do="place", type="flower", zone=ui, n=2).json()["game"]["coins"] == 125
+    tools.insert(0, made("gh:a/a", "2026-12-01"))                                # 더 오래된 노트의 도구가 나중에 들어와도 자리는 그대로
+    assert c.get("/api/village").json()["seats"] == {"gh:a/b": [ui, 0], "gh:a/c": [ui, 1], "gh:a/a": [ui, 3]}
+    assert act(do="remove", id="d1").json()["game"]["coins"] == 145
+    save = notes_dir / village.FILE
+    month_ago = lambda: save.write_text(json.dumps({**json.loads(save.read_text(encoding="utf-8")),
+                                                    "income_at": (datetime.now() - timedelta(days=30)).isoformat()}), encoding="utf-8")
+    month_ago()
+    assert act(do="collect").json()["gained"] == 0 and act(do="upgrade", key="gh:a/b").status_code == 400   # 깔고 안 쓴 도구
+    tool.update(uses=1, last_used=datetime.now().strftime("%Y-%m-%d"))
+    assert act(do="claim", id="try:gh:a/b").json()["gained"] == 30
+    assert act(do="upgrade", key="gh:a/b").json()["game"]["coins"] == 145 + 100 + 5 + 30 - 150
+    month_ago()
+    assert act(do="collect").json()["gained"] == 8 * 2 * 7 and act(do="collect").json()["gained"] == 0
+    assert act(do="downgrade", key="gh:a/b").json()["game"]["coins"] == 280 + 112 and act(do="downgrade", key="gh:a/b").status_code == 400
+    assert act(do="upgrade", key="gh:a/c").status_code == 400                    # 설치하지 않은 도구
+    act(do="upgrade", key="gh:a/b")
+    tool.update(installed=[])                                                     # 설치를 지우면 그 건물에 쓴 코인이 돌아온다
+    assert c.get("/api/village").json()["game"]["coins"] == 392
+    tool.update(key="extra:b", installed=["claude"])                              # 노트가 바뀌어 창고 키가 달라져도 단계는 그대로
+    assert c.get("/api/village").json()["game"]["levels"]["extra:b"] == 2 and act(do="downgrade", key="extra:b").json()["game"]["coins"] == 392
+    gone = tools.pop()                                                            # 노트를 지워 사라진 도구의 자리는 꾸밀 수 있고, 돌아오면 다른 자리를 받는다
+    assert act(do="place", type="flower", zone=ui, n=1).status_code == 200
+    tools.append(gone)
+    assert c.get("/api/village").json()["seats"]["gh:a/c"] == [ui, 4]
+    save.write_text("{깨짐", encoding="utf-8")
+    r = c.get("/api/village").json()
+    assert r["game"] is None and r["game_error"] and len(r["seats"]) == 3 and act(do="collect").status_code == 400
+    assert save.read_text(encoding="utf-8") == "{깨짐"

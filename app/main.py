@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import config, export_obsidian, pipeline, toolbox, transfer, usage
+from . import config, export_obsidian, pipeline, toolbox, transfer, usage, village
 
 STATIC = Path(__file__).parent / "static"
 
@@ -123,6 +123,15 @@ class ToolIn(BaseModel):
     memo: str | None = None
     type: str | None = None
     theme: str | None = None
+
+
+class VillageIn(BaseModel):
+    do: str
+    key: str = ""
+    id: str = ""
+    type: str = ""
+    zone: str = ""
+    n: int | None = None
 
 
 class ToolPromptIn(BaseModel):
@@ -433,6 +442,18 @@ def toolbox_list():
     """노트 요약에 나온 스킬·플러그인·MCP·GitHub 저장소 (+ 내가 붙인 ⭐·상태·메모)."""
     return {"items": toolbox.collect(), "statuses": toolbox.STATUSES, "types": toolbox.TYPES,
             "themes": toolbox.THEMES, "theme_icons": toolbox.THEME_ICONS, "user_ok": toolbox.user_file_ok()}
+
+
+@app.get("/api/village")
+def village_get():
+    """픽셀 마을: 창고 도구에 이 PC에 설치했는지와 사용 횟수를 붙이고, 코인·꾸미기 상태를 함께 준다"""
+    return village.village()
+
+
+@app.post("/api/village")
+def village_act(body: VillageIn):
+    """수입 받기(collect)·건물 올리기(upgrade)·꾸미기 놓기/옮기기/치우기(place·move·remove)·부탁 보상(claim)"""
+    return village.act(body.do, key=body.key, id=body.id, type=body.type, zone=body.zone, n=body.n)
 
 
 @app.put("/api/toolbox")

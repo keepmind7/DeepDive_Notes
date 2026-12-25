@@ -20,36 +20,49 @@ TYPES = ("스킬", "플러그인", "MCP", "오픈소스")
 MEMO_MAX = 4000
 _lock = threading.Lock()
 
-# 테마 (보여 주는 순서). 분류는 이름·저장소 → 설명·노트 속 문장 → 노트 태그 순으로 아래 규칙을 차례로 맞춰 본다.
-THEMES = ("작업 방식·습관", "스킬·플러그인 모음", "디자인·UI", "웹 자료·브라우저", "기억·컨텍스트", "앱 연결",
-          "영상·미디어", "게임·3D", "코딩 에이전트·앱", "보안", "기타")
-THEME_ICONS = {"작업 방식·습관": "🛠", "스킬·플러그인 모음": "📚", "디자인·UI": "🎨", "웹 자료·브라우저": "🌐",
-               "기억·컨텍스트": "🧠", "앱 연결": "🔌", "영상·미디어": "🎬", "게임·3D": "🎮", "코딩 에이전트·앱": "🤖",
-               "보안": "🔒", "기타": "📦"}
+# 테마 = 어디에 쓰는 도구인가 (보여 주는 순서, 픽셀 마을의 구역). 분류는 이름·저장소 → 설명·노트 속 문장 순으로 아래 규칙을
+# 차례로 맞춰 본다. 노트 태그는 보지 않는다 (여러 도구를 소개한 노트에서는 다른 도구의 태그가 섞인다).
+THEMES = ("프론트엔드·디자인", "백엔드·개발", "AI 모델", "코딩 에이전트", "작업 방식·스킬 모음", "기억·토큰 절약",
+          "웹 자료·브라우저", "업무 자동화·앱 연결", "영상·음악", "게임·3D", "보안·원격", "PC·생활 도구", "기타")
+THEME_ICONS = {"프론트엔드·디자인": "🎨", "백엔드·개발": "🗄", "AI 모델": "🧠", "코딩 에이전트": "🤖", "작업 방식·스킬 모음": "📚",
+               "기억·토큰 절약": "💾", "웹 자료·브라우저": "🌐", "업무 자동화·앱 연결": "🔌", "영상·음악": "🎬", "게임·3D": "🎮",
+               "보안·원격": "🔒", "PC·생활 도구": "🖥", "기타": "📦"}
+# 2026-12-25 전에 직접 골라 둔 테마 이름 → 지금 이름
+_OLD_THEMES = {"작업 방식·습관": "작업 방식·스킬 모음", "스킬·플러그인 모음": "작업 방식·스킬 모음", "디자인·UI": "프론트엔드·디자인",
+               "기억·컨텍스트": "기억·토큰 절약", "앱 연결": "업무 자동화·앱 연결", "영상·미디어": "영상·음악",
+               "코딩 에이전트·앱": "코딩 에이전트", "보안": "보안·원격"}
 _THEME_RULES = (   # 먼저 맞는 것이 이긴다 (구체적인 것 → 넓은 것)
-    ("보안", r"secur|\bsec\b|vibesec|보안|취약|heretic|검열|watermark|워터마크"),
-    ("게임·3D", r"game|게임|three\.?js|godot|고도|blender|블렌더|sprite|스프라이트|pixel|픽셀|\b3d\b|3d 모델"),
-    ("영상·미디어", r"video|영상|remotion|hyperframes|clip|쇼츠|숏폼|voice|목소리|더빙|moneyprinter|instagram|인스타|"
-                r"bang-motion|animation|애니메이션"),
-    ("스킬·플러그인 모음", r"(?:^|/)(?:agent-)?skills$|plugins$|스킬 모음|플러그인 모음|스킬 \d+개 묶음"),
-    ("디자인·UI", r"design|디자인|\bui\b|ui-ux|\bux\b|taste|impeccable|hallmark|logo|로고|motionsites|stitch|figma|"
-               r"diagram|도표|다이어그램|archify|openui|magic-mcp|21st|excalidraw|화이트보드|화면으로 답"),
-    ("기억·컨텍스트", r"claude-mem|\bmem\b|memory|기억|메모리|billion-context|컨텍스트 압축|압축|graphify|연결 그래프"),
-    ("웹 자료·브라우저", r"chrome|크롬|playwright|firecrawl|browser|브라우저|crawl|크롤|context7|last30days|최신 문서|"
-                   r"검색|조사|scrap"),
-    ("앱 연결", r"notion|zapier|slack|gmail|커넥터|connector|affine"),
-    ("작업 방식·습관", r"superpowers|ponytail|karpathy|autoresearch|\becc\b|everything[- ]claude|gstack|pstack|"
-                  r"guideline|지침|습관|원칙|playground|codex-plugin|codex 플러그인|덜 짜|검토|리뷰|계획"),
-    ("코딩 에이전트·앱", r"codex|orca|t3|paseo|claw-code|harness|omniroute|router|라우터|agent|에이전트|\bcli\b|ruflo|"
-                    r"openworker|비서|\bqm\b"),
+    ("보안·원격", r"secur|\bsec\b|vibesec|보안|취약|레드팀|watermark|워터마크|원격|remote|cokactail|폰 제어|mobile-mcp|droidpod"),
+    ("게임·3D", r"\bgames?\b|게임|three\.?js|threejs|godot|고도 편집|blender|블렌더|sprite|스프라이트|pixel|픽셀 ?아트|도트|"
+               r"\b3d\b|mario|마리오|드론"),
+    ("프론트엔드·디자인", r"motionsites"),
+    ("영상·음악", r"video|영상 ?(?:편집|자동|제작|→)|remotion|hyperframes|clip|쇼츠|숏폼|voice|목소리|더빙|moneyprinter|instagram|"
+                r"인스타|motion|모션|animation|애니메이션|music|음악|recordly|화면 녹화|cinetic|concat|youtube-agent"),
+    ("프론트엔드·디자인", r"design|디자인|\bui\b|ui-ux|\bux\b|taste|impeccable|hallmark|logo|로고|stitch|figma|diagram|도표|"
+                     r"다이어그램|archify|openui|magic-mcp|21st|excalidraw|화이트보드|화면으로 답|frontend|프론트"),
+    ("AI 모델", r"\bllm|모델 라우터|omniroute|freellm|heretic|검열|comfyui|diffusion|formal-math|수학 증명|"
+              r"추론 라우팅|생성 모델|카파시 원본"),
+    ("기억·토큰 절약", r"claude-mem|\bmem\b|memory|기억|메모리|context-mode|billion-context|컨텍스트|토큰|압축|compaction|headroom|"
+                  r"graphify|지식 그래프"),
+    ("웹 자료·브라우저", r"chrome|크롬|playwright|firecrawl|browser|브라우저|crawl|크롤|context7|last30days|최신 문서|반응 수집|scrap"),
+    ("PC·생활 도구", r"작업관리자|파일 (?:변환|탐색|정리)|바탕화면|보조 (?:패널|모니터)|헬스|로지텍|homedroid|home server|홈 서버|"
+                 r"desktop cleaner|puremac|phonebox|opendisplay"),
+    ("업무 자동화·앱 연결", r"notion|zapier|\bslack\b|gmail|커넥터|connector|affine|marketing|마케팅|popost|게시물|job-search|구직|"
+                     r"회의|anarlog|openworker|knowledge-work|비서|직원|trader|매매"),
+    ("백엔드·개발", r"cloudflare|postgres|\bsql|database|데이터베이스|\bdb\b|\bdbt|fivetran|server|서버|backend|백엔드|docker|"
+                r"\bapi\b|languages|벤치마크|agents_schema|rattle"),
+    ("작업 방식·스킬 모음", r"superpowers|ponytail|karpathy|autoresearch|\becc\b|everything[- ]claude|gstack|pstack|"
+                     r"guideline|지침|습관|원칙|playground|best-practice|(?:^|[/ ])(?:agent-)?skills\b|plugins\b|스킬 모음|"
+                     r"플러그인 모음|페르소나|canny|완료 주장"),
+    ("코딩 에이전트", r"codex|orca|t3code|paseo|claw-code|harness|router|라우터|agent|에이전트|\bcli\b|ruflo|컴퓨터 조작|"
+                 r"프로그램 ai 조작|opencode"),
 )
 _THEME_RES = [(t, re.compile(p, re.I)) for t, p in _THEME_RULES]
 
 
 def _theme(it: dict) -> str:
     passes = (f"{it['name']} {it.get('repo', '')} {it['key'].split(':', 1)[1]}",
-              " ".join([it.get("desc") or "", *(s.get("line") or "" for s in it["sources"])]),
-              " ".join(it.get("tags") or []))
+              " ".join([it.get("desc") or "", *(s.get("line") or "" for s in it["sources"])]))
     for text in passes:
         for theme, rx in _THEME_RES:
             if rx.search(text):
@@ -74,6 +87,7 @@ _ASK = re.compile(r"(?:https?://)?github\.com/\S+?[^\n]*?설치해\s?(?:줘|주�
 _LINKED = r"\[([^\]\n]{1,80})\]\(\s*{url}/?\s*\)\s*(?:[—–]|-{1,2}|:)\s*(.+)"   # [이름](주소) — 설명
 _TICKED = r"`([^`\n]{1,60})`\s*\(\s*`?{url}/?`?"                                # `이름`(`주소`, ★…)
 _TS_TAIL = re.compile(r"\s*`?\[(?:\d{1,2}:)?\d{1,2}:\d{2}(?:\s*[~–-]\s*(?:\d{1,2}:)?\d{1,2}:\d{2})?\]`?\s*$")
+_RANK = re.compile(r"^\d+위,\s*")   # 순위 영상의 '3위, 하는 일': 창고에서는 어느 영상의 순위인지 알 수 없다
 _LABEL_TAIL = re.compile(r"\s*(?:\(?GitHub\)?|저장소|소스 저장소|GitHub 저장소)$", re.I)
 
 
@@ -142,12 +156,13 @@ def _scan(text: str) -> tuple[dict, list[tuple[str, tuple[str, ...], str]]]:
                     if label and label.lower() != repo.lower():
                         it["name"] = label
                     if lm.lastindex >= 2:
-                        it["desc"] = _clean(_TS_TAIL.sub("", lm.group(2)))
+                        it["desc"] = _RANK.sub("", _clean(_TS_TAIL.sub("", lm.group(2))))
         ask = _ASK.search(line)
         if ask and len(repos) == 1:
             found[repos[0][0]]["installs"].append("Claude에게: " + ask.group(0).replace("`", "").strip())
         for cm in _CMD.finditer(line):
-            cmd = cm.group(0).split(" #")[0].strip().rstrip(".,;:")
+            cmd = cm.group(0).split(" #")[0].strip()
+            cmd = cmd if "..." in cmd else cmd.rstrip(".,;:")
             if cmd.startswith(("/plugin", "claude plugin", "codex plugin add")):
                 pm = _PLUGIN.search(cmd)
                 if pm:
@@ -261,7 +276,8 @@ def _collect(notes: list[tuple[dict, str]], user: dict) -> list[dict]:
     for it in items.values():
         if it["repo"] and it["name"] == it["repo"].split("/")[1] and short[it["name"].lower()] > 1:
             it["name"] = it["repo"]   # skills처럼 이름이 겹치면 주인까지 보여 준다
-        it["installs"] = list(dict.fromkeys(it["installs"]))[:6]
+        # 영상 화면에서 잘려 끝까지 읽지 못한 명령(...)은 실행할 수 없으니 뺀다. 소개한 노트는 남는다
+        it["installs"] = [c for c in dict.fromkeys(it["installs"]) if "..." not in c][:6]
         it["sources"].sort(key=lambda s: s["date"], reverse=True)
         tags = it.pop("_tags")
         it["tags"] = [t for t, _ in sorted(tags.items(), key=lambda x: -x[1])][:5]
@@ -323,13 +339,13 @@ def _entry(u) -> dict:
     u = u if isinstance(u, dict) else {}
     text = lambda k: u.get(k) if isinstance(u.get(k), str) else ""
     return {"star": u.get("star") is True, "status": text("status") if text("status") in STATUSES else "",
-            "memo": text("memo"), "type": text("type"), "theme": text("theme")}
+            "memo": text("memo"), "type": text("type"), "theme": _OLD_THEMES.get(text("theme"), text("theme"))}
 
 
 def save_user(key: str, star: bool | None = None, status: str | None = None, memo: str | None = None,
               type: str | None = None, theme: str | None = None) -> dict:
     """type·theme은 자동 분류를 고칠 때만 ("": 자동으로 되돌리기)."""
-    if not re.fullmatch(r"(?:gh|plugin|mcp):[\w./@-]{1,200}", key or ""):
+    if not re.fullmatch(r"(?:gh|plugin|mcp):[\w./@-]{1,200}|extra:[\w ./@-]{1,200}", key or ""):
         raise P.UserError("잘못된 항목입니다")
     if status is not None and status not in STATUSES:
         raise P.UserError("알 수 없는 상태입니다")
@@ -355,8 +371,7 @@ def save_user(key: str, star: bool | None = None, status: str | None = None, mem
         if old is not None:   # 마지막 정상본을 남겨 둔다
             P._write_atomic(config.NOTES_DIR / f"{USER_FILE}.bak", old)
         P._write_atomic(config.NOTES_DIR / USER_FILE, json.dumps(data, ensure_ascii=False, indent=2))
-    return {"star": bool(cur.get("star")), "status": cur.get("status") or "", "memo": cur.get("memo") or "",
-            "type": cur.get("type") or "", "theme": cur.get("theme") or ""}
+    return _entry(cur)
 
 
 def merge_user(entries) -> int:
@@ -396,9 +411,9 @@ def markdown(names: dict[str, str], items: list[dict] | None = None) -> str | No
     if not items:
         return None
     stars = sum(1 for x in items if x["star"])
-    out = ['---\ndeepdive_id: "toolbox"\n---', "# 🧰 도구 창고", "",
+    out = ['---\ndeepdive_id: "toolbox"\n---', "# 도구 창고", "",
            f"노트 요약에 나온 스킬·플러그인·MCP·GitHub 저장소 {len(items)}개" + (f" (⭐ {stars}개)" if stars else "")
-           + ". 앱의 🧰 도구 창고에서 ⭐·상태·메모를 붙이면 다음 내보내기에 반영됩니다.", ""]
+           + ". 앱의 도구 창고에서 즐겨찾기·상태·메모를 붙이면 다음 내보내기에 반영됩니다.", ""]
     for theme, group in _grouped(items):
         out += [f"## {THEME_ICONS[theme]} {theme} ({len(group)})", ""]
         for it in group:
