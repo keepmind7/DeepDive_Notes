@@ -26,6 +26,7 @@ flowchart LR
 | `app/toolbox.py` | 요약에서 도구 모으기, 검색, 설치 요청문 |
 | `app/guide.py` | 사용법: 명령과 요령 뽑기 |
 | `app/village.py` / `app/installed.py` | 마을 규칙 / 이 컴퓨터에 설치한 도구 읽기 (읽기만 함) |
+| `app/voyage.py` | 탐험선: GitHub 검색으로 새 도구 후보를 모으고 Claude가 하나 고름 |
 | `app/export_obsidian.py` / `app/transfer.py` | Obsidian 내보내기 / zip 옮기기 |
 | `app/usage.py` / `app/redact.py` | 남은 사용량 / 기본 키·토큰 가리기 |
 | `app/static/` | 화면. `index.html`, `app.css`, `guide.js`, `village.js`와 함께 넣어 둔 라이브러리 |

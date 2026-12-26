@@ -1,9 +1,12 @@
-"""픽셀 마을의 놀이 부분: 코인, 하루 수입, 건물 올리기, 꾸미기, 부탁.
+"""픽셀 마을의 놀이 부분: 코인, 하루 수입, 섬 레벨, 건물 올리기, 꾸미기, 부탁, 탐험선 값.
 
 - 코인은 실제 기록(노트, 설치, 처음 써 본 도구, 사용 횟수)에서 계산하고 여기에 하루 수입과 부탁 보상을 더한다.
   모으기만 할 때보다 처음 써 볼 때 가장 많이 준다. 기록마다 가장 많았던 수를 기억해, 노트를 지워도 줄지 않는다.
 - 쓴 코인은 따로 적지 않고 지금 있는 건물 단계와 꾸미기 값으로 계산한다. 그래서 치우거나 단계를 내리면 값이 그대로 돌아온다.
-- 빈 터는 코인으로 살 수 없다. 도구를 실제로 설치해야 건물이 되고, 써 본 도구 수가 마을 등급이다.
+  탐험선 값만 받은 코인(got)에서 바로 뺀다. 빈손으로 돌아오면 돌려준다.
+- 빈 터는 코인으로 살 수 없다. 도구를 실제로 설치해야 건물이 된다.
+- 섬 레벨은 그 분야의 노트와 도구 기록에서 나오고 줄지 않는다. 섬 레벨을 모두 더한 것이 마을 등급이다.
+- 꾸미기는 둘레의 도구마다 하루 수입을 더한다. 같은 꾸미기는 도구 하나에 한 번만 센다 (한 가지로 도배하지 않고 자리를 고르게).
 - 도구는 구획 안에서 처음 받은 자리를 계속 지킨다. 새 도구는 비어 있는 가장 앞자리에 들어간다.
 저장은 notes/_village.json 하나. 못 읽으면 덮어쓰지 않고 마을만 보여 준다.
 """
@@ -18,13 +21,18 @@ PER = {"notes": 5, "built": 40, "tried": 100, "uses": 5}
 INCOME = (5, 15, 30)          # 단계별 하루 수입. 최근 RECENT일 안에 쓴 도구는 두 배, 깔고 한 번도 안 쓴 도구는 0
 LEVEL_COST = (0, 150, 400)    # 2단계·3단계로 올리는 값
 RECENT, MAX_DAYS = 14, 7
-RANKS = ((0, "야영지"), (3, "작은 마을"), (7, "마을"), (14, "큰 마을"), (25, "도시"))   # 써 본 도구 수
+XP = {"notes": 1, "found": 2, "decided": 2, "built": 5, "tried": 15}   # 섬 점수: 노트, 밖에서 찾은 도구, 정한 도구, 설치, 써 봄
+ISLAND = (1, 4, 10, 20, 35, 55, 80, 110, 150, 200)   # 섬 1~10레벨에 필요한 점수. 하루 수입은 레벨 수만큼
+RANKS = ((0, "야영지"), (15, "작은 마을"), (45, "마을"), (75, "큰 마을"), (110, "도시"))   # 섬 레벨의 합
+SHIP_PRICE, MAX_TRIPS = 80, 300
 REWARD = 30                   # 부탁 하나
 TRIED = ("쓰는 중", "써 봄")     # 사용 횟수가 기록되지 않는 도구(MCP·Codex)는 창고 상태로 안다
-SHOP = {   # 이름, 값, 살 수 있는 등급
-    "flower": ("꽃밭", 20, 0), "tree": ("나무", 25, 0), "bench": ("벤치", 30, 0), "lamp": ("가로등", 40, 0),
-    "well": ("우물", 120, 0), "cat": ("고양이", 200, 0), "fountain": ("분수", 300, 1), "windmill": ("풍차", 500, 2),
+SHOP = {   # 이름, 값, 살 수 있는 등급, 닿는 곳(4: 앞뒤·양옆, 8: 둘레, 0: 섬 전체), 도구마다 더하는 하루 수입, 건물만인가
+    "flower": ("꽃밭", 20, 0, 4, 1, False), "tree": ("나무", 25, 0, 4, 1, False), "bench": ("벤치", 30, 0, 8, 1, False),
+    "lamp": ("가로등", 40, 0, 8, 3, True), "well": ("우물", 120, 0, 8, 2, False), "cat": ("고양이", 200, 0, 8, 3, False),
+    "fountain": ("분수", 300, 1, 0, 1, False), "windmill": ("풍차", 500, 2, 0, 10, True),
 }
+WIDE = 5   # 섬 한 줄의 자리 수. 뒷줄 왼쪽은 상징물(회관은 안내판까지)이 차지한다 (village.js의 layout과 같다)
 MAX_DECOS = 200
 _lock = threading.Lock()
 _READ_ERROR = (f"마을 저장 파일(notes/{FILE})을 읽지 못해 저장하지 않았습니다. 지금까지 꾸민 마을을 덮어쓰지 않으려고 멈췄습니다. "
@@ -62,9 +70,27 @@ def _facts(base: dict) -> dict:
     tried = {k for k, t in built.items() if t["uses"] or t.get("status") in TRIED}
     return {"buildings": built, "names": {k: t.get("installed_as") or t["name"].lower() for k, t in built.items()}, "built": len(built), "tried_keys": tried, "tried": len(tried),
             "idle": {k for k, t in built.items() if t["uses"] == 0 and k not in tried},   # 깔고 한 번도 안 씀 (기록이 없는 것은 빼고)
-            "uses": sum(t["uses"] or 0 for t in built.values()),
+            "uses": sum(t["uses"] or 0 for t in built.values()), "xp": _xp(base, tried),
             "notes": sum(m.get("status") == "done" and m.get("kind") != "bundle" for m in P.list_notes()),
             "decided": {t["key"] for t in base["tools"] if t["status"]}}
+
+
+def _xp(base: dict, tried: set) -> dict[str, dict]:
+    """섬마다 점수가 되는 기록의 수 {구획: {notes, found, decided, built, tried}}"""
+    out = {z: dict.fromkeys(XP, 0) for z in (*T.THEMES, "extra", "know")}
+    notes: dict[str, set] = {}
+    for t in base["tools"]:
+        n = out[t["theme"]]
+        notes.setdefault(t["theme"], set()).update(s["id"] for s in t["sources"])
+        n["found"] += not t["sources"]
+        n["decided"] += bool(t["status"])
+        n["built"] += bool(t["installed"])
+        n["tried"] += t["key"] in tried
+    for z, ids in notes.items():
+        out[z]["notes"] = len(ids)
+    out["extra"].update(built=len(base["extra"]), tried=len(tried & set(_extra_keys(base))))
+    out["know"]["notes"] = len(base["knowledge"])
+    return out
 
 
 def _extra_keys(base: dict) -> list[str]:
@@ -98,17 +124,53 @@ def _spent(st: dict, facts: dict) -> int:
     return sum(sum(LEVEL_COST[:_level(st, n)]) for n in set(facts["names"].values())) + sum(SHOP[d["type"]][1] for d in st["decos"] if d["type"] in SHOP)
 
 
-def _income(st: dict, facts: dict) -> tuple[int, float]:
+def _island(st: dict, zone: str) -> int:
+    return sum(st["xp"].get(zone, 0) >= need for need in ISLAND)
+
+
+def _cell(zone: str, n: int) -> tuple[int, int]:
+    """자리 번호 → 섬 위의 (줄, 칸)"""
+    return divmod(n + (3 if zone == "hall" else 2), WIDE)
+
+
+def _deco_gain(st: dict, facts: dict, base: dict) -> dict[str, int]:
+    """꾸미기마다 더하는 하루 수입 {꾸미기 id: 코인}. 문 닫힌 건물(깔고 안 씀)과 '안 맞음'은 세지 않는다."""
+    spots: dict[str, list] = {}
+    for t in [*base["tools"], *({"key": k} for k in _extra_keys(base))]:
+        built = t["key"] in facts["buildings"]
+        if t["key"] not in facts["idle"] and (built or t["status"] != "안 맞음"):
+            zone, n = st["seats"][t["key"]]
+            spots.setdefault(zone, []).append((*_cell(zone, n), built, t["key"]))
+    out, counted = {}, set()
+    for d in st["decos"]:
+        _, _, _, reach, bonus, only_built = SHOP[d["type"]]
+        row, col = _cell(d["zone"], d["n"])
+        near = {key for r, c, built, key in spots.get(d["zone"], ()) if (built or not only_built) and (
+            not reach or max(abs(r - row), abs(c - col)) == 1 and (reach == 8 or r == row or c == col))}
+        fresh = {(d["type"], key) for key in near} - counted
+        counted |= fresh
+        out[d["id"]] = bonus * len(fresh)
+    return out
+
+
+def _daily(st: dict, facts: dict, base: dict) -> dict[str, int]:
+    recent = (datetime.now() - timedelta(days=RECENT)).strftime("%Y-%m-%d")
+    return {"islands": sum(_island(st, z) for z in facts["xp"]),
+            "buildings": sum(INCOME[_level(st, facts["names"][k]) - 1] * (2 if t["last_used"] >= recent else 1)
+                             for k, t in facts["buildings"].items() if k not in facts["idle"]),
+            "decos": sum(_deco_gain(st, facts, base).values())}
+
+
+def _income(st: dict, facts: dict, base: dict) -> tuple[int, float]:
     """쌓인 수입 (받을 수 있는 코인, 1코인 아래 나머지까지). 최대 MAX_DAYS일치."""
     days = min(max((datetime.now() - datetime.fromisoformat(st["income_at"])).total_seconds() / 86400, 0), MAX_DAYS)
-    recent = (datetime.now() - timedelta(days=RECENT)).strftime("%Y-%m-%d")
-    daily = sum(INCOME[_level(st, facts["names"][k]) - 1] * (2 if t["last_used"] >= recent else 1)
-                for k, t in facts["buildings"].items() if k not in facts["idle"])
+    daily = sum(_daily(st, facts, base).values())
     return int(daily * days), daily * days
 
 
-def _rank(facts: dict) -> int:
-    return max(i for i, (need, _) in enumerate(RANKS) if facts["tried"] >= need)
+def _rank(st: dict, facts: dict) -> int:
+    total = sum(_island(st, z) for z in facts["xp"])
+    return max(i for i, (need, _) in enumerate(RANKS) if total >= need)
 
 
 def _quest(q: dict, facts: dict) -> dict | None:
@@ -140,6 +202,10 @@ def _load(facts: dict, base: dict) -> tuple[dict, str | None]:
               "levels": {}, "seats": {}, "decos": [], "quests": [], "done": []}
     before = json.dumps(st, sort_keys=True)
     st["peak"] = {k: max(st["peak"].get(k, 0), facts[k]) for k in PER}
+    for k, kind in (("xp", dict), ("trips", list)):   # 전에 저장한 마을에는 없는 칸
+        st[k] = st[k] if isinstance(st.get(k), kind) else kind()
+    st["xp"] = {z: max(st["xp"].get(z, 0), sum(XP[k] * n for k, n in parts.items())) for z, parts in facts["xp"].items()}
+    st["ship"] = st.get("ship") or None
     st["decos"] = [d for d in st["decos"] if isinstance(d, dict) and d.get("type") in SHOP]
     _seat(st["seats"], st["decos"], base)
     _refill(st, facts)
@@ -148,15 +214,20 @@ def _load(facts: dict, base: dict) -> tuple[dict, str | None]:
     return st, old
 
 
-def _view(st: dict, facts: dict) -> dict:
-    rank = _rank(facts)
+def _view(st: dict, facts: dict, base: dict) -> dict:
+    rank, gain = _rank(st, facts), _deco_gain(st, facts, base)
+    levels = {z: _island(st, z) for z in facts["xp"]}
     return {
-        "coins": max(_coins(st, facts), 0), "income": _income(st, facts)[0],
+        "coins": max(_coins(st, facts), 0), "income": _income(st, facts, base)[0], "daily": _daily(st, facts, base),
+        "islands": {z: {"level": lv, "xp": st["xp"][z], "from": ISLAND[lv - 1] if lv else 0, "next": ISLAND[lv] if lv < len(ISLAND) else None,
+                        "parts": facts["xp"][z]} for z, lv in levels.items()}, "xp_each": XP,
+        "ship": {"price": SHIP_PRICE, "at": st["ship"] and st["ship"]["zone"], "trips": st["trips"][::-1]},
         "levels": {k: _level(st, n) for k, n in facts["names"].items()}, "level_cost": LEVEL_COST, "level_income": INCOME,
-        "rank": {"index": rank, "name": RANKS[rank][1], "tried": facts["tried"], "need": RANKS[rank][0],
+        "rank": {"index": rank, "name": RANKS[rank][1], "tried": facts["tried"], "total": sum(levels.values()), "need": RANKS[rank][0],
                  "next": RANKS[rank + 1][0] if rank + 1 < len(RANKS) else None, "next_name": RANKS[rank + 1][1] if rank + 1 < len(RANKS) else ""},
-        "decos": st["decos"], "quests": [{"id": q["id"], "reward": REWARD, **_quest(q, facts)} for q in st["quests"]],
-        "shop": [{"type": k, "name": n, "price": p, "rank": r, "rank_name": RANKS[r][1], "open": rank >= r} for k, (n, p, r) in SHOP.items()],
+        "decos": [{**d, "gain": gain[d["id"]]} for d in st["decos"]], "quests": [{"id": q["id"], "reward": REWARD, **_quest(q, facts)} for q in st["quests"]],
+        "shop": [{"type": k, "name": n, "price": p, "rank": r, "rank_name": RANKS[r][1], "open": rank >= r, "reach": reach, "bonus": bonus,
+                  "built": built} for k, (n, p, r, reach, bonus, built) in SHOP.items()],
         "earned": {k: {"count": st["peak"][k], "each": PER[k]} for k in PER},
     }
 
@@ -167,7 +238,7 @@ def village() -> dict:
     with _lock:
         try:
             st = _load(facts, base)[0]
-            game, error, seats = _view(st, facts), "", st["seats"]
+            game, error, seats = _view(st, facts, base), "", st["seats"]
         except P.UserError as e:
             game, error, seats = None, str(e), _seat({}, [], base)
     return {**base, "notes": facts["notes"], "idle": sorted(facts["idle"]), "tried": sorted(facts["tried_keys"]),
@@ -183,6 +254,45 @@ def _spot(st: dict, base: dict, zone: str, n: int | None, skip: str = "") -> dic
     return {"zone": zone, "n": n}
 
 
+def sail(zone: str) -> dict:
+    """탐험선 값을 내고 배를 띄운다. 무엇을 가져올지는 voyage.py가 정하고, 끝나면 dock()을 부른다."""
+    if zone not in T.THEMES[:-1]:
+        raise P.UserError("탐험할 수 없는 곳입니다")
+    base = installed.village()
+    facts = _facts(base)
+    with _lock:
+        st, old = _load(facts, base)
+        if st["ship"]:
+            raise P.UserError("탐험선이 이미 나가 있습니다")
+        if (short := SHIP_PRICE - _coins(st, facts)) > 0:
+            raise P.UserError(f"코인이 {short}개 모자랍니다")
+        st["got"] -= SHIP_PRICE
+        st["ship"] = {"zone": zone, "paid": SHIP_PRICE}
+        _write(st, old)
+        return _view(st, facts, base)
+
+
+def dock(trip: dict | None = None) -> None:
+    """배가 돌아왔다. trip: 가져온 도구. 빈손이면(실패, 불러들임, 앱이 꺼짐) 값을 돌려준다."""
+    with _lock:
+        st, old = _read()
+        if not st or not st.get("ship"):
+            return
+        if trip:
+            st["trips"] = [*st["trips"], trip][-MAX_TRIPS:]
+        else:
+            st["got"] += st["ship"]["paid"]
+        st["ship"] = None
+        _write(st, old)
+
+
+def trips() -> list[dict]:
+    try:
+        return (_read()[0] or {}).get("trips") or []
+    except P.UserError:
+        return []
+
+
 def act(do: str, key: str = "", id: str = "", type: str = "", zone: str = "", n: int | None = None) -> dict:
     base = installed.village()
     facts = _facts(base)
@@ -196,7 +306,7 @@ def act(do: str, key: str = "", id: str = "", type: str = "", zone: str = "", n:
                 raise P.UserError(f"코인이 {price - coins}개 모자랍니다")
 
         if do == "collect":
-            gained, exact = _income(st, facts)
+            gained, exact = _income(st, facts, base)
             if gained:   # 1코인이 안 되는 나머지는 다음에 받도록 그만큼 시간을 남겨 둔다
                 st["got"] += gained
                 past = min((datetime.now() - datetime.fromisoformat(st["income_at"])), timedelta(days=MAX_DAYS))
@@ -216,10 +326,10 @@ def act(do: str, key: str = "", id: str = "", type: str = "", zone: str = "", n:
                 raise P.UserError("더 내릴 단계가 없습니다")
             st["levels"][name] -= 1
         elif do == "place":
-            name, price, need = SHOP.get(type) or (None, 0, 0)
+            name, price, need, *_ = SHOP.get(type) or (None, 0, 0)
             if not name:
                 raise P.UserError("알 수 없는 꾸미기입니다")
-            if _rank(facts) < need:
+            if _rank(st, facts) < need:
                 raise P.UserError(f"{name}: 마을 등급 '{RANKS[need][1]}'부터 놓을 수 있습니다")
             if len(st["decos"]) >= MAX_DECOS:
                 raise P.UserError(f"꾸미기는 {MAX_DECOS}개까지 놓을 수 있습니다")
@@ -249,4 +359,4 @@ def act(do: str, key: str = "", id: str = "", type: str = "", zone: str = "", n:
         else:
             raise P.UserError("알 수 없는 동작입니다")
         _write(st, old)
-        return {"game": _view(st, facts), "gained": gained}
+        return {"game": _view(st, facts, base), "gained": gained}

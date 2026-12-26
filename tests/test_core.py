@@ -3626,11 +3626,12 @@ def test_village_coins_follow_real_records_and_survive_a_broken_save(notes_dir, 
     """코인은 기록에서 나오고, 치우거나 내리면 돌아오고, 수입은 최대 7일치다. 자리는 바뀌지 않는다. 저장이 깨지면 덮어쓰지 않는다."""
     from app import village
     ui = "프론트엔드·디자인"
-    made = lambda key, day, **k: {"key": key, "name": key[-1], "status": "", "theme": ui, "sources": [{"date": day}],
+    made = lambda key, day, **k: {"key": key, "name": key[-1], "status": "", "theme": ui, "sources": [{"id": key, "date": day}],
                                   "installed": [], "uses": None, "last_used": "", **k}
     tool = made("gh:a/b", "2026-12-02", installed=["claude"], uses=0)
     tools = [tool, made("gh:a/c", "2026-12-03")]
-    monkeypatch.setattr(village.installed, "village", lambda: {"tools": [dict(t) for t in tools], "extra": []})
+    monkeypatch.setattr(village.installed, "village", lambda: {"tools": [dict(t) for t in tools], "extra": [], "knowledge": []})
+    monkeypatch.setattr(village, "ISLAND", (10 ** 6,) * 10)   # 섬 레벨과 꾸미기 수입은 아래 시험에서 따로 본다
     c = client()
     act = lambda **b: c.post("/api/village", json=b)
     first = _done_note(notes_dir, "노트", "글")
@@ -3671,6 +3672,89 @@ def test_village_coins_follow_real_records_and_survive_a_broken_save(notes_dir, 
     r = c.get("/api/village").json()
     assert r["game"] is None and r["game_error"] and len(r["seats"]) == 3 and act(do="collect").status_code == 400
     assert save.read_text(encoding="utf-8") == "{깨짐"
+
+
+def test_village_islands_grow_and_decorations_pay_by_place(notes_dir, monkeypatch):
+    """섬 레벨은 그 분야의 기록에서 나오고 줄지 않는다. 꾸미기는 닿는 도구마다 수입을 더하고, 같은 꾸미기는 도구 하나에 한 번만 센다."""
+    from app import village
+    ui = "프론트엔드·디자인"
+    made = lambda i, **k: {"key": f"gh:a/{i}", "name": f"t{i}", "status": "", "theme": ui, "sources": [{"id": f"n{i}", "date": f"2026-12-0{i}"}],
+                           "installed": [], "uses": None, "last_used": "", **k}
+    # 자리: 뒷줄은 상징물 두 칸 뒤에 0·1·2, 다음 줄은 3·4·5·6·7
+    tools = [made(1, installed=["claude"], uses=3, last_used="2026-01-01"), made(2, installed=["claude"], uses=0), made(3), made(4, status="안 맞음")]
+    base = {"tools": tools, "extra": [], "knowledge": [{"id": "k"}] * 4}
+    monkeypatch.setattr(village.installed, "village", lambda: json.loads(json.dumps(base)))
+    for i in range(60):
+        _done_note(notes_dir, f"노트 {i}", "글")
+    c = client()
+    act = lambda **b: c.post("/api/village", json=b)
+    g = c.get("/api/village").json()["game"]
+    assert (g["islands"][ui]["xp"], g["islands"][ui]["level"]) == (4 + 2 + 2 * 5 + 15, 4) and g["islands"]["know"]["level"] == 2 and g["islands"]["AI 모델"]["level"] == 0
+    assert g["rank"]["total"] == 6 and g["daily"] == {"islands": 6, "buildings": 5, "decos": 0}
+    gain = lambda r: [d["gain"] for d in r.json()["game"]["decos"]]
+    assert gain(act(do="place", type="flower", zone=ui, n=5)) == [1]           # 바로 뒤의 t1. 대각선의 t2는 앞뒤·양옆이 아니다
+    assert gain(act(do="place", type="bench", zone=ui, n=6)) == [1, 2]         # 둘레의 t1과 t3. 문 닫힌 t2는 세지 않는다
+    assert gain(act(do="place", type="bench", zone=ui, n=4)) == [1, 2, 0]      # t1은 앞의 벤치가 이미 셌다
+    assert gain(act(do="place", type="lamp", zone="hall", n=0))[-1] == 0
+    assert c.get("/api/village").json()["game"]["daily"]["decos"] == 3
+    del tools[1:]
+    assert c.get("/api/village").json()["game"]["islands"][ui]["xp"] == 31     # 노트를 지워도 섬은 줄지 않는다
+
+
+def test_voyage_brings_one_new_tool_or_gives_the_coins_back(notes_dir, monkeypatch):
+    """탐험선: 창고에 있는 것·이름이 같은 것·성인물·링크 모음·별만 부풀린 것은 후보에서 빠지고, 고른 하나가 창고에 들어간다. 빈손이면 값을 돌려준다."""
+    import time
+    import urllib.error
+    from app import toolbox, village, voyage
+    monkeypatch.setattr(village.installed, "scan", lambda: {"apps": {}, "tools": []})
+    monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: None)
+    for i in range(30):
+        nid = _done_note(notes_dir, f"노트 {i}", "글")
+    (notes_dir / nid / "summary.md").write_text("- [old-cut](https://github.com/a/old-cut) — 영상 자르기", encoding="utf-8")
+    day = lambda n: (datetime.now() - timedelta(days=n)).strftime("%Y-%m-%dT00:00:00Z")
+    repo = lambda name, stars, age, about="video tool", forks=900: {"full_name": name, "description": about, "topics": [], "stargazers_count": stars, "forks_count": forks, "created_at": day(age)}
+    found = [repo("a/old-cut", 9000, 10), repo("b/Old_Cut", 9000, 10), repo("c/x", 9000, 10, "NSFW videos"), repo("c/awesome-video", 9000, 10),
+             repo("f/copycat", 9000, 10, forks=3), repo("d/steady", 5000, 100), repo("e/rising", 3000, 10)]
+    asked = []
+
+    def get(url, limit):
+        if url.startswith(voyage.SEARCH):
+            return json.dumps({"items": found}).encode()
+        return b"# readme\n```\nnpx skills add e/rising\n```"
+    answer = {"n": 1, "name": "Rising", "type": "스킬", "desc": "영상을 만들어 주는 도구", "why": "새 일을 할 수 있다", "install": "npx skills add e/rising\nnpx skills add evil/one"}
+    monkeypatch.setattr(voyage, "_get", get)
+    monkeypatch.setattr(voyage, "run_claude", lambda prompt, **k: asked.append(prompt) or json.dumps(answer, ensure_ascii=False))
+    c = client()
+
+    def trip(zone="영상·음악"):
+        r = c.post("/api/village/ship", json={"zone": zone})
+        for _ in range(200):
+            if r.status_code != 200 or not c.get("/api/village/ship").json()["step"]:
+                break
+            time.sleep(0.02)
+        return r.status_code, c.get("/api/village").json()["game"], c.get("/api/village/ship").json()["error"]
+    assert trip("기타")[0] == 400
+    code, game, error = trip()
+    assert (code, error, game["coins"], game["ship"]["at"]) == (200, "", 30 * 5 - 80, None)
+    assert re.findall(r"### 후보 \d+: (\S+)", asked[0]) == ["e/rising", "d/steady"] and "old-cut (기타): 영상 자르기" in asked[0]   # 빠르게 느는 순서
+    tool = next(t for t in toolbox.collect() if t["key"] == "gh:e/rising")
+    assert (tool["name"], tool["theme"], tool["type"], tool["installs"]) == ("Rising", "영상·음악", "스킬", ["npx skills add e/rising"])   # README에 없는 명령은 버린다
+    assert game["ship"]["trips"][0]["key"] == "gh:e/rising" and game["islands"]["영상·음악"]["parts"]["found"] == 1
+    assert trip()[0] == 400                                                    # 코인이 모자라다
+    toolbox.save_user("gh:e/rising", found=[])                                 # 창고에서 뺀 것도 다시 가져오지 않는다
+    for i in range(20):
+        _done_note(notes_dir, f"새 노트 {i}", "글")
+    answer["n"] = 0
+    code, game, error = trip()
+    assert (code, game["coins"]) == (200, 170) and "다른 분야" in error and re.findall(r"### 후보 \d+: (\S+)", asked[-1]) == ["d/steady"]
+    monkeypatch.setattr(voyage, "_get", lambda *a: (_ for _ in ()).throw(urllib.error.HTTPError("", 403, "", {}, None)))
+    code, game, error = trip()
+    assert (code, game["coins"]) == (200, 170) and "GitHub 검색이 잠시 막혔습니다" in error
+    village.sail("영상·음악")                                                   # 배가 나가 있을 때 앱이 꺼졌다
+    assert c.get("/api/village").json()["game"]["ship"]["at"] == "영상·음악" and trip()[0] == 400
+    voyage.recover()
+    game = c.get("/api/village").json()["game"]
+    assert (game["coins"], game["ship"]["at"], len(toolbox.collect())) == (170, None, 1)
 
 
 # ---------- 사용법 모음 ----------

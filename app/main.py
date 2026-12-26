@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import config, export_obsidian, guide, installed, pipeline, toolbox, transfer, usage, village
+from . import config, export_obsidian, guide, installed, pipeline, toolbox, transfer, usage, village, voyage
 
 STATIC = Path(__file__).parent / "static"
 
@@ -29,9 +29,11 @@ STATIC = Path(__file__).parent / "static"
 async def lifespan(_app: FastAPI):
     pipeline.on_idle = guide.on_idle
     pipeline.start_worker()
+    voyage.recover()
     yield
     pipeline.shutdown()   # 실행 중인 agy·claude·ffmpeg를 남기지 않는다
     guide.stop()
+    voyage.stop()
 
 
 app = FastAPI(title="DeepDive Notes", lifespan=lifespan)
@@ -135,6 +137,10 @@ class VillageIn(BaseModel):
     type: str = ""
     zone: str = ""
     n: int | None = None
+
+
+class ShipIn(BaseModel):
+    zone: str
 
 
 class ToolPromptIn(BaseModel):
@@ -484,6 +490,24 @@ def village_get():
 def village_act(body: VillageIn):
     """수입 받기(collect)·건물 올리기(upgrade)·꾸미기 놓기/옮기기/치우기(place·move·remove)·부탁 보상(claim)"""
     return village.act(body.do, key=body.key, id=body.id, type=body.type, zone=body.zone, n=body.n)
+
+
+@app.get("/api/village/ship")
+def ship_get():
+    """탐험선이 무엇을 하는 중인가 {step: 빈 글이면 항구에 있다, error}"""
+    return voyage.state()
+
+
+@app.post("/api/village/ship")
+def ship_sail(body: ShipIn):
+    """탐험선을 보낸다: 코인을 내고, GitHub에서 찾은 새 도구 하나를 Claude가 골라 창고에 넣는다 (뒤에서 돈다)."""
+    return voyage.start(body.zone)
+
+
+@app.delete("/api/village/ship")
+def ship_recall():
+    voyage.stop()
+    return voyage.state()
 
 
 @app.put("/api/toolbox")

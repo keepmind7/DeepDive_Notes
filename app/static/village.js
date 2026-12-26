@@ -9,7 +9,7 @@ const WIDE = 5, DX = 36, DY = 50, LOT = 28;   // 섬 하나에 빈 터 다섯 �
 const RING = 14, GAP = 34, SKEW = 80, CLIFF = 14;   // 섬 둘레, 물길, 한 칸 옆 섬이 뒤로 밀리는 만큼, 섬 높이
 const W = WIDE * DX + RING * 2;
 const HALL = "회관", KNOW = "기타 지식", EXTRA = "노트 밖 도구";
-const ZID = { extra: EXTRA, hall: HALL };   // 서버가 쓰는 이름 → 화면 이름
+const ZID = { extra: EXTRA, hall: HALL, know: KNOW };   // 서버가 쓰는 이름 → 화면 이름
 // 구역: [줄, 칸, 상징물, 바닥색, 줄눈색, 팻말색, 언제 쓰나, 나무]. 줄과 칸은 늘 같다 (도구가 늘어도 섬이 자리를 바꾸지 않는다)
 const ZONES = {
   [KNOW]:             [0, 1, "library",  0xe3c08f, 0xd3ab74, "#74492b", "도구가 없는 노트", "autumn"],
@@ -31,7 +31,7 @@ const ZONES = {
 };
 const BANDS = [["마을", [HALL, KNOW, EXTRA, "기타"]], ["만들기", 1], ["AI", 2], ["연결·생활", 3]];
 const KINDS = { "스킬": ["skill", "AI에게 주는 방법서"], "플러그인": ["plugin", "묶음으로 더하는 기능"], "MCP": ["mcp", "AI를 다른 앱에 잇는 선"], "오픈소스": ["open", "직접 받아 쓰는 프로그램"] };
-const FOOT = { tree: 4, pine: 4, cherry: 4, palm: 4, autumn: 4, bush: 5, rock: 5, lamp: 3, cat: 8, bench: 9, board: 10, windmill: 13, boat: 6 };   // 그림 밑이 자리 가운데보다 내려오는 만큼
+const FOOT = { dock: 26, sail: 26, pier: 24, crate: 9, tree: 4, pine: 4, cherry: 4, palm: 4, autumn: 4, bush: 5, rock: 5, lamp: 3, cat: 8, bench: 9, board: 10, windmill: 13, boat: 6 };   // 그림 밑이 자리 가운데보다 내려오는 만큼
 const ZOOMS = [["전체", 0], ["구역", 2], ["가까이", 3]];
 const won = (n) => Number(n || 0).toLocaleString("ko-KR");
 const cutName = (s, n) => [...s].length > n ? [...s].slice(0, n - 1).join("") + "…" : s;
@@ -43,7 +43,7 @@ const moving = () => !CALM.matches || mem.get("motion") === "on";
 
 let V = null, tools = new Map(), root = null, map, top2d, ui = {};   // 서버 자료, 키 → 도구, 화면 요소들
 let L = null, items = [], T = { x: 0, y: 0, s: 1 };   // 자리, 그릴 것들(뒤에서 앞으로), 지금 카메라
-const st = { kind: "", query: "", unused: false, sel: null, hover: null, deco: null, spot: null, panel: "", undo: null, busy: false };
+const st = { kind: "", query: "", unused: false, sel: null, hover: null, deco: null, spot: null, panel: "", undo: null, busy: false, sail: null };   // sail: 배가 움직이는 모습 {phase: out·sea·back, t0, step, error}
 
 // ═════════ 2. 자리 ═════════
 function readData(v) {
@@ -62,6 +62,18 @@ const ago = (t) => { const d = days(t); return d === 0 ? "오늘" : d === 1 ? "�
 const words = (t) => t.state === "idle" ? "한 번도 안 씀" : t.state === "unknown" ? "사용 기록 없음"
   : t.state === "used" ? (t.uses ? `${t.uses}번 씀 · ${ago(t)}` : "써 봄") : t.status || "설치 안 함";
 const seenIn = (t) => t.notes ? `노트 ${t.notes}개` : "외부에서 찾음";
+const zoneId = (name) => Object.keys(ZID).find((z) => ZID[z] === name) || name;
+const isle = (name) => V.game?.islands?.[zoneId(name)];   // 섬 레벨 {level, xp, from, next, parts}. 회관은 없다
+const rowCol = (name, n) => { const p = n + (name === HALL ? 3 : 2); return [p / WIDE | 0, p % WIDE]; };
+/* 이 자리에 이 꾸미기를 놓으면 수입이 느는 도구들. 규칙은 village.py의 _deco_gain과 같다: 같은 꾸미기는 도구 하나에 한 번만 */
+function reached(type, name, n, skip) {
+  const s = V.game.shop.find((x) => x.type === type), near = (m) => {
+    const [r, c] = rowCol(name, m);
+    return [...tools.values()].filter((t) => { const [z, k] = home(t.key), [a, b] = rowCol(z, k), i = Math.abs(a - r), j = Math.abs(b - c); return z === name && t.state !== "idle" && t.state !== "no" && (t.installed.length || !s.built) && (!s.reach || (Math.max(i, j) === 1 && (s.reach === 8 || !i || !j))); });
+  };
+  const had = new Set(V.game.decos.filter((d) => d.type === type && d.id !== skip && (ZID[d.zone] || d.zone) === name).flatMap((d) => near(d.n)).map((t) => t.key));
+  return near(n).filter((t) => !had.has(t.key));
+}
 const home = (key) => V.seats[key] && [ZID[V.seats[key][0]] || V.seats[key][0], V.seats[key][1]];
 
 /* 섬 자리. 같은 줄의 섬은 깊이가 같고, 가장 많이 찬 섬에 빈 줄 하나를 더한 만큼만 앞으로 자란다 */
@@ -87,7 +99,7 @@ function layout(mode) {
     }
     const cells = [];
     for (let j = 0; j < rows; j++) for (let k = 0; k < WIDE; k++) if (j || k >= skip(name)) cells.push([x + RING + k * DX, y + RING + j * DY]);
-    isl.set(name, { name, zone: Object.keys(ZID).find((z) => ZID[z] === name) || name, x, y, h, rows, cells, land, ground, line, sign, when, tree, busy: Math.max(1, Math.ceil(((last[name] ?? -1) + 1 + skip(name)) / WIDE)), used: new Set() });   // busy: 도구가 선 줄 수. 그 앞은 정원
+    isl.set(name, { name, zone: zoneId(name), lv: isle(name)?.level ?? 5, x, y, h, rows, cells, land, ground, line, sign, when, tree, busy: Math.max(1, Math.ceil(((last[name] ?? -1) + 1 + skip(name)) / WIDE)), used: new Set() });   // busy: 도구가 선 줄 수. 그 앞은 정원
   });
   let u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9;
   for (const s of isl.values()) { u0 = Math.min(u0, s.x - s.y - s.h); u1 = Math.max(u1, s.x + W - s.y); v0 = Math.min(v0, (s.x + s.y) / 2); v1 = Math.max(v1, (s.x + W + s.y + s.h) / 2); }
@@ -123,18 +135,32 @@ function build() {
     if (!s?.cells[d.n]) continue;
     s.used.add(d.n); put("deco/" + d.type, ...mid(s.cells[d.n]), { id: "deco:" + d.id, deco: d, isl: s, n: d.n });
   }
-  // 남은 자리는 정원. 꾸미는 동안에는 빈자리가 보이게 비워 둔다
+  // 회관 앞 부두: 배가 나가 있으면 비어 있고, 아직 열지 않은 상자는 부두 앞에 놓인다
+  if (V.game?.ship) {
+    const s = L.isl.get(HALL), y = s.y + s.h;
+    put("pier", s.x + 30, y + 24, {});
+    if (!st.sail?.phase) put("ship/dock", ...berth(), { id: "ship", isl: s });
+    if (cargo()) put("crate", s.x + 34, y - 14, { id: "crate", isl: s });
+  }
+  // 남은 자리는 정원. 섬 레벨이 오를수록 나무가 는다. 꾸미는 동안에는 빈자리가 보이게 비워 둔다
   for (const s of L.isl.values()) if (!st.deco) s.cells.forEach((c, n) => {
     if (s.used.has(n)) return;
     const r = hash(s.name + n) % 20, [x, y] = mid(c);
-    if (r < 9) put("prop/" + s.tree, x + r - 4, y - 3 + r % 5); else if (r < 13) put("prop/bush", x - 6, y + r - 10); else if (r < 15) put("prop/rock", x + 5, y);
-    if (r > 5 && r < 10) put("prop/bush", x + 12, y + 8);
+    if (r < 9) { if (r % 5 < s.lv) put("prop/" + s.tree, x + r - 4, y - 3 + r % 5); } else if (r < 13) put("prop/bush", x - 6, y + r - 10); else if (r < 15) put("prop/rock", x + 5, y);
+    if (r > 5 && r < 10 && s.lv > 1) put("prop/bush", x + 12, y + 8);
   });
-  if (L.mode === "wide") for (const [col, band] of [[0, 0], [1, 4], [4, 2]]) put("prop/boat", col * (W + GAP) + 80, L.bandY[band] - col * SKEW + 90);
+  if (L.mode === "wide") for (const [col, band] of [[0, 0], ...(V.game?.ship ? [] : [[1, 4]]), [4, 2]]) put("prop/boat", col * (W + GAP) + 80, L.bandY[band] - col * SKEW + 90);
   items.sort((a, b) => a.z - b.z);
 }
 
+/* 배가 묶인 자리와 멀리 나간 자리 (땅 위 좌표) */
+const berth = (far = 0) => { const s = L.isl.get(HALL); return [s.x + 132 - far * 100, s.y + s.h + 48 + far * 124]; };
+/* 아직 열어 보지 않은 상자(마지막으로 가져온 도구) */
+const cargo = () => { const t = V.game?.ship?.trips[0]; return t && !st.sail?.phase && mem.get("trip") !== t.key ? t : null; };
+
 // ═════════ 3. 땅 ═════════
+// 섬 둘레: 나무(0~2레벨) → 돌(3~5) → 흰 대리석과 푸른 띠(6~8) → 금테(9~10)
+const EDGES = [[0xf0c48a, 0xa9713f, 0x8f5a30, 0xd29a5f], [0xfffaf0, 0xcdc3b8, 0xd5ccc1, 0xf0e9de], [0xffffff, 0xb9d3e6, 0x6fa7cf, 0xf4fbff], [0xfff6c4, 0xe0a92c, 0xc98a14, 0xffd95a]];
 const mix = (a, b, t) => { const f = (s) => Math.round((a >> s & 255) * (1 - t) + (b >> s & 255) * t) << s; return f(16) | f(8) | f(0); };
 const night = (c) => (Math.round((c >> 16) * .47 + 10) << 16) | (Math.round((c >> 8 & 255) * .51 + 14) << 8) | Math.round((c & 255) * .64 + 36);
 /* 섬 바닥과 돌 가장자리, 다리를 한 점씩 찍는다. 자리가 바뀔 때만 다시 그린다 */
@@ -162,9 +188,10 @@ function ground() {
   }
   for (const s of all) {
     const yard = RING + s.busy * DY - 6;   // 여기부터 정원
+    const [rim, seamed, inner, stone] = EDGES[s.lv < 3 ? 0 : s.lv < 6 ? 1 : s.lv < 9 ? 2 : 3];
     slab(s.x, s.y, W, s.h, (x, y) => {
       const e = Math.min(x, y, W - 1 - x, s.h - 1 - y), along = Math.min(y, s.h - 1 - y) === e ? x : y;
-      if (e < 5) return e === 0 ? 0xfffaf0 : along % 13 === 0 ? 0xcdc3b8 : e === 4 ? 0xd5ccc1 : 0xf0e9de;   // 돌 가장자리
+      if (e < 5) return e === 0 ? rim : along % 13 === 0 ? seamed : e === 4 ? inner : stone;   // 가장자리
       if (e === 5) return mix(s.line, 0x3a2b50, .22);
       const r = (y - RING) % DY;
       if (y >= yard) {   // 정원: 풀포기와 작은 꽃
@@ -223,7 +250,8 @@ function compose() {
   const diamond = (u, v, r) => { g.beginPath(); g.moveTo(u, v - r / 2); g.lineTo(u + r, v); g.lineTo(u, v + r / 2); g.lineTo(u - r, v); g.fill(); };
   for (const it of items) {   // 그림자, 건물 밑 마당
     if (it.built) { g.fillStyle = DARK.matches ? "#4b4a5c" : "#efe2c6"; diamond(it.u, it.v, 34); }
-    if (!/^lot|boat/.test(it.spr)) { g.fillStyle = "rgb(40 24 60 / .2)"; diamond(it.u + 5, it.v + 1, Math.min(44, it.w * .52)); }
+    if (/^ship/.test(it.spr)) { g.fillStyle = "rgb(255 255 255 / .4)"; g.beginPath(); g.ellipse(it.u + 2, it.v + 4, 46, 17, -.3, 0, 7); g.fill(); }
+    else if (!/^lot|boat|pier/.test(it.spr)) { g.fillStyle = "rgb(40 24 60 / .2)"; diamond(it.u + 5, it.v + 1, Math.min(44, it.w * .52)); }
   }
   if (DARK.matches) {   // 밤: 불 켜진 곳 둘레가 은은하게 밝다
     g.globalCompositeOperation = "lighter";
@@ -237,7 +265,7 @@ function redraw(newSeats) {
   if (newSeats || !L) {
     L = layout(PHONE.matches ? "phone" : "wide");
     ui.signs.replaceChildren(...[...L.isl.values()].map((s) => {
-      const n = s.name === KNOW ? V.knowledge.length : s.name === HALL ? "" : [...tools.values()].filter((t) => t.zone === s.name).length;
+      const i = isle(s.name), n = i ? `<b>Lv.${i.level}</b>` : s.name === KNOW ? V.knowledge.length : s.name === HALL ? "" : [...tools.values()].filter((t) => t.zone === s.name).length;
       const name = s.name === HALL && V.game ? `${HALL} · ${V.game.rank.name}` : s.name.length > 7 ? s.name.replace("·", "·<br>") : s.name;
       s.el = Object.assign(document.createElement("button"), { className: "v-sign", tabIndex: -1, innerHTML: `${name} ${n}<small>${s.when}</small>` });
       s.el.dataset.sign = s.name; s.el.style.setProperty("--c", s.sign);
@@ -305,7 +333,7 @@ const itemOf = (id) => items.find((it) => it.id === id);
 // ═════════ 6. 위에 뜨는 글자와 움직임 ═════════
 /* 구역 팻말: 제 섬 앞 모서리에 건다. 다른 섬의 상징물·건물을 덮는 자리는 고르지 않는다 */
 function placeSigns() {
-  const s = cam.s, far = s < 1.5, marked = new Set(st.unused ? pins().map((t) => t.key) : V.idle);   // 위에 핀이나 느낌표가 뜨는 것
+  const s = cam.s, far = s < 1.5, marked = new Set([...(st.unused ? pins().map((t) => t.key) : V.idle), "crate"]);   // 위에 핀이나 느낌표, 단추가 뜨는 것
   for (const i of L.isl.values()) {
     const el = i.el; if (!el) continue;
     el.classList.toggle("far", far);
@@ -345,23 +373,29 @@ function paintTop() {
   const seen = (it) => X(it.x + it.w) > -60 && X(it.x) < w + 60 && Y(it.y + it.h) > -20 && Y(it.y) < h + 40;
   const only = st.deco ? null : picked();
   if (!only) alive(g, now);
+  sailing(g, now);
   const ring = (u, v, color, fill, front) => {   // front: 건물을 가로지르지 않게 앞쪽 두 변만
     const a = 31 * T.s, b = a / 2; g.beginPath(); g.moveTo(X(u) + a, Y(v)); g.lineTo(X(u), Y(v) + b); g.lineTo(X(u) - a, Y(v)); if (!front) { g.lineTo(X(u), Y(v) - b); g.closePath(); }
     if (fill) { g.fillStyle = fill; g.fill(); } g.lineWidth = 3; g.lineJoin = "round"; g.strokeStyle = color; g.stroke();
   };
-  // 꾸미는 동안: 놓을 수 있는 자리
+  // 꾸미는 동안: 놓을 수 있는 자리와 거기 놓으면 느는 하루 수입
+  const gains = [];
   if (st.deco) for (const s of L.isl.values()) if (s.name !== KNOW) s.cells.forEach((c, n) => {
     if (s.used.has(n)) return;
     const [u, v] = at(...mid(c)), me = st.spot?.isl === s && st.spot.n === n;
     if (X(u) < -80 || X(u) > w + 80 || Y(v) < -50 || Y(v) > h + 50) return;
     ring(u, v, me ? css.accent : "rgb(255 255 255 / .95)", me ? "rgb(255 255 255 / .85)" : "rgb(255 255 255 / .5)");
+    const type = st.deco.type || V.game.decos.find((d) => d.id === st.deco.move)?.type, hit = type && V.game.shop[0].bonus ? reached(type, s.name, n, st.deco.move) : [];
+    if (me) for (const t of hit) { const it = itemOf(t.key); if (it) ring(it.u, it.v, "#ffcf3f", "", true); }
+    if (hit.length) gains.push([X(u), Y(v), hit.length * V.game.shop.find((x) => x.type === type).bonus, me]);
     if (me && st.deco.type) { const spr = "deco/" + st.deco.type, a = window.VILLAGE_ATLAS[spr]; g.imageSmoothingEnabled = false; g.globalAlpha = .85; g.drawImage(skin(), ...a, X(u - a[2] / 2), Y(v + (FOOT[st.deco.type] ?? a[2] / 4) - a[3]), a[2] * T.s, a[3] * T.s); g.globalAlpha = 1; }
   });
-  for (const id of new Set([st.sel, st.hover])) { const it = id && itemOf(id); if (it && !it.id.startsWith("zone") && !st.deco) ring(it.u, it.v + (it.built ? 3 : 0), id === st.sel ? css.accent : "#fff", "", !it.spr.startsWith("lot/")); }
+  for (const [x, y, n, me] of gains) { g.font = `800 ${me ? 16 : 13}px ${css.font}`; g.textAlign = "center"; g.textBaseline = "middle"; g.lineWidth = 4; g.lineJoin = "round"; g.strokeStyle = "#5a3a00"; g.strokeText("+" + n, x, y); g.fillStyle = "#ffd95a"; g.fillText("+" + n, x, y); }
+  for (const id of new Set([st.sel, st.hover])) { const it = id && itemOf(id); if (it && !/^(zone|ship|crate)/.test(it.id) && !st.deco) ring(it.u, it.v + (it.built ? 3 : 0), id === st.sel ? css.accent : "#fff", "", !it.spr.startsWith("lot/")); }
   // 이름과 상태. 겹치면 앞선 것만: 팻말 → 안 써 본 건물 → 쓰는 건물 → 써 볼 것 → 나머지
   const taken = [...L.isl.values()].filter((i) => i.el).map((i) => { const m = new DOMMatrixReadOnly(i.el.style.transform); return [m.e, m.f, m.e + i.sw, m.f + i.sh]; });
   if (!st.unused) for (const i of items) if (i.tool?.state === "idle") taken.push([X(i.x + 6), Y(i.y + 8), X(i.x + i.w - 6), Y(i.y + i.h - 8)]);
-  const bodies = items.filter((i) => i.built || /^(zone|hall)/.test(i.id)).map((i) => Object.assign([X(i.x + 6), Y(i.y + 8), X(i.x + i.w - 6), Y(i.y + i.h - 8)], { it: i }));
+  const bodies = items.filter((i) => i.built || /^(zone|hall|ship)/.test(i.id)).map((i) => Object.assign([X(i.x + 6), Y(i.y + 8), X(i.x + i.w - 6), Y(i.y + i.h - 8)], { it: i }));
   const hits = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
   const free = (a, me) => !taken.some((b) => hits(a, b)) && !(me && bodies.some((b) => b.it !== me && hits(a, b)));
   const pill = (x, y, lines, force, tone, me) => {   // me: 이 건물 말고 다른 건물·상징물을 덮지 않을 때만   // 가운데 위가 (x, y)
@@ -392,12 +426,15 @@ function paintTop() {
   if (hall && seen(hall) && !st.deco) {   // 받을 코인은 회관 위에 한 곳만
     const x = X(hall.u), y = Y(hall.y) - 34 + bob; if (pill(x, y, [`+${won(inc)} 코인 받기`], true, true)) st.bubble = taken.at(-1);
   }
+  const box = !st.deco && itemOf("crate");
+  st.box = box && seen(box) && pill(X(box.u), Y(box.y) - 26 - bob, ["상자 열기"], true, true) || null;
+  if (st.sail?.phase && st.sail.at && !st.deco) { const [x, y] = st.sail.at; pill(X(x), Y(y) - 108 * T.s, [st.sail.phase === "back" ? "돌아오는 중" : "탐험하는 중"], true); }
   for (const it of list) {
     const me = it.id === st.sel || it.id === st.hover, t = it.tool;
     if (!me && only && !only.has(it.id)) continue;
     const below = Y(it.v) + 9 * T.s + 2, over = (n) => Y(it.y) - n * 17 - 7;   // 땅 위 것은 제 자리 안에, 건물은 지붕 위에
     if (!t) {
-      if (me || middle) { const name = it.id === "hall" ? (me ? HALL : "") : it.id === "board" ? "부탁" : it.n !== undefined && it.isl.name === KNOW ? `노트 ${it.n * 10 + 1}–${Math.min(V.knowledge.length, it.n * 10 + 10)}` : it.deco && me ? shopName(it.deco.type) : ""; if (name) pill(X(it.u), below, [name], me); }
+      if (me || middle) { const name = it.id === "hall" ? (me ? HALL : "") : it.id === "board" ? "부탁" : it.id === "ship" ? "탐험선" : it.n !== undefined && it.isl.name === KNOW ? `노트 ${it.n * 10 + 1}–${Math.min(V.knowledge.length, it.n * 10 + 10)}` : it.deco && me ? shopName(it.deco.type) : ""; if (name) pill(X(it.u), below, [name], me); }
       continue;
     }
     const lines = [cutName(t.name, me ? 40 : near ? 20 : 14)], more = t.state === "lot" ? t.status || seenIn(t) : words(t);
@@ -413,6 +450,19 @@ function paintTop() {
       const x = X(it.u + 17), y = Y(it.v - 17); if (!free([x - 6, y - 7, x + 6, y + 7])) continue; g.font = `800 13px ${css.font}`; g.textAlign = "center"; g.textBaseline = "middle"; g.lineWidth = 4; g.lineJoin = "round"; g.strokeStyle = "#4a2a16"; g.strokeText(t.notes, x, y); g.fillStyle = "#fff"; g.fillText(t.notes, x, y);
     }
   }
+}
+/* 바다에 나간 배. 나갈 때는 뱃머리 쪽으로, 돌아올 때는 뒤집어서 */
+function sailing(g, now) {
+  const s = st.sail; if (!s?.phase) return;
+  const k = moving() ? Math.min(1, (now - s.t0) / 2600) : 1, e = k * k * (3 - 2 * k), far = s.phase === "sea" ? 1 : s.phase === "out" ? e : 1 - e;
+  if (s.phase === "out" && k === 1) s.phase = "sea";
+  if (s.phase === "back" && k === 1) { st.sail = { ...s, phase: "" }; setTimeout(landed); }
+  const time = moving() ? now / 1000 : 0, [u, v0] = at(...berth(far)), v = v0 + Math.sin(time * 1.7) * 1.5, a = window.VILLAGE_ATLAS["ship/sail"], back = s.phase === "back", x = u - a[2] / 2, y = v + FOOT.sail - a[3];
+  s.at = [u, v]; s.hit = [T.x + x * T.s, T.y + y * T.s, T.x + (x + a[2]) * T.s, T.y + (y + a[3]) * T.s];
+  g.save(); g.translate(T.x, T.y); g.scale(T.s, T.s); g.imageSmoothingEnabled = T.s < 1;
+  g.fillStyle = "rgb(255 255 255 / .45)"; g.beginPath(); g.ellipse(u + 2, v + 4, 46 + Math.sin(time * 3) * 2, 17, back ? .3 : -.3, 0, 7); g.fill();
+  if (back) { g.translate(u * 2, 0); g.scale(-1, 1); }
+  g.drawImage(skin(), ...a, Math.round(x), y, a[2], a[3]); g.restore();
 }
 /* 최근 쓴 건물의 연기와 주민, 회관 앞을 걷는 주민. 앞에 선 그림에 가려지게 그 부분만 다시 그린다 */
 function alive(g, now) {
@@ -455,7 +505,49 @@ const top = (title, sub = "", face = "") => `<header class="v-ph">${face}<div><h
 const row = (t) => `<button class="v-row" data-tool="${esc(t.key)}">${roofOf(t.kind)}<span>${esc(t.name)}</span><small class="${t.state === "idle" ? "v-idle" : ""}">${esc(t.state === "lot" ? t.status || seenIn(t) : words(t))}</small></button>`;
 const copyRow = (text, talk) => `<div class="v-copy"><code class="${talk ? "talk" : ""}">${esc(text)}</code><button class="btn line sm" data-copy="${esc(text)}">${ico("copy")}복사</button></div>`;
 
+const REACH = { 4: "앞뒤·양옆", 8: "둘레", 0: "섬 전체" };
+const effect = (s) => s.bonus ? `${REACH[s.reach]} ${s.built ? "건물" : "도구"}마다 하루 +${s.bonus}` : "";
+const PARTS = [["notes", "노트", "개"], ["found", "밖에서 찾은 도구", "개"], ["decided", "정한 도구 (써 볼 것·안 맞음 등)", "개"], ["built", "설치한 도구", "개"], ["tried", "써 본 도구", "개"]];
+/* 섬 레벨 한 덩어리: 지금 레벨, 다음까지, 무엇으로 자랐나 */
+const growth = (name) => {
+  const i = isle(name); if (!i) return "";
+  const each = V.game.xp_each, know = name === KNOW, parts = PARTS.filter(([k]) => know ? k === "notes" : name === EXTRA ? k === "built" || k === "tried" : true);
+  return `<h3>섬 ${i.level}레벨</h3><p class="v-note">날마다 ${i.level}코인이 모입니다.${i.next ? ` 다음 레벨까지 ${i.next - i.xp}점 남았습니다.` : " 가장 높은 레벨입니다."}</p>
+    ${i.next ? `<div class="bar" role="img" aria-label="다음 레벨까지 ${i.next - i.from}점 중 ${i.xp - i.from}점"><i style="width:${Math.max(0, (i.xp - i.from) / (i.next - i.from) * 100)}%"></i></div>` : ""}
+    <table class="v-sum">${parts.map(([k, n, u]) => `<tr><td>${n}</td><td class="num">${won(i.parts[k])}${u} × ${each[k]}</td><td class="num">${won(i.parts[k] * each[k])}점</td></tr>`).join("")}</table>`;
+};
+/* 탐험선이 가져온 도구 하나 */
+const haul = (trip) => {
+  const t = tools.get(trip.key); if (!t) return "";
+  const mark = (s) => `<button class="chip" data-status="${s}" data-key="${esc(t.key)}" aria-pressed="${t.status === s}">${s}</button>`;
+  return `<div class="v-haul">${pic("crate")}<div><b>${esc(t.name)}</b><small>${kindName(t)} · ${esc(t.zone)}</small></div></div>
+    <p class="v-desc">${esc(t.desc)}</p>${trip.why ? `<p class="v-note">${esc(trip.why)}</p>` : ""}
+    <p class="v-note num">GitHub 별 ${won(trip.stars)}개 · 하루 평균 ${won(trip.per_day)}개씩 늘어남 · ${esc((trip.made || "").slice(0, 7).replace("-", "년 "))}월 시작</p>
+    <p class="v-note">새로 나온 도구라 안전한지는 확인하지 못했습니다. 설치하기 전에 GitHub에서 만든 사람과 내용을 살펴보세요.</p>
+    <div class="v-marks">${mark("써 볼 것")}${mark("안 맞음")}<button class="btn line sm" data-tool="${esc(t.key)}">설치 방법 보기</button></div>`;
+};
+
 const PANELS = {
+  zone() {
+    const name = st.arg, mine = [...tools.values()].filter((t) => t.zone === name).sort((a, b) => home(a.key)[1] - home(b.key)[1]), ship = V.game?.ship;
+    return top(esc(name), `<p class="v-sub">${ZONES[name][6]}</p>`) + `<div class="v-body">${growth(name)}
+      ${ship && !ship.at && SAIL().includes(name) ? `<div class="v-marks"><button class="btn line" data-harbor="${esc(name)}">이쪽으로 탐험선 보내기</button></div>` : ""}
+      <h3>도구 ${mine.length}개</h3>${mine.map(row).join("") || `<p class="v-note">아직 도구가 없습니다.</p>`}</div>`;
+  },
+  ship() {
+    const s = V.game.ship, last = s.trips[0], old = s.trips.slice(1).filter((t) => tools.has(t.key)), short = s.price - V.game.coins;
+    if (s.at || st.sail?.phase) return top("탐험선") + `<div class="v-body"><p class="v-state">${pic("ship/sail")}</p>${s.at ? `<p class="v-desc"><b>${esc(s.at)}</b> 분야를 탐험하고 있습니다.</p><p class="v-note" role="status">${esc(st.sail?.step || "떠나는 중")}</p>
+      <div class="v-marks"><button class="btn line" data-do="recall">불러들이고 ${s.price}코인 돌려받기</button></div>` : `<p class="v-desc">항구로 돌아오고 있습니다.</p>`}</div>`;
+    if (last) mem.set("trip", last.key);
+    const to = st.port ||= last?.zone || SAIL()[0];
+    return top("탐험선", `<p class="v-sub num">${won(V.game.coins)}코인</p>`) + `<div class="v-body">
+      ${st.sail?.error ? `<p class="v-fail">${ico("warn")}${esc(st.sail.error)}. ${s.price}코인은 돌려받았습니다.</p>` : ""}
+      ${last && tools.has(last.key) ? `<h3>${last.date === today() ? "오늘" : esc(last.date.slice(5).replace("-", "."))} 가져온 도구</h3>${haul(last)}` : ""}
+      <h3>어느 분야를 찾아볼까요?</h3><p class="v-note">GitHub에서 요즘 빠르게 뜨는 도구를 찾아, 창고에 없는 것 하나를 골라 넣습니다. 고를 때 Claude 사용량을 조금 씁니다.</p>
+      <div class="v-ports" role="radiogroup" aria-label="탐험할 곳">${SAIL().map((z) => `<button role="radio" data-port="${esc(z)}" aria-checked="${z === to}">${swatch(z)}${esc(z)}</button>`).join("")}</div>
+      <button class="btn main v-go" data-do="sail" ${short > 0 ? "disabled" : ""}>${s.price}코인으로 보내기</button>${short > 0 ? `<p class="v-note">${won(short)}코인이 모자랍니다. 날마다 ${won(Object.values(V.game.daily).reduce((a, b) => a + b))}코인이 모입니다.</p>` : ""}
+      ${old.length ? `<h3>그동안 가져온 도구</h3>${old.map((t) => row(tools.get(t.key))).join("")}` : ""}</div>`;
+  },
   list() {
     const q = st.query.trim(), only = picked(), notes = q && !st.kind ? V.knowledge.filter((n) => n.title.toLowerCase().includes(q.toLowerCase())) : [];
     let body;
@@ -499,20 +591,21 @@ const PANELS = {
   hall() {
     const g = V.game, r = g?.rank, built = [...tools.values()].filter((t) => t.installed.length).length;
     if (!g) return top(HALL) + `<div class="v-body"><p class="v-note">${esc(V.game_error)}</p></div>`;
-    const lines = [["정리한 노트", g.earned.notes], ["설치한 도구", g.earned.built], ["처음 써 본 도구", g.earned.tried], ["사용 횟수", g.earned.uses]];
+    const total = r.total ?? r.tried, d = g.daily, lines = [["정리한 노트", g.earned.notes], ["설치한 도구", g.earned.built], ["처음 써 본 도구", g.earned.tried], ["사용 횟수", g.earned.uses]];
     return top(`${HALL} · ${esc(r.name)}`) + `<div class="v-body"><p class="v-desc">모은 도구 ${V.tools.length}개, 지은 집 ${built}채, 써 본 도구 ${r.tried}개.</p>
-      ${r.next ? `<div class="bar" role="img" aria-label="${r.next}개 중 ${r.tried}개"><i style="width:${Math.round(r.tried / r.next * 100)}%"></i></div><p class="v-note">도구 ${r.next - r.tried}개를 더 써 보면 ‘${esc(r.next_name)}’ 등급이 됩니다.</p>` : ""}
+      ${r.next ? `<div class="bar" role="img" aria-label="${r.next} 중 ${total}"><i style="width:${Math.round((total - r.need) / (r.next - r.need) * 100)}%"></i></div><p class="v-note">섬 레벨을 모두 더하면 ${total}입니다. ${r.next}부터 ‘${esc(r.next_name)}’ 등급입니다.</p>` : ""}
       ${g.income ? `<button class="btn main" data-do="collect">그동안 모인 ${won(g.income)}코인 받기</button>` : ""}
-      <h3>코인이 모인 곳</h3><table class="v-sum">${lines.map(([n, e]) => `<tr><td>${n}</td><td class="num">${won(e.count)} × ${e.each}</td><td class="num">${won(e.count * e.each)}</td></tr>`).join("")}</table>
-      <p class="v-note">써 본 건물에는 날마다 코인이 모입니다. 건물을 올리면 더 많이 모이고, 최근 14일 안에 쓴 도구는 두 배입니다.</p></div>`;
+      ${d ? `<h3>날마다 모이는 코인 ${won(d.islands + d.buildings + d.decos)}</h3><table class="v-sum">${[["섬 레벨", d.islands], ["써 본 건물", d.buildings], ["꾸미기", d.decos]].map(([n, v]) => `<tr><td>${n}</td><td class="num">${won(v)}</td></tr>`).join("")}</table>
+      <p class="v-note">건물을 올리거나 도구 옆에 꾸미기를 놓으면 더 모입니다. 최근 14일 안에 쓴 도구의 건물은 두 배입니다. 7일치까지 쌓입니다.</p>` : ""}
+      <h3>코인이 모인 곳</h3><table class="v-sum">${lines.map(([n, e]) => `<tr><td>${n}</td><td class="num">${won(e.count)} × ${e.each}</td><td class="num">${won(e.count * e.each)}</td></tr>`).join("")}</table></div>`;
   },
   quests: () => top("부탁") + `<div class="v-body">${(V.game?.quests || []).map((q) => `<div class="v-quest"><p>${esc(q.text)}</p><div class="bar" role="img" aria-label="${q.goal}개 중 ${q.now}개"><i style="width:${q.now / q.goal * 100}%"></i></div>
       <div class="v-marks"><span class="v-note">${q.now} / ${q.goal}</span>${q.now >= q.goal ? `<button class="btn main sm" data-claim="${esc(q.id)}">${q.reward}코인 받기</button>` : `<span class="v-note">끝내면 ${q.reward}코인</span>${q.key ? `<button class="btn line sm" data-tool="${esc(q.key)}">보러 가기</button>` : ""}`}</div></div>`).join("")}</div>`,
-  library: () => top(`${KNOW} ${V.knowledge.length}개`, `<p class="v-sub">도구가 나오지 않는 노트입니다</p>`) + `<div class="v-body">${V.knowledge.map((n, i) => (i % 10 ? "" : `<h3 id="v-shelf-${i / 10}">책꽂이 ${i / 10 + 1}</h3>`) + noteRow(n)).join("")}</div>`,
-  deco: () => top("꾸미기", `<p class="v-sub num">${ico("tag", "s")}${won(V.game.coins)}코인</p>`) + `<div class="v-body v-shop" role="group" aria-label="놓을 것 고르기">${V.game.shop.map((s) => `<button data-buy="${s.type}" aria-pressed="${st.deco?.type === s.type}" ${!s.open || s.price > V.game.coins ? "disabled" : ""}>${pic("deco/" + s.type)}<b>${esc(s.name)}</b><small class="num">${s.open ? `${s.price}코인` : `‘${esc(s.rank_name)}’부터`}</small></button>`).join("")}</div>`,
+  library: () => top(`${KNOW} ${V.knowledge.length}개`, `<p class="v-sub">도구가 나오지 않는 노트입니다</p>`) + `<div class="v-body">${growth(KNOW)}${V.knowledge.map((n, i) => (i % 10 ? "" : `<h3 id="v-shelf-${i / 10}">책꽂이 ${i / 10 + 1}</h3>`) + noteRow(n)).join("")}</div>`,
+  deco: () => top("꾸미기", `<p class="v-sub num">${ico("tag", "s")}${won(V.game.coins)}코인</p>${V.game.daily ? `<p class="v-note">도구 옆에 놓으면 날마다 모이는 코인이 늘어납니다. 같은 꾸미기는 도구 하나에 한 번만 셉니다.</p>` : ""}`) + `<div class="v-body v-shop" role="group" aria-label="놓을 것 고르기">${V.game.shop.map((s) => `<button data-buy="${s.type}" aria-pressed="${st.deco?.type === s.type}" ${!s.open || s.price > V.game.coins ? "disabled" : ""}>${pic("deco/" + s.type)}<b>${esc(s.name)}</b><small class="num">${s.open ? `${s.price}코인` : `‘${esc(s.rank_name)}’부터`}</small><small>${effect(s)}</small></button>`).join("")}</div>`,
   thing() {
     const d = V.game.decos.find((d) => d.id === st.arg), s = V.game.shop.find((s) => s.type === d.type);
-    return top(esc(s.name)) + `<div class="v-body"><p class="v-state">${pic("deco/" + d.type)}</p><div class="v-marks"><button class="btn line" data-do="move">옮기기</button><button class="btn line" data-do="remove">치우고 ${s.price}코인 돌려받기</button></div></div>`;
+    return top(esc(s.name)) + `<div class="v-body"><p class="v-state">${pic("deco/" + d.type)}${s.bonus ? `<b>하루 +${d.gain}코인</b>` : ""}</p>${s.bonus ? `<p class="v-note">${effect(s)}. 같은 꾸미기는 도구 하나에 한 번만 셉니다.</p>` : ""}<div class="v-marks"><button class="btn line" data-do="move">옮기기</button><button class="btn line" data-do="remove">치우고 ${s.price}코인 돌려받기</button></div></div>`;
   },
 };
 const noteRow = (n) => `<button class="v-row v-n" data-note="${esc(n.id)}">${ico({ video: "video", article: "article", text: "text" }[n.kind] || "note")}<span>${esc(n.title)}</span><small class="num">${esc((n.date || "").slice(5).replace("-", "."))}</small></button>`;
@@ -522,7 +615,7 @@ function show(name, arg, focus) {
   st.panel = name; st.arg = arg;
   if (name !== "tool") st.sel = null;
   if (st.deco && name !== "deco") endDeco(true);
-  const whole = Math.abs(cam.s - fit()) < .01;   // 전체를 보던 중이면 판이 열려도 전체가 보이게
+  const whole = Math.abs(cam.s - fit()) < .01, box = name === "ship" && cargo();   // 전체를 보던 중이면 판이 열려도 전체가 보이게
   p.hidden = false; p.className = "v-panel p-" + name;
   p.innerHTML = PANELS[name]();
   if (name === "list" && PHONE.matches) p.querySelector(".v-find").append(ui.find);
@@ -530,6 +623,7 @@ function show(name, arg, focus) {
   if (name === "library" && arg !== undefined && !same) p.querySelector("#v-shelf-" + arg)?.scrollIntoView();
   if (focus) p.querySelector("h2").focus({ preventScroll: true });
   root.classList.add("paneled"); hud();
+  if (box) redraw();   // 상자를 열었다
   if (whole) goAll(); else view();
 }
 function hide(back = true) {
@@ -557,7 +651,7 @@ function hud() {
     + (g ? `<button class="btn v-coin num" data-show="hall" title="회관: 코인이 모인 곳과 마을 등급"><i></i>${won(g.coins)}</button>${g.income ? `<button class="btn main sm" data-do="collect">+${won(g.income)} 받기</button>` : ""}`
        : `<button class="btn line v-bad" data-show="hall">${ico("warn")}마을 저장을 읽지 못했습니다</button>`)
     + `<button class="btn line" data-do="unused" aria-pressed="${st.unused}">안 써 본 것</button>`
-    + (g ? `<button class="btn line" data-show="quests" aria-pressed="${st.panel === "quests"}">부탁${q ? `<b class="v-dot num">${q}</b>` : ""}</button><button class="btn line" data-do="deco" aria-pressed="${!!st.deco}">꾸미기</button>` : "");
+    + (g ? `<button class="btn line" data-show="quests" aria-pressed="${st.panel === "quests"}">부탁${q ? `<b class="v-dot num">${q}</b>` : ""}</button><button class="btn line" data-do="deco" aria-pressed="${!!st.deco}">꾸미기</button>${g.ship ? `<button class="btn line" data-show="ship" aria-pressed="${st.panel === "ship"}">탐험선${cargo() ? `<b class="v-dot">!</b>` : g.ship.at ? `<b class="v-dot">…</b>` : ""}</button>` : ""}` : "");
   ui.kinds.innerHTML = Object.entries(KINDS).map(([name, [k, tip]]) => `<button class="chip" data-kind="${k}" aria-pressed="${st.kind === k}" title="${tip}">${roofOf(k)}${name}</button>`).join("");
   ui.bar.hidden = true;
   if (st.deco) {
@@ -567,13 +661,13 @@ function hud() {
   } else if (!st.panel) hint();
 }
 const bar = (html) => { ui.bar.innerHTML = html; ui.bar.hidden = false; };
-/* 첫 방문: 짧은 한마디씩 네 번. 닫으면 다시 나오지 않는다 */
+/* 첫 방문: 짧은 한마디씩 다섯 번. 닫으면 다시 나오지 않는다 */
 function hint() {
   const n = Number(mem.get("hint") || 0), first = [...tools.values()].find((t) => t.state === "idle");
-  if (!V.game || n > 3) return;
+  if (!V.game || n > (V.game.ship ? 4 : 3)) return;
   if (n === 1 && !first) { mem.set("hint", 2); return hint(); }
   const [text, name, act] = [["건물은 설치한 도구, 빈 터는 아직 설치하지 않은 도구예요", "다음", "h0"], [`느낌표가 뜬 ${esc(cutName(first?.name || "", 20))}: 설치하고 한 번도 안 썼어요`, "보러 가기", "h1"],
-    [`지금까지 ${won(V.game.coins)}코인 모았어요`, "어떻게 모였나", "h2"], ["모은 코인으로 마을을 꾸며 보세요", "꾸미기", "h3"]][n];
+    [`지금까지 ${won(V.game.coins)}코인 모았어요`, "어떻게 모였나", "h2"], ["모은 코인으로 마을을 꾸며 보세요", "꾸미기", "h3"], ["탐험선을 보내면 요즘 뜨는 새 도구를 찾아 와요", "탐험선", "h4"]][n];
   bar(`<span>${text}</span><button class="btn main sm" data-do="${act}">${name}</button><button class="btn sm" data-do="hintoff" aria-label="도움말 닫기">${ico("x")}</button>`);
 }
 
@@ -582,6 +676,37 @@ async function load(first) {
   const v = await api("/api/village");
   if (!root?.isConnected) return;
   readData(v); if (!first) { refresh(true); news(); }
+}
+const today = () => new Date().toLocaleDateString("sv");
+const SAIL = () => V.themes.slice(0, -1);   // '기타'로는 보내지 않는다
+/* 탐험선: 값과 창고에 넣는 일은 서버가 하고, 여기서는 나가 있는 동안 어디까지 했는지 물어본다 */
+let lookout = 0;
+function watchShip() {
+  clearInterval(lookout);
+  lookout = setInterval(async () => {
+    let s; try { s = await api("/api/village/ship"); } catch { return; }   // 앱이 꺼졌으면 다시 켤 때까지 기다린다
+    if (!root?.isConnected || !st.sail) return clearInterval(lookout);
+    if (s.step) { if (s.step !== st.sail.step) { st.sail.step = s.step; if (st.panel === "ship") show("ship"); } return; }
+    clearInterval(lookout);
+    const had = V.game.ship.trips[0]?.key;
+    st.sail = { ...st.sail, phase: "back", t0: performance.now(), error: s.error };
+    try { await load(); } catch (e) { return fail("마을을 다시 읽지 못했습니다")(e); }
+    const got = V.game?.ship.trips[0];
+    if (got && got.key !== had) st.panel === "ship" ? say(`탐험선이 ${got.name} 도구를 가져왔습니다`) : toast({ kind: "ok", title: "탐험선이 새 도구를 가져왔습니다", body: got.name, actions: [{ label: "상자 열기", fn: () => { if (!root) return openVillage(); landed(); show("ship", undefined, true); } }] });
+    else if (s.error) toast({ kind: "err", title: "탐험선이 빈손으로 돌아왔습니다", body: s.error });
+  }, 1200);
+}
+/* 항구에 닿았다: 가져온 상자를 보여 준다 */
+const landed = () => { if (!root || !st.sail) return; st.sail.phase = ""; redraw(); hud(); if (st.panel === "ship") show("ship"); };
+async function sail() {
+  if (st.busy) return;
+  st.busy = true;
+  try {
+    const r = await api("/api/village/ship", { method: "POST", body: JSON.stringify({ zone: st.port }) });
+    if (!root?.isConnected) return;
+    V.game = r.game; st.undo = null; st.sail = { phase: "out", t0: performance.now(), step: "", error: "" };
+    refresh(); goItem(itemOf("hall"), 1); watchShip();
+  } catch (e) { fail("보내지 못했습니다")(e); } finally { st.busy = false; }
 }
 let told = null;
 const tell = (what) => { told?.close(); told = toast(what); };   // 앞 알림의 ‘되돌리기’가 다른 일을 되돌리지 않게 하나만 남긴다
@@ -594,8 +719,11 @@ function news() {
   let old = null;
   try { old = JSON.parse(mem.get("seen")); } catch {}
   const now = Object.fromEntries(Object.entries(g.earned).map(([k, e]) => [k, e.count]));
-  mem.set("seen", JSON.stringify({ ...now, rank: g.rank.index }));
+  const isles = Object.fromEntries(Object.entries(g.islands || {}).map(([z, i]) => [z, i.level]));
+  mem.set("seen", JSON.stringify({ ...now, rank: g.rank.index, isles }));
   if (!old) return;
+  const grown = Object.keys(isles).filter((z) => old.isles && isles[z] > (old.isles[z] ?? 0));
+  if (grown.length) toast({ kind: "ok", title: grown.length === 1 ? `${ZID[grown[0]] || grown[0]} 섬이 ${isles[grown[0]]}레벨이 됐습니다` : `섬 ${grown.length}곳의 레벨이 올랐습니다`, body: grown.length === 1 ? "" : grown.map((z) => `${ZID[z] || z} ${isles[z]}레벨`).join(", ") });
   const more = Object.keys(now).filter((k) => now[k] > old[k]), coins = more.reduce((sum, k) => sum + (now[k] - old[k]) * g.earned[k].each, 0);
   const why = more.map((k) => `${EARNED[k][0]} ${won(now[k] - old[k])}${EARNED[k][1]}`).join(", ");
   if (g.rank.index > old.rank) {
@@ -621,19 +749,21 @@ async function level(up) {
   const t = tools.get(st.sel), r = await act({ do: up ? "upgrade" : "downgrade", key: t.key }, () => ({ do: up ? "downgrade" : "upgrade", key: t.key }));
   if (r) { refresh(); tell({ kind: "ok", title: `${t.name} 건물이 ${r.game.levels[t.key]}단계가 됐습니다`, actions: [{ label: "되돌리기", fn: undo }] }); }
 }
-async function status(value) {
-  const t = tools.get(st.sel), next = t.status === value ? "" : value;
+async function status(value, key = st.sel) {
+  const t = tools.get(key), next = t.status === value ? "" : value;
   try { await api("/api/toolbox", { method: "PUT", body: JSON.stringify({ key: t.key, status: next }) }); await load(); say(next || "표시를 지웠습니다"); } catch (e) { fail("표시하지 못했습니다")(e); }
 }
 async function claim(id) { const r = await act({ do: "claim", id }); if (r) { refresh(); tell({ kind: "ok", title: `${r.gained}코인을 받았습니다`, timeout: 4000 }); } }
 
+/* 꾸미기를 놓으면 수입이 느는 곳: 건물이 가장 많은 섬 */
+const richest = () => { const n = {}; for (const t of tools.values()) if (t.installed.length) n[t.zone] = (n[t.zone] || 0) + 1; return Object.keys(n).sort((a, b) => n[b] - n[a])[0] || HALL; };
 function startDeco(what) {   // {type} 새로 놓기, {move: id} 옮기기
   told?.close();   // 휴대폰에서 알림이 꾸미기 목록을 가리지 않게
   const first = !st.deco;
   st.deco = what; st.spot = null; st.unused = false; st.sel = null;
   if (!what.move) show("deco"); else { ui.panel.hidden = true; st.panel = ""; }
   root.classList.add("placing"); redraw(); hud();
-  if (first && PHONE.matches) goZone(HALL, 1.5);
+  if (first && PHONE.matches) goZone(richest(), 1.5);
 }
 function endDeco(keep) { st.deco = st.spot = null; root.classList.remove("placing"); redraw(); if (!keep) { hide(); hud(); } }
 async function put(spot) {
@@ -650,11 +780,17 @@ async function removeDeco() {
   if (await act({ do: "remove", id: d.id }, () => ({ do: "place", type: d.type, zone: d.zone, n: d.n }))) { refresh(); tell({ kind: "ok", title: `${shopName(d.type)} 치웠습니다`, actions: [{ label: "되돌리기", fn: undo }] }); }
 }
 
+/* 섬으로 다가간다. 상징물이나 팻말을 눌렀으면 섬 레벨도 보여 준다 */
+function openZone(name, tell, focus) {
+  if (tell && V.game?.islands) show(name === HALL ? "hall" : name === KNOW ? "library" : "zone", name === KNOW ? undefined : name, focus);
+  goZone(name);
+}
 function openItem(it, far, focus) {
   const id = it.id;
   if (id === "hall" || id === "board") show(id === "hall" ? "hall" : "quests", undefined, focus);
+  else if (id === "ship" || id === "crate") show("ship", undefined, focus);
   else if (id.startsWith("shelf:")) show("library", it.n, focus);
-  else if (id.startsWith("zone:")) return it.isl.name === KNOW ? show("library", undefined, focus) : goZone(it.isl.name);
+  else if (id.startsWith("zone:")) return it.isl.name === KNOW && !it.ground ? show("library", undefined, focus) : openZone(it.isl.name, !it.ground, focus);
   else if (it.deco) show("thing", it.deco.id, focus);
   else { if (mem.get("hint") === "1" && it.tool.state === "idle") mem.set("hint", 2); st.sel = id; show("tool", undefined, focus); }
   const now = itemOf(id), [w, h] = room(), x = T.x + now.u * T.s, y = T.y + now.v * T.s;
@@ -704,7 +840,8 @@ function up(e) {
   if (drag.pinch) { if (!fingers.size) { const near = steps().reduce((a, s) => Math.abs(s - cam.s) < Math.abs(a - cam.s) ? s : a); if (cam.s > 1) glide({ s: near }, true); else placeSigns(), view(); drag = null; } return; }
   const [x, y] = where(e), { moved, sign } = drag; drag = null;
   if (moved || e.type === "pointercancel") return;
-  if (sign) return goZone(sign);
+  if (sign) return openZone(sign, !PHONE.matches);
+  if ([st.box, st.sail?.phase && st.sail.hit].some((b) => b && x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]) && !st.deco) return show("ship");
   if (st.bubble && x >= st.bubble[0] && x <= st.bubble[2] && y >= st.bubble[1] && y <= st.bubble[3]) return collect();
   const it = pick(x, y);
   st.touch = e.pointerType === "touch";
@@ -728,7 +865,7 @@ function walk(dx, dy) {
   if (!best) return;
   const it = best[1], [w, h] = room(), x = T.x + it.u * T.s, y = T.y + it.v * T.s;
   if (st.deco) { st.spot = it; st.touch = false; say(`${it.isl.name} ${it.n + 1}번째 자리`); }
-  else { st.hover = it.id; const t = it.tool; say(t ? `${t.name}, ${kindName(t)}, ${it.isl.name}, ${words(t)}` : it.deco ? shopName(it.deco.type) : it.id === "hall" ? HALL : it.id === "board" ? "부탁 안내판" : `기타 지식 책꽂이 ${it.n + 1}`); }
+  else { st.hover = it.id; const t = it.tool; say(t ? `${t.name}, ${kindName(t)}, ${it.isl.name}, ${words(t)}` : it.deco ? shopName(it.deco.type) : it.id === "hall" ? HALL : it.id === "board" ? "부탁 안내판" : it.id === "ship" ? "탐험선" : it.id === "crate" ? "탐험선이 가져온 상자" : `기타 지식 책꽂이 ${it.n + 1}`); }
   if (x < 70 || x > w - 70 || y < 90 || y > h - 60) glide({ x: it.u, y: it.v }, true); else paintTop();
 }
 function keys(e) {
@@ -748,13 +885,13 @@ function keys(e) {
 }
 function search(q) { ui.input.value = st.query = q; st.unused = false; redraw(); show("list"); }
 const DO = {
-  close: () => hide(), collect, undo, up: () => level(true), down: () => level(false), end: () => endDeco(), put: () => put(st.spot), unput: () => { st.spot = null; hud(); view(); },
+  close: () => hide(), sail, recall: () => api("/api/village/ship", { method: "DELETE" }).catch(fail("불러들이지 못했습니다")), collect, undo, up: () => level(true), down: () => level(false), end: () => endDeco(), put: () => put(st.spot), unput: () => { st.spot = null; hud(); view(); },
   list: () => st.panel === "list" && !st.unused ? hide() : (st.unused = false, redraw(), show("list", undefined, true)),
   unused: () => { if (st.unused) return hide(); st.query = ui.input.value = ""; st.unused = true; redraw(); show("list"); goAll(); },
   deco: () => st.deco ? endDeco() : startDeco({ type: null }), move: () => startDeco({ move: st.arg }), remove: removeDeco,
   motion: () => { mem.set("motion", moving() ? "off" : "on"); motionButton(); tick(); },
   h0: () => { mem.set("hint", 1); hud(); }, h1: () => { mem.set("hint", 2); openItem(itemOf([...tools.values()].find((t) => t.state === "idle").key), true); },
-  h2: () => { mem.set("hint", 3); show("hall"); }, h3: () => { mem.set("hint", 9); DO.deco(); },
+  h2: () => { mem.set("hint", 3); show("hall"); }, h3: () => { mem.set("hint", 4); DO.deco(); }, h4: () => { mem.set("hint", 9); show("ship", undefined, true); },
   hintoff: () => { mem.set("hint", 9); hud(); },
 };
 function click(e) {
@@ -767,11 +904,13 @@ function click(e) {
   else if (d.tool) { st.unused = st.unused && st.panel === "list"; openItem(itemOf(d.tool), true, true); }
   else if (d.note) open(d.note);
   else if (d.copy) copyMarkdown(d.copy, b, true);
-  else if (d.status) status(d.status);
+  else if (d.status) status(d.status, d.key);
+  else if (d.port) { st.port = d.port; show("ship"); ui.panel.querySelector(`[data-port="${CSS.escape(d.port)}"]`).focus(); }
+  else if (d.harbor) { st.port = d.harbor; show("ship", undefined, true); }
   else if (d.claim) claim(d.claim);
   else if (d.buy) { st.deco = { type: d.buy }; show("deco"); ui.panel.querySelector(`[data-buy="${d.buy}"]`).focus(); }
   else if (d.goZone) goZone(d.goZone);
-  else if (d.sign) goZone(d.sign);
+  else if (d.sign) openZone(d.sign, true);
   else if (b.tagName === "SUMMARY") { const z = b.parentElement, name = z.dataset.zone; st.openZone = z.open ? "" : name; if (!z.open) goZone(name); }
 }
 
@@ -779,9 +918,9 @@ function click(e) {
 let ready = null, watcher = null, timer = 0, off = null;
 /* 그림판과 모양 파일은 처음 한 번만 */
 const prepare = () => ready ??= new Promise((ok, no) => {
-  const link = Object.assign(document.createElement("link"), { rel: "stylesheet", href: "/static/village.css?v=2" }), s = Object.assign(document.createElement("script"), { src: "/static/village/atlas.js?v=1" }), img = new Image();
+  const link = Object.assign(document.createElement("link"), { rel: "stylesheet", href: "/static/village.css?v=3" }), s = Object.assign(document.createElement("script"), { src: "/static/village/atlas.js?v=2" }), img = new Image();
   const wait = [link, s, img].map((x) => new Promise((a, b) => { x.onload = a; x.onerror = () => b(new Error("마을 그림을 불러오지 못했습니다")); }));
-  document.head.append(link, s); img.src = "/static/village/atlas.png?v=1"; atlas = img;
+  document.head.append(link, s); img.src = "/static/village/atlas.png?v=2"; atlas = img;
   Promise.all(wait).then(ok, (e) => { ready = null; no(e); });
 });
 const motionButton = () => { ui.motion.hidden = !CALM.matches; ui.motion.textContent = moving() ? "움직임 끄기" : "움직임 켜기"; };
@@ -808,7 +947,7 @@ window.showVillage = async (el) => {
     return;
   }
   if (root !== el || !el.isConnected) return;
-  Object.assign(st, { query: "", unused: false, kind: "", sel: null, hover: null, deco: null, spot: null, panel: "", undo: null, busy: false }); L = null; world = null; fingers.clear(); drag = null;
+  Object.assign(st, { query: "", unused: false, kind: "", sel: null, hover: null, deco: null, spot: null, panel: "", undo: null, busy: false, sail: V.game?.ship?.at ? { phase: "sea", t0: 0, step: "", error: "" } : null }); L = null; world = null; fingers.clear(); drag = null;
   el.className = "v-root";
   el.innerHTML = `<div class="v-hud"><div class="v-left"></div><div class="v-kinds" role="group" aria-label="종류만 보기"></div>
       <div class="search v-search">${ico("search")}<input class="field" type="search" placeholder="도구 찾기" aria-label="마을에서 도구 찾기"></div><button class="btn line v-guide" data-do="list">${ico("list")}안내판</button></div>
@@ -830,8 +969,8 @@ window.showVillage = async (el) => {
   off = () => { DARK.removeEventListener("change", change); PHONE.removeEventListener("change", wide); CALM.removeEventListener("change", motionButton); };
   let was = fit();
   watcher = new ResizeObserver(() => { const f = fit(); if (Math.abs(cam.s - was) < .01) goHome(); else Object.assign(cam, clampCam(cam)); was = f; placeSigns(); view(); });
-  watcher.observe(map); tick(); news();
+  watcher.observe(map); tick(); news(); if (st.sail) watchShip();
 };
 function goHome() { cam.s = fit(); const b = L.box; Object.assign(cam, clampCam({ s: cam.s, x: (b[0] + b[2]) / 2, y: PHONE.matches ? b[1] : (b[1] + b[3]) / 2 })); placeSigns(); view(); }
-window.hideVillage = () => { clearInterval(timer); cancelAnimationFrame(run); cancelAnimationFrame(frame); frame = 0; timer = 0; watcher?.disconnect(); off?.(); watcher = off = root = world = st.goal = null; };
+window.hideVillage = () => { clearInterval(timer); clearInterval(lookout); cancelAnimationFrame(run); cancelAnimationFrame(frame); frame = 0; timer = 0; watcher?.disconnect(); off?.(); watcher = off = root = world = st.goal = null; };
 })();
