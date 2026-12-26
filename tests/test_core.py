@@ -1281,6 +1281,13 @@ def test_second_server_on_same_notes_folder_is_refused(notes_dir, monkeypatch):
         P._instance_lock = None
 
 
+def test_screen_is_told_to_restart_after_an_update(monkeypatch):
+    """앱을 켜 둔 채 업데이트를 받으면 예전 코드가 계속 돈다: 화면이 다시 켜라고 알릴 수 있어야 한다."""
+    assert client().get("/api/settings").json()["restart"] is False
+    monkeypatch.setattr(main, "STARTED_CODE", main.STARTED_CODE - 1)
+    assert client().get("/api/settings").json()["restart"] is True
+
+
 def test_note_ids_never_collide(notes_dir, monkeypatch):
     import uuid as _uuid
     from datetime import timedelta

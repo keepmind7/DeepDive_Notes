@@ -10,6 +10,7 @@ export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
 # 이미 켜져 있으면 브라우저만 연다 (서버가 둘이면 두 번째 서버가 첫 번째의 작업을 건드린다)
 if curl -s -o /dev/null -m 2 "$URL/api/settings"; then
   echo "이미 켜져 있습니다. 브라우저를 엽니다."
+  echo "업데이트를 받았다면 앱을 켠 창에서 Control+C로 끄고 다시 실행하세요."
   open "$URL/?$(date +%s)"
   exit
 fi

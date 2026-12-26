@@ -601,7 +601,7 @@ async function loadList() {
   // 검색어를 빨리 바꾸거나 지우면 앞 요청이 늦게 올 수 있다: 마지막 요청의 결과만 쓴다.
   // (안 그러면 검색창은 비었는데 옛 검색 결과가 전체 목록·태그 목록을 덮는다)
   if (seq !== listSeq) return;
-  if (!q && !tag) { allNotes = notes; notesReady = true; renderTags(); renderHome(); watchJobs(notes); syncOrigState(); if (place === "notes") renderChat(graphChatView()); }
+  if (!q && !tag) { allNotes = notes; notesReady = true; renderTags(); renderHome(); watchJobs(notes); syncOrigState(); if (askAll) renderChat(graphChatView()); }
   lastNotes = notes;
   renderList(notes);
 }
@@ -2317,7 +2317,7 @@ function linkWiki(root) {
       frag.append(text.slice(last, m.index));
       const target = resolveNote(m[1]);
       const el = document.createElement(target ? "a" : "span");
-      el.className = target ? "wl" : "wl broken";
+      el.className = target || !notesReady ? "wl" : "wl broken";   // 목록이 오기 전에는 없는 노트인지 아직 모른다
       el.textContent = (m[2] || "").trim() || target?.title || m[1];
       if (target) { el.dataset.open = target.id; el.href = `#${target.id}`; el.title = target.title; }
       else el.title = `찾을 수 없는 노트: ${m[1]}`;
@@ -2985,7 +2985,7 @@ function renderChat(n) {
   $("sendBtn").disabled = !ready && !s;   // 답변 중이면 '중단'은 언제나 누를 수 있게
   $("sendBtn").innerHTML = s ? `${ico("stop")}중단` : "전송";
   $("sendBtn").title = s ? "답변 작성을 멈춥니다" : "";
-  const key = `${n.id}:${n.chat.length}:${s ? "s" : ""}:${fail ? fail.at : ""}:${ready ? "" : why}:${n.chat.length ? "" : place + notesReady + (chatLost ? isOff : "") + allNotes.filter((x) => x.status === "done").length}`;
+  const key = `${n.id}:${n.chat.length}:${s ? "s" : ""}:${fail ? fail.at : ""}:${ready ? "" : why}:${n.kind === "graph" && notesReady}:${n.chat.length ? "" : place + (chatLost ? isOff : "") + allNotes.filter((x) => x.status === "done").length}`;
   if ($("msgs").dataset.key === key) return;    // 바뀐 게 없으면 다시 그리지 않음 (스트리밍 중 덮어쓰기 방지)
   $("msgs").dataset.key = key;
   chatLog = n.chat.slice();
@@ -3497,7 +3497,11 @@ function setChatWidth(w, save = true) {
 
 // ---------- 시작 ----------
 api("/api/presets").then((p) => { presets = p; if (noteData) { lastRender = ""; refresh(); } }).catch(() => {});
-api("/api/settings").then((s) => { uploadMaxMb = s.upload_max_mb || uploadMaxMb; showFileName(); }).catch(() => {});
+api("/api/settings").then((s) => {
+  uploadMaxMb = s.upload_max_mb || uploadMaxMb; showFileName();
+  if (s.restart) toast({ kind: "warn", timeout: 0, title: "앱을 다시 켜야 업데이트가 끝납니다",
+    body: "새 버전을 받았지만 예전 버전이 아직 켜져 있습니다. 앱을 켠 창을 닫고 run.bat(Mac은 run.command)을 다시 실행해 주세요." });
+}).catch(() => {});
 setNav(navMode, false);
 if (location.search) {   // 실행 파일은 주소 뒤에 번호를 붙여 새 화면을 연다. 번호를 지우고, 브라우저가 저장해 둔 예전 첫 화면도 새것으로 바꾼다
   history.replaceState(null, "", location.pathname + location.hash);

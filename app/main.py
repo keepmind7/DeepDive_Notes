@@ -25,6 +25,14 @@ from . import config, export_obsidian, guide, installed, pipeline, toolbox, tran
 STATIC = Path(__file__).parent / "static"
 
 
+def _code_time() -> int:
+    """앱 코드가 마지막으로 바뀐 때. 켤 때와 다르면 업데이트를 받고 아직 다시 켜지 않은 것이다."""
+    return max(p.stat().st_mtime_ns for p in Path(__file__).parent.glob("*.py"))
+
+
+STARTED_CODE = _code_time()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     pipeline.on_idle = guide.on_idle
@@ -223,7 +231,7 @@ def presets():
 @app.get("/api/settings")
 def settings():
     """화면이 미리 알아야 하는 서버 설정 (업로드 전에 크기를 확인하는 데 씀)."""
-    return {"upload_max_mb": config.UPLOAD_MAX_MB}
+    return {"upload_max_mb": config.UPLOAD_MAX_MB, "restart": _code_time() != STARTED_CODE}
 
 
 @app.get("/api/notes")
