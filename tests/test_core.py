@@ -3673,7 +3673,8 @@ def test_guide_collects_merges_and_keeps_up_with_notes(notes_dir, monkeypatch):
         numbers = {t: int(n) for n, t in re.findall(r"^### 노트 (\d+): (\S+)$", prompt, re.M)}
         asked.append(sorted(numbers))
         cards = [{**card, "n": numbers[t], "at": "01:02"} for t in ("노트0", "노트1") if t in numbers]
-        cards += [{**card, "n": 1, "kind": "요령", "app": "모르는 AI", "name": "계획부터", "topic": "없는 주제"},
+        cards += [{**card, "n": 1, "app": "ChatGPT", "name": "설정 → 개인 맞춤", "where": "화면"},
+                  {**card, "n": 1, "kind": "요령", "app": "모르는 AI", "name": "계획부터", "topic": "없는 주제"},
                   {**card, "n": 1, "what": ""}, {**card, "n": "1"}, "카드 아님"]
         return "카드입니다.\n" + json.dumps(cards, ensure_ascii=False)
     monkeypatch.setattr(guide, "run_claude", fake)
@@ -3684,17 +3685,24 @@ def test_guide_collects_merges_and_keeps_up_with_notes(notes_dir, monkeypatch):
     guide._run()
     got = c.get("/api/guide").json()
     assert asked == [["노트0", "노트1", "노트2"]] and got["pending"] == 0 and got["job"]["error"] is None   # 묶음은 뺀다
-    command, tip = got["cards"]
+    command, menu, tip = got["cards"]
     assert {n["id"] for n in command["notes"]} == set(notes[:2]) and command["notes"][0]["at"] == "01:02"
+    assert (command["where"], menu["app"], menu["where"], tip["where"]) == ("대화창", "ChatGPT", "화면", "")   # 쓰는 곳을 적지 않은 카드는 이름으로 안다
     assert (tip["app"], tip["topic"]) == ("공통", "그 밖에")
     P.update_meta(notes[0], summarized_at="2026-12-02T10:00:00")   # 다시 요약한 노트만 다시 읽는다. 실패하면 모아 둔 것을 지킨다
     monkeypatch.setattr(guide, "run_claude", lambda *a, **kw: "카드가 없습니다")
     guide._run()
     got = c.get("/api/guide").json()
-    assert got["pending"] == 1 and got["job"]["error"] and len(got["cards"]) == 2
+    assert got["pending"] == 1 and got["job"]["error"] and len(got["cards"]) == 3
     monkeypatch.setattr(guide, "run_claude", fake)
     guide._run()
     assert asked[-1] == ["노트0"] and c.get("/api/guide").json()["pending"] == 0
+    saved = notes_dir / notes[1] / guide.FILE   # 옛 방식으로 모은 카드는 계속 보이고, 저절로 다시 읽지는 않는다
+    saved.write_text(json.dumps({"from": "2026-12-01T10:00:00", "cards": [{**card, "name": "/old"}]}), encoding="utf-8")
+    n = len(asked)
+    guide.on_idle()
+    got = c.get("/api/guide").json()
+    assert len(asked) == n and (got["pending"], got["old"]) == (1, 1) and "/old" in {x["name"] for x in got["cards"]}
 
 
 def test_guide_by_itself_reads_only_new_notes(notes_dir, monkeypatch):

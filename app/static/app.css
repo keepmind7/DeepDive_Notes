@@ -719,11 +719,27 @@ body.resizing { cursor: col-resize; user-select: none; }
 .tbf[aria-pressed=true] :is(.i, small) { color: var(--accent-strong); }
 .tbf.none:not([aria-pressed=true]) { color: var(--muted); }
 .side-open { display: none; }
-/* 사용법: 도구 창고와 같은 머리·왼쪽 칸을 쓰고, 줄은 이름 | 설명 | 어느 AI */
+/* 사용법: 어느 AI → 그 AI의 무엇 → 도구 창고와 같은 머리·왼쪽 칸. 줄은 이름(과 쓰는 곳) | 설명 */
+[data-ai] { --ai: var(--muted); }
+[data-ai="Claude"] { --ai: light-dark(#bf5a33, #e58f68); } [data-ai="GPT"] { --ai: light-dark(#2f3437, #d8dee2); } [data-ai="Gemini"] { --ai: light-dark(#2f66cf, #86acf7); }
+[data-ai]::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 3px; background: var(--ai); }
+.guais, .guapps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 16px; }
+.guapps { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 8px; }
+:is(.guais, .guapps) button { padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); text-align: left; }
+:is(.guais, .guapps) button:hover { background: var(--hover); }
+:is(.guais, .guapps) button[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.guais b { font-size: var(--t-l); font-weight: 700; }
+.guapps b { font-weight: 600; }
+:is(.guais, .guapps) :is(.num, small) { color: var(--muted); font-size: var(--t-s); }
+:is(.guais, .guapps) small { display: block; }
+.guapps .none { color: var(--muted); border-style: dashed; }
 #guBody { min-height: 60vh; margin-top: 16px; }
-.gurow { display: grid; grid-template-columns: minmax(0, 260px) minmax(0, 1fr) 88px; gap: 4px 24px; margin: 0 -12px; padding: 12px; border-bottom: 1px solid var(--line); border-radius: var(--r); }
+.tbgroup b + span { font-weight: 500; }
+.guat { margin-bottom: 16px; color: var(--muted); font-size: var(--t-s); line-height: 2.4; }
+.gurow { display: grid; grid-template-columns: minmax(0, 280px) minmax(0, 1fr); gap: 4px 24px; margin: 0 -12px; padding: 12px; border-bottom: 1px solid var(--line); border-radius: var(--r); }
 .gurow:hover { background: var(--hover); }
-.gurow h3 { display: flex; align-items: flex-start; gap: 4px; min-width: 0; font-size: var(--t-m); font-weight: 600; line-height: 1.6; }
+.gurow h3 { display: grid; grid-template-columns: minmax(0, max-content) auto; justify-content: start; align-content: start; align-items: start; gap: 4px; min-width: 0; font-size: var(--t-m); font-weight: 600; line-height: 1.6; }
+.gurow h3 small { grid-column: 1 / -1; color: var(--muted); font-size: var(--t-s); font-weight: 400; }
 .gurow h3 code { min-width: 0; padding: 2px 10px; border-radius: var(--r); background: var(--sunken); font: 600 var(--t-m)/1.7 var(--mono); overflow-wrap: anywhere; }
 .gurow h3 code span { display: inline-block; max-width: 100%; }   /* --옵션이 줄 끝에서 갈라지지 않게 */
 .gurow .btn.sm { flex: none; min-width: var(--ctl-s); }
@@ -731,14 +747,16 @@ body.resizing { cursor: col-resize; user-select: none; }
 .gutext p { margin: 0; line-height: 1.6; }
 .gusay { display: flex; align-items: flex-start; gap: 4px; padding: 6px 4px 6px 12px; border-radius: var(--r); background: var(--sunken); }
 .gusay span { flex: 1; min-width: 0; padding: 2px 0; font-size: var(--t-s); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gusay small { display: block; color: var(--muted); font-size: var(--t-s); }
 .gutext .guneed { color: var(--warn); font-size: var(--t-s); }
 .gusrc { overflow: hidden; color: var(--muted); font-size: var(--t-s); text-overflow: ellipsis; white-space: nowrap; }
 .gusrc a { color: var(--muted); text-decoration: none; }
 .gusrc a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
-.gurow > .badge { justify-self: end; height: 20px; background: none; padding: 0; }
 @container page (max-width: 640px) {
-  .gurow { grid-template-columns: minmax(0, 1fr) auto; }
-  .gutext { grid-area: 2 / 1 / 3 / 3; }
+  .gurow { grid-template-columns: minmax(0, 1fr); }
+  .gurow h3 .btn.sm { margin-block: -8px; }
+  .guais { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .guais small { display: none; }
 }
 /* 오른쪽 칸: 고른 도구 → 설치 요청문 */
 .tbask { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px 16px; }
@@ -761,6 +779,7 @@ body.resizing { cursor: col-resize; user-select: none; }
   .side-open { display: inline-flex; flex: 1; min-width: 0; justify-content: flex-start; }
   .side-open span { overflow: hidden; text-overflow: ellipsis; }
   .tbbar .search { flex-basis: 100%; }
+  #guKind ~ .search { order: 1; }   /* 종류와 주제 고르기를 한 줄에 */
   .tbbar select { min-height: 44px; font-size: var(--t-s); }
   .app:is([data-place=tools], [data-place=guide]):not(.list-shown) #placeSide, .app:is([data-place=tools], [data-place=guide]).list-shown #main { display: none; }
   .app:is([data-place=tools], [data-place=guide]) .side-close { position: sticky; bottom: 0; order: 9; flex: none; margin: 12px 16px; }

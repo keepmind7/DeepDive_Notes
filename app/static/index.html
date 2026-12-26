@@ -9,11 +9,11 @@
 <script src="/static/vendor/purify.min.js"></script>
 <link rel="preload" href="/static/vendor/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>
 <!-- v 숫자: app.css·icons.js·guide.js·village.js를 고치면 올린다 (안 그러면 브라우저가 옛 파일을 계속 쓸 수 있다) -->
-<link rel="stylesheet" href="/static/app.css?v=5">
+<link rel="stylesheet" href="/static/app.css?v=6">
 </head>
 <body>
 <script src="/static/icons.js?v=3"></script>
-<script src="/static/guide.js?v=2"></script>
+<script src="/static/guide.js?v=3"></script>
 <!-- 뼈대: 레일(장소) | 왼쪽 칸 | 가운데 #content | 오른쪽 칸. 어떤 칸이 보일지는 setPlace()가 정한다 -->
 <a class="skip" href="#content" id="skip">본문으로 건너뛰기</a>
 <div class="offline" id="offline" role="alert" hidden>앱이 꺼져 있습니다. run.bat(Mac은 run.command)을 다시 실행해 주세요.</div>
@@ -25,7 +25,7 @@
     <a href="#notes" data-go="notes" data-nav-place="note"><svg class="i" aria-hidden="true"><use href="#i-note"/></svg>노트<span class="busy num" id="railBusy" hidden></span></a>
     <a href="#graph" id="graphBtn" data-go="graph" data-nav-place="graph" title="노트·태그·링크를 그래프로 보기"><svg class="i" aria-hidden="true"><use href="#i-graph"/></svg>그래프</a>
     <a href="#tools" id="toolsBtn" data-go="tools" data-nav-place="tools" title="노트에 나온 스킬·플러그인·MCP·GitHub 저장소 모아 보기"><svg class="i" aria-hidden="true"><use href="#i-tools"/></svg>도구 창고</a>
-    <a href="#guide" class="wide" data-go="guide" data-nav-place="guide" title="노트에서 뽑은 Claude·Codex의 명령과 잘 쓰는 법"><svg class="i" aria-hidden="true"><use href="#i-guide"/></svg>사용법</a>
+    <a href="#guide" class="wide" data-go="guide" data-nav-place="guide" title="노트에서 뽑은 Claude·GPT·Gemini의 명령과 잘 쓰는 법"><svg class="i" aria-hidden="true"><use href="#i-guide"/></svg>사용법</a>
     <a href="#village" id="villageBtn" data-go="village" data-nav-place="village"><svg class="i" aria-hidden="true"><use href="#i-village"/></svg>픽셀 마을</a>
     <a href="#trash" id="trashBtn" class="wide" data-go="trash" data-nav-place="trash" title="삭제한 노트를 복구하거나 완전히 지웁니다"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg>휴지통</a>
     <span class="gap"></span>
@@ -766,7 +766,7 @@ const QUICK_COMMANDS = [
   { icon: "chat", title: "노트 전체에 질문하기", run: () => { showNotes(true); $("q").focus(); } },
   { icon: "graph", title: "그래프 보기", run: () => showGraph() },
   { icon: "tools", title: "도구 창고 (스킬·플러그인·GitHub)", run: () => showTools() },
-  { icon: "guide", title: "사용법 (Claude·Codex 명령과 잘 쓰는 법)", run: () => showGuide() },
+  { icon: "guide", title: "사용법 (Claude·GPT·Gemini 명령과 잘 쓰는 법)", run: () => showGuide() },
   { icon: "village", title: "픽셀 마을 보기", run: () => openVillage() },
   { icon: "trash", title: "휴지통 보기", run: () => showTrash() },
   { icon: "tag", title: "태그 트리 보기", run: () => { showNoteList(); setNav("tags"); } },
