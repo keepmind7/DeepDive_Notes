@@ -99,8 +99,8 @@ def _ask(zone: str, repos: list[dict], items: list[dict]) -> dict | None:
 
     def block(i: int, r: dict) -> str:
         text = re.sub(r"<[^>]+>|!\[[^\]]*\]\([^)]*\)|\[!\[.*?\]\(.*?\)\]\(.*?\)", " ", r["readme"])
-        return (f"### 후보 {i}: {r['repo']}\n별 {r['stars']}개, 하루 평균 {r['per_day']}개, {r['made']} 시작\n{r['about']}\n\n"
-                f"{re.sub(r'[ \t]*\n\s*', chr(10), text).strip()[:README_CHARS]}")
+        text = re.sub(r"[ \t]*\n\s*", "\n", text).strip()[:README_CHARS]
+        return (f"### 후보 {i}: {r['repo']}\n별 {r['stars']}개, 하루 평균 {r['per_day']}개, {r['made']} 시작\n{r['about']}\n\n{text}")
 
     have = "\n".join(f"- {it['name']} ({it['theme']}): {it['desc'][:70]}" for it in items)
     prompt = (config.PROMPTS_DIR / "voyage.md").read_text(encoding="utf-8").replace("{zone}", zone)
