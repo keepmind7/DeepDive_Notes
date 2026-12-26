@@ -3499,6 +3499,10 @@ function setChatWidth(w, save = true) {
 api("/api/presets").then((p) => { presets = p; if (noteData) { lastRender = ""; refresh(); } }).catch(() => {});
 api("/api/settings").then((s) => { uploadMaxMb = s.upload_max_mb || uploadMaxMb; showFileName(); }).catch(() => {});
 setNav(navMode, false);
+if (location.search) {   // 실행 파일은 주소 뒤에 번호를 붙여 새 화면을 연다. 번호를 지우고, 브라우저가 저장해 둔 예전 첫 화면도 새것으로 바꾼다
+  history.replaceState(null, "", location.pathname + location.hash);
+  fetch("/", { cache: "reload" }).catch(() => {});
+}
 if (location.hash.length > 1) {   // 주소로 바로 열었을 때: 홈을 잠깐 보이지 않고 갈 곳의 틀부터
   const h = location.hash.slice(1);
   setPlace(["notes", "graph", "tools", "village", "trash", "export"].includes(h) ? h : "note");

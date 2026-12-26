@@ -61,7 +61,10 @@ async def _local_only(request: Request, call_next):
             or request.headers.get("sec-fetch-site") in ("cross-site", "same-site")
         if cross:
             return JSONResponse({"detail": "다른 사이트에서 보낸 요청은 받지 않습니다"}, status_code=403)
-    return await call_next(request)
+    res = await call_next(request)
+    if not request.url.path.startswith("/api/"):   # 업데이트한 뒤 브라우저가 저장해 둔 예전 화면을 쓰지 않게 매번 확인시킨다
+        res.headers["Cache-Control"] = "no-cache"
+    return res
 
 
 @app.exception_handler(pipeline.UserError)
@@ -204,8 +207,7 @@ def _get_idle(nid: str, reextracting: bool = False) -> dict:
 
 @app.get("/")
 def index():
-    # 앱을 업데이트한 뒤 브라우저가 저장해 둔 예전 화면을 쓰지 않게 매번 확인시킨다
-    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+    return FileResponse(STATIC / "index.html")
 
 
 @app.get("/api/usage")

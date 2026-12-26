@@ -10,7 +10,7 @@ export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
 # 이미 켜져 있으면 브라우저만 연다 (서버가 둘이면 두 번째 서버가 첫 번째의 작업을 건드린다)
 if curl -s -o /dev/null -m 2 "$URL/api/settings"; then
   echo "이미 켜져 있습니다. 브라우저를 엽니다."
-  open "$URL"
+  open "$URL/?$(date +%s)"
   exit
 fi
 
@@ -53,5 +53,5 @@ printf %s "$PWD" > "$HOME/.deepdive-notes"
 echo "DeepDive Notes: $URL"
 echo "쓰는 동안 이 창을 닫지 마세요. 끄려면 Control+C를 누릅니다."
 # 서버가 뜨면 브라우저를 연다
-curl -s -o /dev/null --retry 60 --retry-delay 1 --retry-connrefused "$URL" && open "$URL" &
+curl -s -o /dev/null --retry 60 --retry-delay 1 --retry-connrefused "$URL" && open "$URL/?$(date +%s)" &
 exec "$PY" -m uvicorn app.main:app --host 127.0.0.1 --port 8799

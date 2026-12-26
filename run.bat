@@ -10,12 +10,12 @@ rem If the server is already running, only open the browser (a second server mus
 curl -s -o nul -m 2 http://127.0.0.1:8799/api/settings >nul 2>&1
 if %errorlevel%==0 (
   echo DeepDive Notes is already running. Opening the browser.
-  start "" http://127.0.0.1:8799
+  start "" "http://127.0.0.1:8799/?%RANDOM%"
   timeout /t 3 >nul
   exit /b
 )
 echo DeepDive Notes: http://127.0.0.1:8799
-start "" http://127.0.0.1:8799
+start "" "http://127.0.0.1:8799/?%RANDOM%"
 py -m uvicorn app.main:app --host 127.0.0.1 --port 8799
 rem Keep the window open when the server stops with an error, so the reason can be read
 if errorlevel 1 pause
