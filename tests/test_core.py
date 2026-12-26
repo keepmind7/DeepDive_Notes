@@ -7,6 +7,8 @@ import io
 import json
 import queue
 import re
+import shutil
+import subprocess
 import sys
 import threading
 from datetime import datetime, timedelta
@@ -16,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, main, pipeline as P, usage
+from app import config, main, pipeline as P, sync, usage
 
 
 @pytest.fixture(autouse=True)
@@ -3842,3 +3844,98 @@ def test_guide_by_itself_reads_only_new_notes(notes_dir, monkeypatch):
     monkeypatch.setattr(P, "_limit_reset_at", lambda *a, **k: "2026-12-05T10:00:00")
     guide.start()
     assert len(asked) == 2 and "사용량" in guide.guide()["job"]["error"]
+
+
+# ---------- 노트 맞추기 (GitHub) ----------
+
+def _sh(cwd, *args):
+    r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+@pytest.fixture
+def two_pcs(notes_dir, tmp_path):
+    """(이 PC의 노트 폴더, 다른 PC의 노트 폴더). 가운데에 빈 저장소가 있고 노트 둘이 이미 맞춰져 있다."""
+    hub, other = tmp_path / "hub.git", tmp_path / "other"
+    _sh(tmp_path, "init", "-q", "--bare", str(hub))
+    _sh(notes_dir, "init", "-q")
+    _sh(notes_dir, "checkout", "-q", "-b", "main")
+    _sh(notes_dir, "remote", "add", "origin", str(hub))
+    for title in ("하나", "둘"):
+        nid = make_note(title=title, status="done", tags=["처음"])["id"]
+        (notes_dir / nid / "summary.md").write_text(f"{title} 요약", "utf-8")
+        (notes_dir / nid / "extract.md").write_text(f"{title} 원문", "utf-8")
+        (notes_dir / nid / "memo.md").write_text("처음 메모\n", "utf-8")
+    (notes_dir / "_trash").mkdir(exist_ok=True)
+    (notes_dir / "_trash" / "x.txt").write_text("올리면 안 됨", "utf-8")
+    assert client().post("/api/sync").json()["sent"] == 2
+    _sh(tmp_path, "clone", "-q", "-b", "main", str(hub), str(other))
+    assert not (other / "_trash").exists()
+    return notes_dir, other
+
+
+def _edit(d, nid, summary=None, memo=None, **meta):
+    m = json.loads((d / nid / "meta.json").read_text("utf-8"))
+    (d / nid / "meta.json").write_text(json.dumps({**m, **meta}, ensure_ascii=False, indent=2), "utf-8")
+    for name, text in (("summary.md", summary), ("extract.md", summary and summary.replace("요약", "원문")), ("memo.md", memo)):
+        if text:
+            (d / nid / name).write_text(text, "utf-8")
+
+
+def _send(d):
+    _sh(d, "add", "-A")
+    _sh(d, "commit", "-q", "-m", "other")
+    _sh(d, "push", "-q", "origin", "HEAD:main")
+
+
+def test_sync_keeps_what_both_computers_wrote(two_pcs):
+    from app import toolbox as T
+    here, there = two_pcs
+    a, b = (m["id"] for m in sorted(P.list_notes(), key=lambda m: m["title"], reverse=True))   # a: 하나, b: 둘
+    # 다른 PC: '하나'에 태그와 메모, '둘'은 다시 요약(더 최근), 도구 표시, 새 노트
+    _edit(there, a, memo="처음 메모\n다른 PC 메모\n", tags=["다른 PC"], updated_at="2030-01-01T00:00:00")
+    _edit(there, b, summary="둘 새 요약(다른 PC)", updated_at="2030-01-02T00:00:00")
+    shutil.copytree(there / a, there / "20300101-000000-abcd")
+    _edit(there, "20300101-000000-abcd", id="20300101-000000-abcd", title="다른 PC의 새 노트")
+    (there / T.USER_FILE).write_text(json.dumps({"gh:a/b": {"star": True, "memo": "다른 PC"}}, ensure_ascii=False), "utf-8")
+    _send(there)
+    # 이 PC: 같은 노트들에 메모·다시 요약·도구 표시, 새 노트
+    _edit(here, a, memo="처음 메모\n이 PC 메모\n", channel="이 PC", updated_at="2029-01-01T00:00:00")
+    _edit(here, b, summary="둘 새 요약(이 PC)", updated_at="2029-01-01T00:00:00")
+    (here / T.USER_FILE).write_text(json.dumps({"gh:a/b": {"status": "써 봄", "memo": "이 PC"}}, ensure_ascii=False), "utf-8")
+    make_note(title="이 PC의 새 노트", status="done")
+    got = client().post("/api/sync").json()
+    assert got["picked"] == ["둘"] and got["gone"] == 0 and got["got"] == 3
+    assert {m["title"] for m in P.list_notes()} == {"하나", "둘", "이 PC의 새 노트", "다른 PC의 새 노트"}
+    memo = (here / a / "memo.md").read_text("utf-8")
+    assert "이 PC 메모" in memo and "다른 PC 메모" in memo and "<<<<" not in memo
+    assert P.read_meta(a)["tags"] == ["다른 PC"] and P.read_meta(a)["channel"] == "이 PC"
+    assert [(here / b / f).read_text("utf-8") for f in ("summary.md", "extract.md")] == ["둘 새 요약(다른 PC)", "둘 새 원문(다른 PC)"]   # 짝이 맞는 최근 것
+    assert T.load_user()["gh:a/b"] == {"star": True, "status": "써 봄", "memo": "이 PC\n다른 PC"}
+    _sh(there, "pull", "-q", "origin", "main")   # 다른 PC에서 받으면 똑같다
+    assert (there / a / "memo.md").read_text("utf-8") == memo and not _sh(here, "status", "--porcelain")
+    assert client().post("/api/sync").json()["same"] is True
+
+
+def test_sync_deletes_into_trash_but_never_an_edited_note(two_pcs):
+    here, there = two_pcs
+    a, b = (m["id"] for m in sorted(P.list_notes(), key=lambda m: m["title"], reverse=True))
+    shutil.rmtree(there / a)
+    shutil.rmtree(there / b)
+    _send(there)
+    (here / b / "chat.jsonl").write_text('{"role":"user","content":"지우면 안 되는 질문"}\n', "utf-8")   # 다른 PC에서는 지웠지만 여기서는 쓰고 있다
+    got = client().post("/api/sync").json()
+    assert got["gone"] == 1 and P.is_trashed(a) and not (here / a).exists()
+    assert P.read_meta(b)["title"] == "둘" and (here / b / "summary.md").exists() and (here / b / "chat.jsonl").exists()
+
+
+def test_sync_leaves_running_notes_and_refuses_a_public_repo(two_pcs, monkeypatch):
+    here, _ = two_pcs
+    nid = make_note(title="처리 중", status="running")["id"]
+    assert client().post("/api/sync").json()["busy"] == 1 and nid not in _sh(here, "ls-files")
+    _sh(here, "remote", "set-url", "origin", "https://github.com/someone/notes.git")
+    monkeypatch.setattr(sync.urllib.request, "urlopen", lambda *a, **k: open(here / "_trash" / "x.txt"))   # 로그인 없이 열린다 = 공개
+    monkeypatch.setattr(sync, "_git", lambda *a, _g=sync._git, **k: pytest.fail("올리려 했다") if a[0] in ("push", "fetch") else _g(*a, **k))
+    r = client().post("/api/sync")
+    assert r.status_code == 400 and "공개 저장소" in r.json()["detail"]

@@ -21,10 +21,11 @@ def _brief(it: dict) -> dict:
     return {k: v for k, v in out.items() if v}
 
 
-def search_tools(query: str, type: str = "", limit: int = 8) -> dict:
+def search_tools(query: str, type: str = "", limit: int = 8, loose: bool = False) -> dict:
+    """loose: 조금만 겹쳐도 준다. 창고 알림(plugin/hooks/register.tsx)만 쓰므로 tools.json에는 적지 않는다."""
     items = toolbox.collect()
     searched = sum(1 for i in items if not type or i["type"] == type)
-    ranked = toolbox.search(query, items)
+    ranked = toolbox.search(query, items, loose)
     found = [_brief(i) for i in ranked if not type or i["type"] == type][:max(1, min(int(limit), 20))]
     # 종류를 정해 찾았는데 다른 종류가 더 잘 맞으면 그것도 알린다 ('브라우저 자동화 스킬'을 찾는데 창고에는 MCP로 있는 경우)
     others = [_brief(i) for i in ranked[:3] if type and i["type"] != type]

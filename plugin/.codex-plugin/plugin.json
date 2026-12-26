@@ -6,5 +6,6 @@
       "command": "./start",
       "cwd": "."
     }
-  }
+  },
+  "hooks": {}
 }

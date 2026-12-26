@@ -334,6 +334,7 @@ mark { border-radius: 2px; background: var(--warn-soft); color: var(--ink); box-
 /* 숫자 */
 .srow { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 -12px; padding: 8px 12px; border-radius: var(--r); color: var(--ink); text-decoration: none; }
 .srow span { font-weight: 500; } .srow small { display: block; color: var(--muted); font-size: var(--t-s); font-weight: 400; }
+button.srow { width: calc(100% + 24px); border: 0; background: none; text-align: left; } .srow > .i { color: var(--muted); }
 .srow b { font-size: var(--t-xl); font-weight: 600; line-height: 1.2; }
 /* 날마다 쌓인 노트 */
 .days { display: flex; gap: 2px; height: 148px; margin-top: 8px; }
@@ -359,7 +360,7 @@ mark { border-radius: 2px; background: var(--warn-soft); color: var(--ink); box-
 /* 좁으면 한 줄로: 숫자 → 처리 중 → 막대 → 최근 노트 → 주제 → 도구 */
 @container page (max-width: 820px) {
   .home { display: flex; flex-direction: column; align-items: stretch; } .hmain, .hside { display: contents; }
-  .hadd { order: 1; } #homeJobs { order: 2; } #homeStats { order: 3; } #homeDays { order: 4; } #homeRecent { order: 5; } #homeTopics { order: 6; } #homeTools { order: 7; }
+  .hadd { order: 1; } #homeJobs { order: 2; } :is(#homeStats, #homeSync) { order: 3; } #homeDays { order: 4; } #homeRecent { order: 5; } #homeTopics { order: 6; } #homeTools { order: 7; }
   .home #homeStats section { margin-top: 24px; }
 }
 @container page (min-width: 521px) and (max-width: 820px) { #homeStats section { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; } }
@@ -823,6 +824,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .xhelp li { margin: 8px 0; }
 @container page (max-width: 960px) { .export { grid-template-columns: minmax(0, 640px); } }
 #transferPop { width: 340px; padding: 16px; }
+#gSyncBox:not(:empty) { margin: 12px 0 16px; }
 #transferPop p { margin: 4px 0 12px; color: var(--muted); font-size: var(--t-s); }
 #transferPop .btn { width: 100%; min-height: max(38px, var(--ctl)); justify-content: flex-start; }
 #transferPop small { display: block; margin: 4px 0 12px; color: var(--muted); font-size: var(--t-s); }

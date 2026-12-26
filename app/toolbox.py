@@ -486,11 +486,12 @@ def _match(word: str, pieces: tuple[frozenset, frozenset]) -> float:
     return 1 if word in pieces[1] else 0.9 if stem in pieces[1] or (len(stem) > 4 and any(stem in t for t in pieces[1])) else 0
 
 
-def search(query: str, items: list[dict]) -> list[dict]:
+def search(query: str, items: list[dict], loose: bool = False) -> list[dict]:
     """하려는 일에 맞는 도구를 맞는 순서로. items는 collect()의 결과 전체.
     이름 > 하는 일·내 메모 > 노트가 설명한 글과 쓰는 곳 순으로 무겁게 보고, 종류·태그는 보지 않는다 ('MCP'만 겹친 도구가 줄줄이 나온다).
     요청의 흔한 낱말 한둘만 겹친 도구는 버리므로 맞는 것이 없으면 빈 목록이다. 요청을 거의 다 담은 도구는 점수가 낮아도 남긴다
-    (노트가 딸린 줄에서만 설명한 도구는 '한글 문서 읽기' 같은 짧은 요청에서 점수가 낮다)."""
+    (노트가 딸린 줄에서만 설명한 도구는 '한글 문서 읽기' 같은 짧은 요청에서 점수가 낮다).
+    loose면 버리지 않고 겹치는 순서대로 다 준다 (뒤에서 AI가 한 번 더 거르는 창고 알림용)."""
     asked = P._ASKING_RE.sub(" ", query.lower())
     for text in (_KIND_WORD.sub(" ", asked), asked, query.lower()):
         words = list(dict.fromkeys(P._stem_ko(w) for w in _WORD.findall(text) if len(w) > 1 or w >= "가"))
@@ -516,7 +517,7 @@ def search(query: str, items: list[dict]) -> list[dict]:
         ranked.append((score * (1 + 0.01 * min(len(it["sources"]), 5)), covers, it))   # 많이 나온 도구는 점수가 거의 같을 때만 앞에
     ranked.sort(key=lambda x: -x[0])
     least = min(2.0, 0.2 * sum(worth))
-    return [it for score, covers, it in ranked if score > 0 and score >= 0.4 * ranked[0][0] and (covers or score >= least)]
+    return [it for score, covers, it in ranked if score > 0 and (loose or score >= 0.4 * ranked[0][0] and (covers or score >= least))]
 
 
 def _own_repo(name: str, repo: str) -> bool:

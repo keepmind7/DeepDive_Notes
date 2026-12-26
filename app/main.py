@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import config, export_obsidian, guide, installed, pipeline, toolbox, transfer, usage, village, voyage
+from . import config, export_obsidian, guide, installed, pipeline, sync, toolbox, transfer, usage, village, voyage
 
 STATIC = Path(__file__).parent / "static"
 
@@ -454,6 +454,17 @@ async def transfer_import(request: Request):
             f.write(chunk)
         f.seek(0)
         return await run_in_threadpool(transfer.import_zip, f)
+
+
+@app.get("/api/sync")
+def sync_status():
+    return sync.status()
+
+
+@app.post("/api/sync")
+def sync_run():
+    """notes 폴더를 내 비공개 GitHub 저장소와 맞춘다."""
+    return sync.run()
 
 
 class PickIn(BaseModel):

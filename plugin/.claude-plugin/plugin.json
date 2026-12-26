@@ -1,4 +1,13 @@
 {
   "name": "deepdive",
-  "description": "DeepDive Notes 앱에 내가 쌓은 도구 창고에서 스킬·플러그인·MCP·오픈소스를 먼저 찾고, 없으면 외부에서 찾는다"
+  "description": "DeepDive Notes 앱에 내가 쌓은 도구 창고에서 스킬·플러그인·MCP·오픈소스를 먼저 찾고, 없으면 외부에서 찾는다",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "hints": {
+      "type": "boolean",
+      "title": "창고 알림",
+      "description": "일을 시키면 내 창고에서 맞는 도구를 찾아 입력창 위에 알립니다. 찾을 때 작은 모델(haiku)을 한 번 씁니다.",
+      "default": true
+    }
+  }
 }
