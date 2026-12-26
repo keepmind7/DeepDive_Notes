@@ -638,6 +638,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 #tbUse { width: 460px; padding: 16px; }
 #tbUse h3 { padding-left: 0; }
 #tbUse .tbcmd { margin-bottom: 4px; }
+#tbUse p { margin: 0 0 8px; }
 #tbUse .tbcmd code { flex: 1; word-break: break-all; }
 #tbUse [data-help-close] { margin-top: 12px; }
 #graphHelp ul { margin: 8px 0; padding-left: 20px; }

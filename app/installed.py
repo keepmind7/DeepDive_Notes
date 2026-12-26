@@ -1,4 +1,4 @@
-"""이 PC의 Claude Code·Codex에 설치한 스킬·플러그인·MCP 이름과 사용 횟수를 읽는다 (픽셀 마을에서 쓴다).
+"""이 PC의 Claude Code·Codex에 설치한 스킬·플러그인·MCP 이름과 사용 횟수를 읽는다 (픽셀 마을과 도구 창고에서 쓴다).
 
 읽기만 하고, 설정 파일에서 이름과 횟수 말고는 꺼내지 않는다 (주소·토큰·프로젝트 경로는 화면으로 보내지 않는다).
 사용 횟수는 Claude Code가 ~/.claude.json에 세어 둔 스킬·플러그인 기록이다. MCP와 Codex는 기록이 없어 '모름'(None)이다.
@@ -98,27 +98,38 @@ def _names(it: dict) -> tuple[set[str], set[str]]:
     return own, {n.lower() for n in named}
 
 
-def village() -> dict:
-    """창고 항목마다 installed(설치한 곳)·uses·last_used를 붙이고, 창고에 없는 설치 도구는 extra, 도구가 없는 노트는 knowledge로 준다."""
-    items, found = T.collect(), scan()
+def _attach(items: list[dict], tools: list[dict]) -> list[dict]:
+    """창고 항목마다 installed(설치한 곳)·uses·last_used를 붙이고, 창고에 없는 설치 도구를 돌려준다."""
     names = [(it, *_names(it)) for it in items]
     for it in items:
         it.update(installed=[], uses=None, last_used="")
-    extra, marks = [], T.load_user()   # 창고에 없는 도구에도 '써 봄'을 표시할 수 있다 (extra:이름)
-    for t in found["tools"]:
+    extra = []
+    for t in tools:
         key = t["name"].lower()
         if key in SELF:
             continue
         hit = next((it for it, own, _ in names if key in own), None) or next((it for it, _, cmd in names if key in cmd), None)
         if not hit:
-            mark = marks.get(f"extra:{key}")
-            extra.append({**t, "status": _dict(mark).get("status") or ""})
+            extra.append(t)
             continue
         hit.setdefault("installed_as", key)
         hit["installed"] = sorted({*hit["installed"], *t["where"]})
         if t["uses"] is not None:
             hit["uses"] = (hit["uses"] or 0) + t["uses"]
             hit["last_used"] = max(hit["last_used"], t["last_used"])
+    return extra
+
+
+def mark(items: list[dict]) -> list[dict]:
+    """도구 창고 목록에 이 PC에 설치한 것인지 표시한다."""
+    _attach(items, scan()["tools"])
+    return items
+
+
+def village() -> dict:
+    """창고 항목(_attach), 창고에 없는 설치 도구 extra, 도구가 없는 노트 knowledge."""
+    items, found, marks = T.collect(), scan(), T.load_user()   # 창고에 없는 도구에도 '써 봄'을 표시할 수 있다 (extra:이름)
+    extra = [{**t, "status": _dict(marks.get(f"extra:{t['name'].lower()}")).get("status") or ""} for t in _attach(items, found["tools"])]
     # 도구가 나오지 않은 노트 = 지식 노트 ('기타' 구역의 책)
     used = {s["id"] for it in items for s in it["sources"]}
     knowledge = [{"id": m["id"], "title": m.get("title") or m["id"], "date": (m.get("created_at") or "")[:10], "kind": m.get("kind")}

@@ -50,11 +50,12 @@ flowchart LR
 | 필요한 것 | 하는 일 |
 |---|---|
 | [Python 3.11 이상](https://www.python.org/downloads/) | 앱을 실행합니다. Mac에 원래 있는 Python은 3.9라서 새로 받아야 합니다 |
+| [Git](https://git-scm.com/downloads) | 앱을 내려받고 업데이트합니다. Mac은 `git`을 처음 쓸 때 뜨는 창에서 설치해도 됩니다 |
 | [Claude Code](https://code.claude.com/docs/en/setup) | 요약하고 질문에 답합니다. **유료 구독**(Pro, Max 등)이 필요합니다 |
 | [Antigravity CLI](https://antigravity.google/docs/cli/install) (`agy`) | Gemini로 영상과 이미지를 읽습니다. Google 계정으로 로그인합니다 |
 | [Node.js](https://nodejs.org/) (권장) | 유튜브 영상을 더 안정적으로 받습니다 |
 
-Claude Code와 agy는 한 줄씩 붙여 넣어 설치합니다.
+Claude Code와 agy는 터미널에 한 줄씩 붙여 넣어 설치합니다. Windows는 시작 메뉴에서 **PowerShell**, Mac은 Spotlight(⌘+Space)에서 **터미널**을 찾아 엽니다.
 
 ```powershell
 # Windows (PowerShell)
@@ -67,11 +68,11 @@ curl -fsSL https://claude.ai/install.sh | bash
 curl -fsSL https://antigravity.google/cli/install.sh | bash
 ```
 
-설치가 끝나면 새 창에서 `claude`와 `agy`를 **한 번씩 실행해 로그인**합니다.
+설치가 끝나면 터미널을 새로 열고 `claude`와 `agy`를 **한 번씩 실행해 로그인**합니다.
 
 ### 2. 받아서 켜기
 
-**Windows**: 아래를 실행한 뒤 폴더의 `run.bat`을 더블클릭합니다.
+**Windows**: PowerShell에서 아래를 실행합니다. 내 사용자 폴더에 `DeepDive_Notes`가 생기면 그 안의 `run.bat`을 더블클릭합니다.
 ```powershell
 git clone https://github.com/keepmind7/DeepDive_Notes.git
 cd DeepDive_Notes
@@ -95,7 +96,7 @@ cd DeepDive_Notes
 
 연결해 두면 Claude Code나 Codex가 도구를 추천할 때 **내 창고에서 먼저 찾고, 맞는 것이 없을 때만 밖에서** 찾습니다.
 
-**1. 등록하기.** 앱을 한 번 켠 컴퓨터에서, Claude Code나 Codex 대화창에 붙여 넣습니다.
+**1. 등록하기.** 앱을 한 번 켠 컴퓨터에서, Claude Code나 Codex 대화창에 붙여 넣습니다. ChatGPT를 쓴다면 같은 계정으로 쓰는 Codex에 등록하면 됩니다.
 
 > https://github.com/keepmind7/DeepDive_Notes 플러그인으로 등록해 줘
 
@@ -113,9 +114,22 @@ codex plugin add deepdive@deepdive
 
 > 영상 편집에 쓸 만한 도구 있어?
 
-결과에는 **내 창고**에서 찾았는지 **외부**에서 찾았는지 표시됩니다. 비슷한 도구가 여럿이면 저장소를 열어 비교하고 하나를 골라 이유와 함께 추천합니다. 설치는 물어본 뒤에 합니다.
+답에 **내 창고**라고 나오면 연결된 것입니다. 밖에서 찾은 것은 **외부**라고 나옵니다. 비슷한 도구가 여럿이면 저장소를 열어 비교하고 하나를 골라 이유와 함께 추천합니다. 설치는 물어본 뒤에 합니다.
 
 밖에서 찾아 쓰기로 한 도구는 **내 창고에 저장**되어 다음부터 먼저 나옵니다.
+
+**3. 업데이트하기.** 앱을 업데이트했으면 플러그인도 업데이트하고 새 대화를 엽니다.
+```bash
+# 앱: 끄고 앱 폴더에서 실행한 뒤 다시 켭니다
+git pull
+
+# Claude Code (두 줄을 차례로. 윗줄을 빼면 예전 버전인데도 최신이라고 나옵니다)
+claude plugin marketplace update deepdive
+claude plugin update deepdive@deepdive
+
+# Codex
+codex plugin marketplace upgrade deepdive
+```
 
 - 플러그인은 **그 컴퓨터의 `notes/` 폴더**를 읽습니다. 노트를 쌓아야 찾을 것이 생기고, 새 노트는 바로 반영됩니다.
 - 등록은 컴퓨터마다 한 번만 합니다. 그 뒤로는 앱이 꺼져 있어도 찾습니다.

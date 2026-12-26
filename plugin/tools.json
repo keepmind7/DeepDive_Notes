@@ -29,7 +29,7 @@
               "MCP",
               "오픈소스"
             ],
-            "description": "이 종류만 찾기"
+            "description": "이 종류만 찾기. 다른 종류가 더 잘 맞으면 other_types로 함께 돌려준다"
           },
           "limit": {
             "type": "integer",

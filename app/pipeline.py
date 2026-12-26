@@ -2840,22 +2840,35 @@ def _lowered(text: str) -> str:
 
 
 def search_notes(q: str = "", tag: str = "") -> list[dict]:
+    """q가 있으면 잘 맞는 순서로. 찾는 말이 글자 그대로 다 있는 노트에, 조사나 표현이 달라도 내용이 맞는 노트를 10개까지 더한다."""
     terms = [t for t in q.lower().split() if t]
     out = []
     metas = list_notes()
+    rows = [m for m in metas if not tag or tag.lower() in [t.lower() for t in m.get("tags") or []]]
+    fits: dict[str, tuple] = {}   # 노트 id → (순서를 정할 점수, 발췌)
+    if terms:
+        docs = [{"meta": m, **{k: _read_cached(config.NOTES_DIR / m["id"] / f"{k}.md") for k in ("memo", "summary", "extract")}} for m in rows]
+        scored = _score_notes(q, docs)
+        least = 0.3 * max((s for s, _ in scored), default=0)
+        near = []
+        looks = terms[:1] + [w for word in _query_words(q) for w in word]
+        for d, (score, share) in zip(docs, scored):
+            texts = [d["memo"], d["summary"], d["extract"]]
+            head = f"{d['meta'].get('title') or ''}\n{' '.join(d['meta'].get('tags') or [])}".lower()
+            lows = [_lowered(t) for t in texts]
+            exact = all(t in head or any(t in low for low in lows) for t in terms)
+            if exact or (score > 0 and score >= least and share >= 0.5):
+                snippet = next(filter(None, (_snippet(t, w) for w in (terms[:1] if exact else looks) for t in texts)), None)
+                fits[d["meta"]["id"]] = (score * (1.5 if exact else 1), snippet)
+                near += [] if exact else [(score, d["meta"]["id"])]
+        for _, nid in sorted(near)[:-10]:
+            del fits[nid]
+        rows = sorted((m for m in rows if m["id"] in fits), key=lambda m: -fits[m["id"]][0])
     held = {d.name for d in unfinished_swaps()}   # 노트마다 표시 파일을 여는 것보다 한 번에 찾는 쪽이 빠르다
     by_url = None
-    for meta in metas:
-        if tag and tag.lower() not in [t.lower() for t in meta.get("tags") or []]:
-            continue
+    for meta in rows:
         if terms:
-            d = config.NOTES_DIR / meta["id"]
-            texts = [_read_cached(d / n) for n in ("memo.md", "summary.md", "extract.md")]
-            head = f"{meta.get('title') or ''}\n{' '.join(meta.get('tags') or [])}".lower()
-            lows = [_lowered(t) for t in texts]
-            if not all(t in head or any(t in low for low in lows) for t in terms):
-                continue
-            meta = {**meta, "snippet": next(filter(None, (_snippet(t, terms[0]) for t in texts)), None)}
+            meta = {**meta, "snippet": fits[meta["id"]][1]}
         meta = {k: v for k, v in meta.items() if k not in ("retry_log", "next_extras")}   # 재시도 기록은 노트 상세에서만
         swap = swap_state(meta["id"]) if meta["id"] in held else None   # 화면이 '분석 완료'와 따로 보여 준다
         if swap:
@@ -3205,7 +3218,33 @@ _ASKING_RE = re.compile(
     r"|(?:정리|설명|요약|추천|비교)(?:해서|하고|해?\s*(?:줘|줘요|줄래|주세요|봐))"   # '영상 요약 스킬'처럼 주제일 때는 남긴다
     r"|(?:노트|내용|핵심|부분|방법|것|거|점)들?(?:만|을|를|은|는|이|가|의|에|에서|마다|도|중에|중에서)?|법[을은이]?"
     r"|관련(?:된|해서|해)?|관한|관해서?|대한|대해서?|저장한|모아|모은|지금까지|지금|먼저|바로|잘|좀|더|다|꼭"
-    r"|해|줘|줄래|주세요|중에서?|있어요?|있는|있나|있을까|뭐|뭐야|뭐가|무엇이?|뭔가|어떤|어떻게|만한|볼|써|쓰는|쓸|하는|되는|좋은|좋아|왜)(?!\w)")
+    r"|해|줘|줄래|주세요|주는|중에서?|있어요?|있는|있나|있었나|있을까|있던데|없나|없을까|뭐|뭐야|뭐가|뭐였지|추천해|싶은데|싶어|무엇이?|뭔가|어떤|어떻게|만한|볼|써|쓰는|쓸|하는|되는|좋은|좋아|왜)(?!\w)")
+
+
+# 같은 뜻으로 섞어 쓰는 말. 한쪽으로 찾아도 다른 쪽으로 적힌 노트와 도구가 나온다 (도구 창고 찾기도 쓴다)
+_SAME = {w: [o for o in g if o != w] for g in (x.split() for x in (
+    "ppt pptx 피피티 파워포인트 powerpoint 발표자료 슬라이드 slide|gpt chatgpt 지피티 챗지피티|클로드 claude|제미나이 gemini|코덱스 codex|"
+    "깃허브 github|유튜브 youtube|옵시디언 obsidian|노션 notion|엑셀 excel|한글 hwp|홈페이지 웹사이트 사이트 website|러스트 rust|폰 휴대폰 핸드폰 스마트폰 공기계|"
+    "크롤링 crawl|스크래핑 scrap|리뷰 review|브라우저 brows 크롬 chrom|디자인 design|토큰 token|메모리 memory|테스트 test|에이전트 agent|게임 game|"
+    "이미지 image|다이어그램 diagram|데이터베이스 database|마케팅 market|로고 logo|프롬프트 prompt|워크플로 workflow|"
+    "터미널 terminal|디버깅 debugg|보안 security|코드 code").split("|")) for w in g}
+_TAIL_RE = re.compile(r"(?<=[가-힣]{2})(?:에서|으로|하는|하기|하고|하게|해서|했던|이랑|까지|부터|처럼|이나|은|는|이|가|을|를|에|로|와|과|랑|도|만|의|나|한|할|된)$")
+
+
+def _stem_ko(w: str) -> str:
+    """낱말 끝의 조사와 어미를 뗀다 ('아끼는' → '아끼'). 이·은·을·과는 받침 뒤에, 가·를·와는 받침 없는 글자 뒤에만 붙는다 ('와이파이'는 그대로)."""
+    if not (m := _TAIL_RE.search(w)):
+        return w
+    closed = (ord(w[m.start() - 1]) - 0xAC00) % 28 > 0
+    return w if m[0] in ("이", "은", "을", "과") and not closed or m[0] in ("가", "를", "와") and closed else w[:m.start()]
+
+
+def _query_words(query: str) -> list[list[str]]:
+    """찾는 말 → 낱말마다 [그 낱말, 같은 뜻의 다른 말 …]. '알려줘'·'하는 법'처럼 부탁하는 말은 그 말뿐일 때만 쓴다."""
+    query = query.lower()
+    topic = _ASKING_RE.sub(" ", query)
+    stems = dict.fromkeys(_stem_ko(w) for w in _WORD_RE.findall(topic if _terms(topic) else query))
+    return [[w, *_SAME.get(w, ())] for w in stems if len(w) > 1 or w in _SAME]
 
 
 # 질문마다 모든 노트 본문을 다시 낱말로 나누면 노트 300개에서 몇 초가 걸린다. 같은 글이면 결과를 재사용한다
@@ -3218,41 +3257,48 @@ def _term_stats(text: str) -> tuple[Counter, int]:
     if hit is None:
         terms = _terms(text)
         hit = (Counter(terms), len(terms))
-        if len(_tf_cache) > 3000:
+        if len(_tf_cache) > 4500:   # 노트마다 셋(제목·태그·메모, 요약, 추출본)
             _tf_cache.clear()
         _tf_cache[text] = hit
     return hit
 
 
-def _bm25(q: set[str], texts: list[str]) -> list[float]:
-    """BM25. 모든 노트에 나오는 말(예: AI 노트만 모았을 때의 'AI')도 조금은 점수가 되도록 idf 하한을 둔다."""
+def _bm25(words: list[list[str]], texts: list[str]) -> list[list[float]]:
+    """글마다 [낱말별 점수]. 낱말마다 같은 뜻의 말 가운데 가장 잘 맞는 것을 세고, 긴 낱말은 조각이 절반은 맞아야 센다.
+    모든 노트에 나오는 말(예: AI 노트만 모았을 때의 'AI')도 조금은 점수가 되도록 idf 하한을 둔다."""
     if not texts:
         return []
-    tfs, lens = [], []
-    for text in texts:
-        counts, length = _term_stats(text)
-        tfs.append({t: counts[t] for t in q if t in counts})
-        lens.append(length)
-    n, avg = len(texts), (sum(lens) / len(lens)) or 1.0
-    df = {t: sum(1 for tf in tfs if t in tf) for t in q}
+    stats = [_term_stats(t) for t in texts]
+    n, avg = len(texts), (sum(length for _, length in stats) / len(texts)) or 1.0
+    forms = [[t for f in word if (t := _terms(f))] for word in words]
+    df = {t: sum(1 for counts, _ in stats if t in counts) for word in forms for f in word for t in f}
+    idf = {t: max(0.2, math.log(1 + (n - d + 0.5) / (d + 0.5))) for t, d in df.items()}
     k1, b = 1.2, 0.75
-    return [sum(max(0.2, math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))) * f * (k1 + 1)
-                / (f + k1 * (1 - b + b * length / avg)) for t, f in tf.items())
-            for tf, length in zip(tfs, lens)]
+    out = []
+    for counts, length in stats:
+        norm, row = k1 * (1 - b + b * length / avg), []
+        for word in forms:
+            hits = [(f, [t for t in f if t in counts]) for f in word]
+            row.append(max((sum(idf[t] * counts[t] * (k1 + 1) / (counts[t] + norm) for t in here) / math.sqrt(len(f))
+                            for f, here in hits if len(here) * 2 >= len(f)), default=0.0))
+        out.append(row)
+    return out
+
+
+def _score_notes(query: str, docs: list[dict]) -> list[tuple[float, float]]:
+    """노트마다 (찾는 말에 맞는 점수, 제목·태그·메모·요약에 나온 낱말의 비율). 제목·태그·내 메모 > 요약 > 추출본 순으로 무겁게 본다.
+    따로 세는 이유: 긴 영상 추출본은 흔한 말이 수백 번 나와 제목에 담긴 주제를 묻어 버린다.
+    docs: {"meta", "summary", "memo", "extract"}"""
+    words = _query_words(query)
+    head = _bm25(words, [f"{d['meta'].get('title') or ''}\n{' '.join(d['meta'].get('tags') or [])}\n{d['memo']}" for d in docs])
+    summary, extract = (_bm25(words, [d[k] for d in docs]) for k in ("summary", "extract"))
+    return [(3 * sum(h) + sum(s) + 0.3 * sum(e), sum(1 for x, y in zip(h, s) if x or y) / max(1, len(words)))
+            for h, s, e in zip(head, summary, extract)]
 
 
 def _rank_notes(query: str, docs: list[dict], graph: dict) -> list[tuple[float, dict]]:
-    """(제목·태그·내 메모 점수 × 2) + 본문(요약·추출본) 점수 + 그래프 보너스.
-    둘을 따로 세는 이유: 긴 영상 추출본은 흔한 말이 수백 번 나와 제목에 담긴 주제를 묻어 버린다.
-    그래프 보너스: 메모 링크·묶음으로 이어진 노트가 높은 점수를 받으면 조금 따라 올라간다.
-    docs: {"meta", "summary", "memo", "extract"}. 점수가 0인 노트는 빼고 높은 순으로."""
-    q = set(_terms(query))
-    if not q or not docs:
-        return []
-    head = _bm25(q, [f"{d['meta'].get('title') or ''}\n{' '.join(d['meta'].get('tags') or [])}\n{d['memo']}"
-                     for d in docs])
-    body = _bm25(q, [f"{d['summary']}\n{d['extract']}" for d in docs])
-    scores = {d["meta"]["id"]: 2 * h + c for d, h, c in zip(docs, head, body)}
+    """질문에 맞는 노트를 높은 점수부터 (0점은 빼고). 메모 링크·묶음으로 이어진 노트가 높은 점수를 받으면 조금 따라 올라간다."""
+    scores = {d["meta"]["id"]: s for d, (s, _) in zip(docs, _score_notes(query, docs))}
     bonus: dict[str, float] = {}
     for link in graph["links"]:
         a, c = link["source"], link["target"]
@@ -3342,8 +3388,6 @@ def _graph_context(query: str) -> tuple[str, list[dict]]:
     docs, graph = _graph_docs(), link_graph()
     if not docs:
         raise UserError("아직 분석이 끝난 노트가 없습니다.")
-    topic = _ASKING_RE.sub(" ", query)
-    query = topic if _terms(topic) else query
     ranked = _rank_notes(query, docs, graph)
     chosen = [d for s, d in ranked if s >= ranked[0][0] * 0.3][:config.GRAPH_CHAT_NOTES] if ranked else []
     titles = {n["id"]: n.get("title") or n["id"] for n in graph["nodes"]}
@@ -3386,7 +3430,7 @@ def _graph_context(query: str) -> tuple[str, list[dict]]:
 
     # 원문 추출본: 짧은 것부터 남은 양을 고르게 나눠 넣고(남으면 다음 노트로), 넘치는 노트는
     # 질문 낱말이 나오는 문단과 그 앞뒤만 넣는다
-    q = set(_terms(query))
+    q = {t for word in _query_words(query) for f in word for t in _terms(f)}
     extracts: dict[str, str] = {}
     pending = sorted((d for d in chosen if d["extract"].strip()), key=lambda d: len(d["extract"]))
     for k, d in enumerate(pending):
@@ -3407,14 +3451,27 @@ def _graph_context(query: str) -> tuple[str, list[dict]]:
     return text, [{"id": d["meta"]["id"], "title": _title_of(d["meta"])} for d in chosen]
 
 
+_REFER_RE = re.compile(r"(?<!\w)(?:그|이|저)(?:거|것|건|게|중|럼)?(?:[은는이가을를도로에]|에서)?(?!\w)|번째|방금|아까|위에")
+
+
+def _with_topic(message: str, chat: list[dict]) -> str:
+    """이어지는 질문("그거 더 자세히", "무료야?")은 무엇을 묻는지 정한 앞 질문까지 붙여서 찾는다.
+    주제가 분명한 새 질문에는 붙이지 않는다 (앞 주제의 노트가 새 주제의 노트를 밀어낸다)."""
+    docs, asked = _graph_docs(), [message]
+    clear = 3.6 * math.log(len(docs) + 1)   # 드문 낱말이 제목이나 요약에 나오는 질문은 이 점수를 넘는다
+    for prev in [m["content"] for m in reversed(chat) if m["role"] == "user"][:3]:
+        if not _REFER_RE.search(asked[-1]) and max((s for s, _ in _score_notes(asked[-1], docs)), default=0) >= clear:
+            break
+        asked.append(prev)
+    return "\n".join(asked)
+
+
 def graph_chat_stream(message: str, scope: str = "general"):
     """노트 전체를 대상으로 답한다. {"sources": [...]} → {"delta"} … → {"done", "content", "sources"}"""
     if scope not in CHAT_SCOPES:
         raise UserError(f"알 수 없는 답변 범위: {scope}")
     chat = read_graph_chat()
-    # 이어지는 질문("그거 더 자세히")도 찾을 수 있게 바로 앞 질문을 함께 검색한다
-    prev = next((m["content"] for m in reversed(chat) if m["role"] == "user"), "")
-    context, sources = _graph_context(f"{message}\n{prev}")
+    context, sources = _graph_context(_with_topic(message, chat))
     yield {"sources": sources}
     prompt = context + "\n\n" + _history_block(chat) + _inside("question", message) + "\n"
     system = _prompt("graph_chat.md") + "\n\n" + _prompt(CHAT_SCOPES[scope])

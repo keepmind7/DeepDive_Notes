@@ -458,12 +458,7 @@ def about(key: str) -> str:
 
 
 # 어느 도구에나 맞는 말. 하려는 일이 따로 적혀 있으면 찾는 낱말에서 뺀다
-_KIND_WORD = re.compile(r"(?<!\w)(?:claude\s*code|클로드\s*코드|(?:스킬|플러그인|도구|툴|오픈소스|추천)(?:을|를|은|는|이|가|로|으로)?|skills?|plugins?|tools?|mcp)(?!\w)")
-# 소리 나는 대로 적은 영어 (한 묶음은 같은 말로 본다). 노트에는 영어 이름(firecrawl)만 있거나 한국어 설명만 있기도 해서 한쪽 말로만 찾아도 둘 다 본다
-_LOAN = {w: g.split() for g in (
-    "크롤링 crawl|스크래핑 scrap|리뷰 review|브라우저 brows 크롬 chrom|디자인 design|토큰 token|메모리 memory|테스트 test|에이전트 agent|게임 game|"
-    "이미지 image|다이어그램 diagram|슬라이드 slide|데이터베이스 database|마케팅 market|로고 logo|프롬프트 prompt|워크플로 workflow|"
-    "터미널 terminal|디버깅 debugg|보안 security|코드 code").split("|") for w in g.split()}
+_KIND_WORD = re.compile(r"(?<!\w)(?:claude\s*code|클로드\s*코드|(?:스킬|플러그인|도구|툴|오픈소스|프로그램|앱|추천)(?:을|를|은|는|이|가|로|으로)?|skills?|plugins?|tools?|mcp)(?!\w)")
 
 
 def _stem(w: str) -> str:
@@ -491,18 +486,18 @@ def _match(word: str, pieces: tuple[frozenset, frozenset]) -> float:
     return 1 if word in pieces[1] else 0.9 if stem in pieces[1] or (len(stem) > 4 and any(stem in t for t in pieces[1])) else 0
 
 
-def search(query: str, items: list[dict], kind: str = "") -> list[dict]:
-    """하려는 일에 맞는 도구를 맞는 순서로. items는 collect()의 결과 전체 (kind는 그 가운데 이 종류만).
+def search(query: str, items: list[dict]) -> list[dict]:
+    """하려는 일에 맞는 도구를 맞는 순서로. items는 collect()의 결과 전체.
     이름 > 하는 일·내 메모 > 노트가 설명한 글과 쓰는 곳 순으로 무겁게 보고, 종류·태그는 보지 않는다 ('MCP'만 겹친 도구가 줄줄이 나온다).
     요청의 흔한 낱말 한둘만 겹친 도구는 버리므로 맞는 것이 없으면 빈 목록이다. 요청을 거의 다 담은 도구는 점수가 낮아도 남긴다
     (노트가 딸린 줄에서만 설명한 도구는 '한글 문서 읽기' 같은 짧은 요청에서 점수가 낮다)."""
     asked = P._ASKING_RE.sub(" ", query.lower())
     for text in (_KIND_WORD.sub(" ", asked), asked, query.lower()):
-        words = list(dict.fromkeys(w for w in _WORD.findall(text) if len(w) > 1 or w >= "가"))
+        words = list(dict.fromkeys(P._stem_ko(w) for w in _WORD.findall(text) if len(w) > 1 or w >= "가"))
         if words:
             break
-    stems = {_stem(w) for w in words}
-    forms = [(w, *(o for o in _LOAN.get(_stem(w), ()) if o not in stems)) for w in words]
+    stems = {_stem(w) for w in words}   # 노트에는 영어 이름(firecrawl)만 있거나 한국어 설명만 있기도 해서 같은 뜻의 말도 함께 본다
+    forms = [(w, *(o for o in P._SAME.get(_stem(w), ()) if o not in stems)) for w in words]
     hits = []
     for it in items:
         found = it.get("found", ())   # 밖에서 찾아 넣은 기록
@@ -514,8 +509,6 @@ def search(query: str, items: list[dict], kind: str = "") -> list[dict]:
     worth = [math.log(1 + (n - d + 0.5) / (d + 0.5)) for d in df]
     ranked = []
     for it, hit in zip(items, hits):
-        if kind and it["type"] != kind:
-            continue
         weights = [6 * name + 2 * desc + 0.7 * told for name, desc, told in hit]
         score = sum(f * w / (w + 2.5) for f, w in zip(worth, weights))
         best = [max(h) for h in hit]

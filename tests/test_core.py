@@ -830,6 +830,9 @@ def test_search_notes_memo_tag_and_snippet(notes_dir):
     assert [m["id"] for m in P.search_notes("rag", tag="ai")] == [a]    # 태그 필터는 대소문자 무시
     assert P.search_notes("rag", tag="기획") == []
     assert "RAG" in P.search_notes("rag")[0]["snippet"]
+    # 조사와 표현이 달라도 찾는다
+    c = _done_note(notes_dir, "집 와이파이 속도 두 배로", "공유기 자리를 옮겨 인터넷이 빨라졌다")
+    assert [m["id"] for m in P.search_notes("느린 와이파이는")] == [c]
 
 
 # ---------- 그래프 채팅 (노트 전체에 대한 질문) ----------
@@ -915,6 +918,18 @@ def test_graph_context_ignores_asking_words(notes_dir):
     _, sources = P._graph_context("스킬 잘 쓰는 방법을 정리해 줘")
     assert [s["id"] for s in sources] == [skill]
     assert P._graph_context("쓰는 방법 정리해 줘")[1]   # 그 말뿐이면 그대로 찾는다
+
+
+def test_new_topic_question_does_not_drag_the_previous_topic(notes_dir):
+    """새 주제에는 앞 질문의 노트를 섞지 않고, '그거 더 자세히' 같은 이어지는 질문은 앞 질문까지 붙여 찾는다."""
+    edit = _done_note(notes_dir, "영상 편집 자동화", "영상 편집 도구로 자막과 컷 편집을 한다")
+    wifi = _done_note(notes_dir, "와이파이 점검", "와이파이 공유기를 점검한다")
+    for i in range(8):
+        _done_note(notes_dir, f"다른 노트 {i}", "요리와 운동")
+    chat = [{"role": "user", "content": "영상 편집 도구 알려줘"}, {"role": "assistant", "content": "…"}]
+    pick = lambda q: [s["id"] for s in P._graph_context(P._with_topic(q, chat))[1]]
+    assert pick("와이파이 점검은 어떻게 해?") == [wifi]
+    assert pick("그거 더 자세히")[0] == edit and pick("무료야?")[0] == edit
 
 
 def test_graph_chat_without_notes_or_match(notes_dir, monkeypatch):
@@ -1707,8 +1722,10 @@ def test_toolbox_search_uses_what_notes_say_about_the_tool(notes_dir):
 github.com/firecrawl/firecrawl
 github.com/makenotion/notion-mcp
 """, encoding="utf-8")
-    keys = lambda q, kind="": [i["key"] for i in T.search(q, T.collect(), kind)]
+    keys = lambda q: [i["key"] for i in T.search(q, T.collect())]
     assert keys("웹 페이지 긁기") == ["gh:firecrawl/firecrawl"]
+    other = mcp_server.search_tools("노션 문서", "스킬")   # 종류를 정해도 더 잘 맞는 다른 종류를 알린다
+    assert other["items"] == [] and [i["type"] for i in other["other_types"]] == ["MCP"]
     assert keys("DB 조회 MCP") == [] and keys("노션 문서 MCP") == ["gh:makenotion/notion-mcp"]
 
 

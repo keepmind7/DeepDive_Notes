@@ -24,8 +24,14 @@ def _brief(it: dict) -> dict:
 def search_tools(query: str, type: str = "", limit: int = 8) -> dict:
     items = toolbox.collect()
     searched = sum(1 for i in items if not type or i["type"] == type)
-    found = [_brief(i) for i in toolbox.search(query, items, type)[:max(1, min(int(limit), 20))]]
-    if found:
+    ranked = toolbox.search(query, items)
+    found = [_brief(i) for i in ranked if not type or i["type"] == type][:max(1, min(int(limit), 20))]
+    # 종류를 정해 찾았는데 다른 종류가 더 잘 맞으면 그것도 알린다 ('브라우저 자동화 스킬'을 찾는데 창고에는 MCP로 있는 경우)
+    others = [_brief(i) for i in ranked[:3] if type and i["type"] != type]
+    if others:
+        todo = (f"{type}만 찾았지만 other_types에 있는 다른 종류의 도구가 더 잘 맞는다. 함께 보고, 하려는 일에 맞으면 종류가 다르다고 알리며 추천한다. "
+                "자세한 것은 get_tool로 본다.")
+    elif found:
         todo = ("맞는 것을 get_tool로 자세히 본다. 둘 이상이면 저장소를 열어 비교하고 하나를 골라 이유와 함께 추천한다. "
                 "맞는 것이 없으면 웹에서 찾고, 사용자가 쓰기로 한 것은 save_tool로 창고에 넣는다.")
     elif not items:
@@ -34,7 +40,7 @@ def search_tools(query: str, type: str = "", limit: int = 8) -> dict:
         todo = f"창고에 도구 {len(items)}개가 있지만 {type} 종류는 없다. type을 빼고 다시 찾고, 그래도 없으면 웹에서 찾는다."
     else:
         todo = "이 낱말로는 나오지 않았다. 같은 뜻의 다른 말(예: 일정→캘린더 할일)로 바꿔 한 번 더 찾고, 그래도 없으면 웹에서 찾는다. 웹에서 찾아 쓰기로 한 것은 save_tool로 창고에 넣는다."
-    return {"items": found, "searched": searched, "next": todo}
+    return {"items": found, **({"other_types": others} if others else {}), "searched": searched, "next": todo}
 
 
 def get_tool(key: str) -> dict:

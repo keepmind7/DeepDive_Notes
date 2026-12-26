@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import config, export_obsidian, guide, pipeline, toolbox, transfer, usage, village
+from . import config, export_obsidian, guide, installed, pipeline, toolbox, transfer, usage, village
 
 STATIC = Path(__file__).parent / "static"
 
@@ -446,8 +446,14 @@ class PickIn(BaseModel):
 @app.get("/api/toolbox")
 def toolbox_list():
     """노트 요약에 나온 스킬·플러그인·MCP·GitHub 저장소 (+ 내가 붙인 ⭐·상태·메모)."""
-    return {"items": toolbox.collect(), "statuses": toolbox.STATUSES, "types": toolbox.TYPES,
+    return {"items": installed.mark(toolbox.collect()), "statuses": toolbox.STATUSES, "types": toolbox.TYPES,
             "themes": toolbox.THEMES, "theme_icons": toolbox.THEME_ICONS, "user_ok": toolbox.user_file_ok()}
+
+
+@app.get("/api/toolbox/search")
+def toolbox_search(q: str = ""):
+    """찾는 말에 맞는 도구의 key를 맞는 순서로 (Claude·Codex가 플러그인으로 찾을 때와 같은 찾기)."""
+    return {"keys": [it["key"] for it in toolbox.search(q, toolbox.collect())]}
 
 
 @app.get("/api/guide")
