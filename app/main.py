@@ -204,7 +204,8 @@ def _get_idle(nid: str, reextracting: bool = False) -> dict:
 
 @app.get("/")
 def index():
-    return FileResponse(STATIC / "index.html")
+    # 앱을 업데이트한 뒤 브라우저가 저장해 둔 예전 화면을 쓰지 않게 매번 확인시킨다
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/usage")
