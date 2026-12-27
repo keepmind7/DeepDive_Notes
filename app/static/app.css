@@ -334,8 +334,8 @@ mark { border-radius: 2px; background: var(--warn-soft); color: var(--ink); box-
 /* 숫자 */
 .srow { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 -12px; padding: 8px 12px; border-radius: var(--r); color: var(--ink); text-decoration: none; }
 .srow span { font-weight: 500; } .srow small { display: block; color: var(--muted); font-size: var(--t-s); font-weight: 400; }
-button.srow { width: calc(100% + 24px); border: 0; background: none; text-align: left; } .srow > .i { color: var(--muted); }
 .srow b { font-size: var(--t-xl); font-weight: 600; line-height: 1.2; }
+#homeSync:not(:empty) { margin-top: 12px; } #homeSync .btn { width: 100%; min-height: max(38px, var(--ctl)); } #homeSync small { display: block; margin-top: 8px; color: var(--muted); font-size: var(--t-s); }
 /* 날마다 쌓인 노트 */
 .days { display: flex; gap: 2px; height: 148px; margin-top: 8px; }
 .days > span { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; }

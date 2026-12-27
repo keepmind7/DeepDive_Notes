@@ -3846,7 +3846,7 @@ def test_guide_by_itself_reads_only_new_notes(notes_dir, monkeypatch):
     assert len(asked) == 2 and "사용량" in guide.guide()["job"]["error"]
 
 
-# ---------- 노트 맞추기 (GitHub) ----------
+# ---------- 노트 동기화 (GitHub) ----------
 
 def _sh(cwd, *args):
     r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8")

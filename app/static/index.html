@@ -9,7 +9,7 @@
 <script src="/static/vendor/purify.min.js"></script>
 <link rel="preload" href="/static/vendor/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>
 <!-- v 숫자: app.css·icons.js·guide.js·village.js를 고치면 올린다 (안 그러면 브라우저가 옛 파일을 계속 쓸 수 있다) -->
-<link rel="stylesheet" href="/static/app.css?v=8">
+<link rel="stylesheet" href="/static/app.css?v=9">
 </head>
 <body>
 <script src="/static/icons.js?v=3"></script>
@@ -1650,16 +1650,14 @@ $("gSave").addEventListener("click", exportNotes);
 $("gLoad").addEventListener("click", () => $("gFile").click());
 $("gFile").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importNotes(f); });
 
-// 노트 맞추기: notes 폴더가 내 비공개 GitHub 저장소에 연결되어 있으면 버튼 하나로 올리고 받는다 (홈과 이 창에 나온다)
+// 노트 동기화: notes 폴더가 내 비공개 GitHub 저장소에 연결되어 있으면 버튼 하나로 올리고 받는다 (홈과 이 창에 나온다)
 let sync = null, syncing = false;   // {linked, repo, at}
 const loadSync = () => api("/api/sync").then((s) => { sync = s; renderSync(); }, () => {});
 function renderSync() {
-  const last = sync?.at ? `마지막으로 맞춘 때 ${fmtWhen(sync.at)}` : "", mark = syncing ? `<span class="spinner"></span>` : ico("refresh"), off = syncing ? "disabled" : "";
-  if ($("homeSync")) $("homeSync").innerHTML = !sync?.linked ? "" : `<button type="button" class="srow" data-sync ${off}>
-    <span>${syncing ? "맞추는 중…" : "다른 PC와 노트 맞추기"}<small>${last || "아직 맞춘 적 없음"}</small></span>${mark}</button>`;
-  $("gSyncBox").innerHTML = !sync ? "" : sync.linked ? `<button type="button" class="btn line" data-sync ${off}>${mark}<span>${syncing ? "맞추는 중…" : "GitHub로 맞추기"}</span></button>
-      <small>이 PC에서 바뀐 노트는 올리고, 다른 PC에서 바뀐 노트는 받습니다.${last ? `<br>${last}` : ""}</small>`
-    : `<small>노트 폴더를 내 비공개 GitHub 저장소에 연결해 두면 버튼 하나로 맞출 수 있습니다. <a href="https://github.com/keepmind7/DeepDive_Notes#노트-보관" target="_blank" rel="noopener">연결하는 법</a></small>`;
+  const box = !sync?.linked ? "" : `<button type="button" class="btn line" data-sync ${syncing ? "disabled" : ""}>${syncing ? `<span class="spinner"></span>` : ico("refresh")}<span>${syncing ? "동기화하는 중…" : "노트 동기화"}</span></button>
+    <small>이 PC에서 바뀐 노트는 올리고, 다른 PC에서 바뀐 노트는 받습니다.<br>${sync.at ? `마지막 동기화 ${fmtWhen(sync.at)}` : "아직 동기화한 적 없음"}</small>`;
+  if ($("homeSync")) $("homeSync").innerHTML = box;
+  $("gSyncBox").innerHTML = box || (sync ? `<small>노트 폴더를 내 비공개 GitHub 저장소에 연결해 두면 버튼 하나로 동기화할 수 있습니다. <a href="https://github.com/keepmind7/DeepDive_Notes#노트-보관" target="_blank" rel="noopener">연결하는 법</a></small>` : "");
 }
 document.addEventListener("click", (e) => { if (e.target.closest("[data-sync]")) syncNotes(); });
 async function syncNotes() {
@@ -1669,8 +1667,8 @@ async function syncNotes() {
     if (memo.editing && !memo.conflict && memo.text !== memo.saved) await flushMemo();   // 쓰던 메모까지 올린다
     const r = await api("/api/sync", { method: "POST" });
     const busy = r.busy && `아직 처리 중이라 뺀 노트 ${r.busy}개`;
-    if (r.same) toast({ kind: "ok", title: "이미 맞춰져 있습니다", body: busy || "" });
-    else toast({ kind: "ok", timeout: r.picked.length ? 0 : 8000, title: "노트를 맞췄습니다", body: [r.got && `받은 노트 ${r.got}개`, r.sent && `올린 노트 ${r.sent}개`,
+    if (r.same) toast({ kind: "ok", title: "이미 동기화되어 있습니다", body: busy || "" });
+    else toast({ kind: "ok", timeout: r.picked.length ? 0 : 8000, title: "노트를 동기화했습니다", body: [r.got && `받은 노트 ${r.got}개`, r.sent && `올린 노트 ${r.sent}개`,
       r.gone && `다른 PC에서 지워 휴지통으로 옮긴 노트 ${r.gone}개`, !r.got && !r.sent && !r.gone && "도구 표시나 마을만 바뀌었습니다", busy,
       r.picked.length && `양쪽에서 요약이 바뀌어 최근 것을 쓴 노트: ${r.picked.join(", ")}`].filter(Boolean).join(" · ") });
     if (!r.same) {
@@ -1678,7 +1676,7 @@ async function syncNotes() {
       loadList();
       if (noteData) { lastRender = ""; refresh(); } else if (place !== "home") route();
     }
-  } catch (err) { toast({ kind: "err", timeout: 0, title: "노트 맞추기", body: err.message }); }
+  } catch (err) { toast({ kind: "err", timeout: 0, title: "노트 동기화", body: err.message }); }
   finally { syncing = false; loadSync(); renderSync(); if (pop?.id === "transferPop") closePop(true); }
 }
 

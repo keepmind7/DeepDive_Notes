@@ -1,4 +1,4 @@
-"""노트 맞추기: notes 폴더를 내 비공개 GitHub 저장소와 맞춘다. 다른 PC에서 더한 노트는 받고, 여기서 더한 노트는 올린다. AI를 쓰지 않는다.
+"""노트 동기화: notes 폴더를 내 비공개 GitHub 저장소와 맞춘다. 다른 PC에서 더한 노트는 받고, 여기서 더한 노트는 올린다. AI를 쓰지 않는다.
 
 - notes 폴더가 그 저장소에 연결되어 있어야 한다 (README '노트 보관'). 공개 저장소면 올리지 않는다.
 - 먼저 이 PC의 것을 커밋하고 합치므로, 어느 쪽 내용이든 저장소 기록에 남는다.
@@ -40,7 +40,7 @@ def _git(*args: str, cwd: Path | None = None, ok: tuple = (0,)) -> subprocess.Co
     try:
         r = subprocess.run(["git", *args], cwd=cwd or config.NOTES_DIR, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=600, creationflags=NO_WINDOW)
     except FileNotFoundError:
-        raise P.UserError("git이 없어 맞출 수 없습니다. https://git-scm.com/downloads 에서 설치한 뒤 앱을 다시 켜 주세요") from None
+        raise P.UserError("git이 없어 동기화할 수 없습니다. https://git-scm.com/downloads 에서 설치한 뒤 앱을 다시 켜 주세요") from None
     except subprocess.TimeoutExpired:
         raise P.UserError("GitHub의 응답이 너무 늦어 멈췄습니다. 노트는 그대로입니다. 잠시 뒤 다시 눌러 주세요") from None
     if r.returncode not in ok:
@@ -62,13 +62,13 @@ def _rev(name: str) -> str | None:
 
 def _explain(text: str) -> str:
     if re.search(r"Authentication failed|could not read (?:Username|Password)|terminal prompts disabled|Permission denied|Repository not found|interactivity", text, re.I):
-        return ("GitHub에 로그인되어 있지 않아 맞추지 못했습니다. 터미널에서 notes 폴더로 가 git pull을 한 번 실행해 로그인하거나, "
+        return ("GitHub에 로그인되어 있지 않아 동기화하지 못했습니다. 터미널에서 notes 폴더로 가 git pull을 한 번 실행해 로그인하거나, "
                 "GitHub CLI를 설치하고 gh auth login을 실행한 뒤 다시 눌러 주세요")
     if re.search(r"Could not resolve host|unable to access|Failed to connect|Connection (?:timed out|refused|reset)", text, re.I):
         return "GitHub에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요. 노트는 그대로입니다"
     if re.search(r"would be overwritten|rejected|fetch first|non-fast-forward", text, re.I):
-        return "맞추는 사이에 노트가 바뀌었습니다. 다시 한 번 눌러 주세요"
-    return f"노트를 맞추지 못했습니다. 노트는 그대로입니다 (git: {text.splitlines()[-1][:200] if text else '까닭을 알 수 없음'})"
+        return "동기화하는 사이에 노트가 바뀌었습니다. 다시 한 번 눌러 주세요"
+    return f"노트를 동기화하지 못했습니다. 노트는 그대로입니다 (git: {text.splitlines()[-1][:200] if text else '까닭을 알 수 없음'})"
 
 
 def _url() -> str | None:
@@ -78,7 +78,7 @@ def _url() -> str | None:
 
 
 def status() -> dict:
-    """연결되어 있는지와 마지막으로 맞춘 때 (화면 표시용). 저장소 주소에는 로그인 정보가 들어 있을 수 있어 이름만 준다."""
+    """연결되어 있는지와 마지막으로 동기화한 때 (화면 표시용). 저장소 주소에는 로그인 정보가 들어 있을 수 있어 이름만 준다."""
     try:
         url = _url()
     except (P.UserError, _GitError):
@@ -231,7 +231,7 @@ def _run() -> dict:
     busy = [m["id"] for m in P.list_notes() if m["status"] not in _READY or P.swap_state(m["id"])]
     _git("add", "-A", "--", ".", *(f":(exclude){nid}" for nid in busy))
     if _git("diff", "--cached", "--quiet", ok=(0, 1)).returncode:
-        _git(*_WHO, "commit", "-q", "-m", "노트 맞추기")
+        _git(*_WHO, "commit", "-q", "-m", "노트 동기화")
     _git("fetch", "-q", "origin")
     mine, other = _rev("HEAD"), _rev(f"refs/remotes/origin/{branch}")
     if not mine and not other:
@@ -260,7 +260,7 @@ def _run() -> dict:
 def run() -> dict:
     """got: 받은 노트 · gone: 다른 PC에서 지워 휴지통으로 옮긴 노트 · sent: 올린 노트 · picked: 양쪽에서 고쳐 최근 것을 쓴 노트 · busy: 처리 중이라 뺀 노트."""
     if not _one.acquire(blocking=False):
-        raise P.UserError("이미 맞추고 있습니다")
+        raise P.UserError("이미 동기화하고 있습니다")
     try:
         return _run()
     except _GitError as e:
