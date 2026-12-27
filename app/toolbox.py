@@ -491,7 +491,7 @@ def search(query: str, items: list[dict], loose: bool = False) -> list[dict]:
     이름 > 하는 일·내 메모 > 노트가 설명한 글과 쓰는 곳 순으로 무겁게 보고, 종류·태그는 보지 않는다 ('MCP'만 겹친 도구가 줄줄이 나온다).
     요청의 흔한 낱말 한둘만 겹친 도구는 버리므로 맞는 것이 없으면 빈 목록이다. 요청을 거의 다 담은 도구는 점수가 낮아도 남긴다
     (노트가 딸린 줄에서만 설명한 도구는 '한글 문서 읽기' 같은 짧은 요청에서 점수가 낮다).
-    loose면 버리지 않고 겹치는 순서대로 다 준다 (뒤에서 AI가 한 번 더 거르는 창고 알림용)."""
+    loose면 버리지 않고 겹치는 순서대로 다 준다 (app/recall.py가 노트에 나온 도구를 고를 때 쓴다)."""
     asked = P._ASKING_RE.sub(" ", query.lower())
     for text in (_KIND_WORD.sub(" ", asked), asked, query.lower()):
         words = list(dict.fromkeys(P._stem_ko(w) for w in _WORD.findall(text) if len(w) > 1 or w >= "가"))

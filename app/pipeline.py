@@ -3224,8 +3224,8 @@ _ASKING_RE = re.compile(
 # 같은 뜻으로 섞어 쓰는 말. 한쪽으로 찾아도 다른 쪽으로 적힌 노트와 도구가 나온다 (도구 창고 찾기도 쓴다)
 _SAME = {w: [o for o in g if o != w] for g in (x.split() for x in (
     "ppt pptx 피피티 파워포인트 powerpoint 발표자료 슬라이드 slide|gpt chatgpt 지피티 챗지피티|클로드 claude|제미나이 gemini|코덱스 codex|"
-    "깃허브 github|유튜브 youtube|옵시디언 obsidian|노션 notion|엑셀 excel|한글 hwp|홈페이지 웹사이트 사이트 website|러스트 rust|폰 휴대폰 핸드폰 스마트폰 공기계|"
-    "크롤링 crawl|스크래핑 scrap|리뷰 review|브라우저 brows 크롬 chrom|디자인 design|토큰 token|메모리 memory|테스트 test|에이전트 agent|게임 game|"
+    "깃허브 github|유튜브 youtube|옵시디언 obsidian|노션 notion|엑셀 excel|한글 hwp|홈페이지 웹사이트 사이트 랜딩 website|러스트 rust|폰 휴대폰 핸드폰 스마트폰 공기계|"
+    "크롤링 crawl 스크래핑 scrap 긁어서 긁어|리뷰 review|브라우저 brows 크롬 chrom|디자인 design|토큰 token|메모리 memory|테스트 test|에이전트 agent|게임 game|"
     "이미지 image|다이어그램 diagram|데이터베이스 database|마케팅 market|로고 logo|프롬프트 prompt|워크플로 workflow|"
     "터미널 terminal|디버깅 debugg|보안 security|코드 code").split("|")) for w in g}
 _TAIL_RE = re.compile(r"(?<=[가-힣]{2})(?:에서|으로|하는|하기|하고|하게|해서|했던|이랑|까지|부터|처럼|이나|은|는|이|가|을|를|에|로|와|과|랑|도|만|의|나|한|할|된)$")

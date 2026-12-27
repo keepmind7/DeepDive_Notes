@@ -3480,18 +3480,35 @@ def test_mcp_server_searches_toolbox_read_only(notes_dir):
     call = lambda i, name, **args: ask(i, "tools/call", name=name, arguments=args)
     sent = [ask(1, "initialize", protocolVersion="2025-06-18"), {"jsonrpc": "2.0", "method": "notifications/initialized"},
             ask(2, "tools/list"), call(3, "search_tools", query="픽셀 이펙트"), call(4, "search_tools", query="kubernetes"),
-            call(5, "get_tool", key="gh:example/demo-fx"), call(6, "get_tool", key="gh:none/none"), ask(7, "no/such")]
+            call(5, "get_tool", key="gh:example/demo-fx"), call(6, "get_tool", key="gh:none/none"), ask(7, "no/such"),
+            call(8, "search_notes", query="픽셀 이펙트"), call(9, "get_note", id=nid)]
     run = subprocess.run([sys.executable, str(config.ROOT / "mcp_server.py")], input="\n".join(json.dumps(m) for m in sent).encode(),
                          capture_output=True, timeout=60, cwd=notes_dir.parent, env={**os.environ, "NOTES_DIR": str(notes_dir)})
     got = {m["id"]: m for m in map(json.loads, run.stdout.decode("utf-8").splitlines())}
-    assert sorted(got) == [1, 2, 3, 4, 5, 6, 7], run.stderr.decode("utf-8", "replace")
+    assert sorted(got) == [*range(1, 10)], run.stderr.decode("utf-8", "replace")
     text = lambda i: got[i]["result"]["content"][0]["text"]
     assert got[1]["result"]["protocolVersion"] == "2025-06-18" and "search_tools" in got[1]["result"]["instructions"]
-    assert [x["name"] for x in got[2]["result"]["tools"]] == ["search_tools", "get_tool", "save_tool"]
+    assert [x["name"] for x in got[2]["result"]["tools"]] == ["search_notes", "get_note", "search_tools", "get_tool", "save_tool"]
     assert json.loads(text(3))["items"][0]["key"] == "gh:example/demo-fx" and json.loads(text(4))["items"] == []
     assert json.loads(text(5))["notes"][0]["title"] == "픽셀 이펙트 모음"
+    assert json.loads(text(8))["notes"][0]["tools"] == ["demo-fx"] and "픽셀 게임 이펙트" in json.loads(text(9))["summary"]
     assert got[6]["result"]["isError"] and got[7]["error"]["code"] == -32601
     assert {p: p.read_bytes() for p in notes_dir.rglob("*") if p.is_file()} == before
+
+
+def test_chat_gets_matching_notes_and_tools(notes_dir, monkeypatch):
+    """채팅을 치면 그 일에 맞는 노트와 도구만 함께 보낸다. 이미 보낸 것, 안 맞는다고 표시한 도구, 하던 일을 시키는 말에는 보내지 않는다."""
+    from app import installed, recall, toolbox as T
+    monkeypatch.setattr(installed, "scan", lambda: {"tools": [{"name": "logo-maker", "type": "스킬", "where": ["claude"], "uses": 1, "last_used": ""}]})
+    for title, summary in (("로고 만드는 스킬", "- [logo-maker](https://github.com/example/logo-maker) — 로고를 SVG로 디자인하는 스킬\n- [logo-zip](https://github.com/example/logo-zip) — 로고 파일을 묶는 도구"),
+                           ("집에서 김치 담그기", "- 배추를 소금에 절인다"), ("주식 용어", "- 배당은 이익을 나누는 것이다"), ("달리기 자세", "- 발을 몸 아래에 딛는다")):
+        (notes_dir / _done_note(notes_dir, title, "글") / "summary.md").write_text(summary, encoding="utf-8")
+    T.save_user("gh:example/logo-zip", status="안 맞음")
+    got = recall.attach("우리 가게 로고를 디자인해 줘")
+    assert "로고 만드는 스킬" in got["text"] and re.search(r"logo-maker \(\w+, 설치됨\)", got["text"])
+    assert "logo-zip (" not in got["text"] and "김치" not in got["text"] and len(got["keys"]) == 2
+    assert recall.attach("로고 색을 바꿔 줘", got["keys"]) == {}
+    assert recall.attach("응 커밋하고 푸시해") == recall.attach("비행기 표 예매") == recall.attach("") == {}
 
 
 def test_tools_found_outside_stay_in_the_warehouse(notes_dir, tmp_path_factory, monkeypatch):
@@ -3551,7 +3568,7 @@ def test_plugin_connects_before_app_was_started(notes_dir, tmp_path_factory):
         return json.loads(p.stdout.readline())["result"]
     search = lambda i: ask(i, "tools/call", name="search_tools", arguments={"query": "픽셀"})
     try:
-        assert ask(1, "initialize")["serverInfo"]["name"] == "deepdive-notes" and len(ask(2, "tools/list")["tools"]) == 3
+        assert ask(1, "initialize")["serverInfo"]["name"] == "deepdive-notes" and len(ask(2, "tools/list")["tools"]) == 5
         off = search(3)
         assert off["isError"] and "run." in off["content"][0]["text"]
         (home / ".deepdive-notes").write_text(str(config.ROOT), encoding="utf-8")

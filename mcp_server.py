@@ -1,4 +1,4 @@
-"""도구 창고 MCP 서버. Claude Code·Codex가 표준 입출력으로 띄운다. 8799 서버가 꺼져 있어도 된다.
+"""노트와 도구 창고 MCP 서버. Claude Code·Codex가 표준 입출력으로 띄운다. 8799 서버가 꺼져 있어도 된다.
 쓰는 것은 save_tool뿐이다 (밖에서 찾아 쓰기로 한 도구를 notes/_toolbox.json에 넣는다).
 
 등록: claude mcp add -s user deepdive -- py <이 파일의 전체 경로>
@@ -7,7 +7,7 @@
 import json
 import sys
 
-from app import config, toolbox
+from app import config, installed, recall, toolbox
 from app.redact import redact_text
 
 # 도구 설명은 플러그인과 한 벌이다 (플러그인은 앱 폴더가 없을 때도 이것으로 답한다)
@@ -17,15 +17,14 @@ SPEC = json.loads((config.ROOT / "plugin" / "tools.json").read_text("utf-8"))
 def _brief(it: dict) -> dict:
     out = {"key": it["key"], "name": it["name"], "type": it["type"], "theme": it["theme"], "url": it["url"],
            "desc": it["desc"], "status": it["status"], "star": it["star"], "memo": it["memo"], "notes": len(it["sources"]),
-           "found_outside": it["found"][-1]["date"] if it["found"] else ""}
+           "installed": it["installed"], "found_outside": it["found"][-1]["date"] if it["found"] else ""}
     return {k: v for k, v in out.items() if v}
 
 
-def search_tools(query: str, type: str = "", limit: int = 8, loose: bool = False) -> dict:
-    """loose: 조금만 겹쳐도 준다. 창고 알림(plugin/hooks/register.tsx)만 쓰므로 tools.json에는 적지 않는다."""
-    items = toolbox.collect()
+def search_tools(query: str, type: str = "", limit: int = 8) -> dict:
+    items = installed.mark(toolbox.collect())
     searched = sum(1 for i in items if not type or i["type"] == type)
-    ranked = toolbox.search(query, items, loose)
+    ranked = toolbox.search(query, items)
     found = [_brief(i) for i in ranked if not type or i["type"] == type][:max(1, min(int(limit), 20))]
     # 종류를 정해 찾았는데 다른 종류가 더 잘 맞으면 그것도 알린다 ('브라우저 자동화 스킬'을 찾는데 창고에는 MCP로 있는 경우)
     others = [_brief(i) for i in ranked[:3] if type and i["type"] != type]
@@ -45,11 +44,20 @@ def search_tools(query: str, type: str = "", limit: int = 8, loose: bool = False
 
 
 def get_tool(key: str) -> dict:
-    it = next((i for i in toolbox.collect() if i["key"].lower() == key.lower()), None)
+    it = next((i for i in installed.mark(toolbox.collect()) if i["key"].lower() == key.lower()), None)
     if not it:
         raise ValueError(f"창고에 없는 key: {key}")
     return {**_brief(it), "about": toolbox.about(it["key"]), "installs": it["installs"], "notes": [{k: s[k] for k in ("title", "date", "line")} for s in it["sources"]],
             "found": it["found"]}
+
+
+def search_notes(query: str, limit: int = 5, attach: bool = False, skip: list = ()) -> dict:
+    """attach·skip: 채팅마다 함께 보낼 목록을 찾는다. 자동 연결(plugin/hooks/register.ts)만 쓰므로 tools.json에는 적지 않는다."""
+    return recall.attach(query, skip) if attach else recall.search(query, limit)
+
+
+def get_note(id: str, query: str = "") -> dict:
+    return recall.read(id, query)
 
 
 def save_tool(name: str, type: str, theme: str, url: str, desc: str, install: str = "", why: str = "") -> dict:
@@ -73,7 +81,7 @@ def handle(msg: dict) -> dict | None:
             result = {"tools": SPEC["tools"]}
         case "tools/call":
             try:
-                run = {"search_tools": search_tools, "get_tool": get_tool, "save_tool": save_tool}[params.get("name")]
+                run = {f.__name__: f for f in (search_notes, get_note, search_tools, get_tool, save_tool)}[params.get("name")]
                 text, failed = json.dumps(run(**(params.get("arguments") or {})), ensure_ascii=False, indent=1), False
             except Exception as e:
                 text, failed = f"{type(e).__name__}: {e}", True

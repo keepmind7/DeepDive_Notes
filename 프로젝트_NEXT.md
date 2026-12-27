@@ -21,7 +21,8 @@
 - [x] `find-my-skills` 스킬: `find-skills`를 바꿔 내 창고 → 외부(skills.sh, GitHub, 웹) 순서로 찾기
 - [x] Claude Code에 등록 (MCP, 스킬)
 - [x] Codex에 등록 (MCP, 스킬, `~/.codex/AGENTS.md` 한 줄)
-- [x] 창고 알림: Claude Code에 일을 시키면 맞는 도구를 입력창 위에 한 줄로 알림 (mod)
+- [x] 노트 내용 검색: `search_notes`, `get_note`로 AI가 내 노트를 찾아 읽고 제목을 알려 줌
+- [x] 자동 연결: Claude Code에서 채팅만 쳐도 맞는 노트와 도구를 함께 보냄 (mod, 앞의 창고 알림을 대신함)
 
 끝난 기준: 다른 폴더에서 "이런 작업에 쓸 도구 있어?"라고 물으면 창고 항목이 나온다.
 

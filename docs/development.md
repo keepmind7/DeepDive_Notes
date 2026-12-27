@@ -31,8 +31,9 @@ flowchart LR
 | `app/sync.py` | 노트 동기화: `notes/`를 비공개 GitHub 저장소와 합침 |
 | `app/usage.py` / `app/redact.py` | 남은 사용량 / 기본 키·토큰 가리기 |
 | `app/static/` | 화면. `index.html`, `app.css`, `guide.js`, `village.js`와 함께 넣어 둔 라이브러리 |
-| `mcp_server.py` / `plugin/` | 창고에서 찾고 새로 고른 도구를 넣는 MCP / 플러그인과 `find-my-skills` 스킬 |
-| `plugin/hooks/` | 창고 알림 (Claude Code mod). Codex는 이 형식을 읽지 못해 `.codex-plugin/plugin.json`의 빈 `hooks`로 건너뛰게 한다 |
+| `mcp_server.py` / `plugin/` | 노트와 창고에서 찾고 새로 고른 도구를 넣는 MCP / 플러그인과 `find-my-skills` 스킬 |
+| `app/recall.py` | 노트 찾기·읽기, 채팅에 함께 보낼 노트와 도구 고르기 |
+| `plugin/hooks/` | 내 노트 자동 연결 (Claude Code mod): 채팅마다 `search_notes`의 `attach`로 찾은 목록을 함께 보냄. Codex는 이 형식을 읽지 못해 `.codex-plugin/plugin.json`의 빈 `hooks`로 건너뛰게 한다 |
 | `prompts/` | agy·claude 지시문 |
 
 ## 노트 저장
