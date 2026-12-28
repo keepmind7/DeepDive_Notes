@@ -3,7 +3,7 @@
 - notes 폴더가 그 저장소에 연결되어 있어야 한다 (README '노트 보관'). 공개 저장소면 올리지 않는다.
 - 먼저 이 PC의 것을 커밋하고 합치므로, 어느 쪽 내용이든 저장소 기록에 남는다.
 - 양쪽에서 고쳤으면 임시 폴더에서 다 합친 뒤 한 번에 옮긴다 (합치는 도중의 파일을 앱이 읽지 않게).
-  메모·채팅은 둘 다 남기고, 요약·원문은 최근에 고친 쪽을, 노트 정보와 도구 표시는 칸마다 고친 쪽을 쓴다.
+  메모·채팅은 둘 다 남기고, 요약·원문은 나중에 요약한 쪽을, 노트 정보와 도구 표시는 칸마다 고친 쪽을 쓴다.
 - 다른 PC에서 지운 노트는 휴지통으로 옮긴다. 한쪽에서 지우고 한쪽에서 고쳤으면 고친 노트를 살린다.
 """
 import json
@@ -179,9 +179,11 @@ def _merge(base: str, mine: str, other: str) -> tuple[str, list[str]]:
             if not a or not b:   # 한쪽에서 지웠거나 정보가 깨졌다: 온전한 쪽을 통째로 살린다
                 _git("checkout", "-q", mine if a or not b else other, "--", nid, cwd=tree)
                 continue
-            late = str(b.get("updated_at") or "") > str(a.get("updated_at") or "")
-            new, old, side = (b, a, other) if late else (a, b, mine)
             body = [n for n in names if n not in _KEEP_BOTH]
+            edited = lambda m: str(m.get("updated_at") or "")
+            made = lambda m: (str(m.get("summarized_at") or ""), edited(m))   # updated_at은 제목만 고쳐도 바뀌어 어느 요약이 새것인지 모른다
+            when = made if body else edited
+            new, old, side = (b, a, other) if when(b) > when(a) else (a, b, mine)
             if body:   # 요약과 원문은 짝이 맞아야 하므로 같은 쪽에서 가져온다
                 picked.append(nid)
                 body = [p for p in _paths("ls-tree", "-r", "--name-only", "-z", side, "--", f"{nid}/", cwd=tree) if p.split("/", 1)[1] not in _KEEP_BOTH]
@@ -189,7 +191,13 @@ def _merge(base: str, mine: str, other: str) -> tuple[str, list[str]]:
                 for n in names:   # 그쪽에는 없는 파일이면 짝이 맞지 않는 것이라 뺀다
                     if n not in _KEEP_BOTH and f"{nid}/{n}" not in body:
                         (tree / nid / n).unlink(missing_ok=True)
-            (tree / nid / "meta.json").write_text(json.dumps(_merge3(_json(base, f"{nid}/meta.json") or {}, new, old), ensure_ascii=False, indent=2), encoding="utf-8")
+            was = _json(base, f"{nid}/meta.json") or {}
+            meta = _merge3(was, new, old)
+            for k in ("title", "tags"):   # 손으로 고친 제목·태그는 다시 요약하며 붙은 것보다 먼저다
+                hand = [m for m in (a, b) if m.get(f"{k}_locked") and k in m]
+                if hand and a.get(k) != was.get(k) != b.get(k):
+                    meta[k] = max(hand, key=edited)[k]
+            (tree / nid / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         _git("add", "-A", cwd=tree)
         files = _paths("ls-files", "-z", cwd=tree)   # 한쪽에서 지운 노트에 다른 쪽의 새 파일(메모 등)만 남았으면 노트를 통째로 살린다
         whole = {p.split("/")[0] for p in files if p.endswith("/meta.json")}

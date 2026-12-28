@@ -9,11 +9,14 @@ Claude·Codex가 밖에서 찾아 쓰기로 한 도구(found)만 notes/_toolbox.
 """
 import copy
 import functools
+import hashlib
 import json
 import math
 import re
 import threading
+import time
 from datetime import datetime
+from pathlib import Path
 
 from . import config, pipeline as P
 from .redact import redact_text
@@ -24,7 +27,38 @@ TYPES = ("스킬", "플러그인", "MCP", "오픈소스")
 MEMO_MAX = 4000
 PICKS_MAX = 20   # 저장소 하나에서 골라 쓴 도구 수
 _KEY = re.compile(r"(?:gh|plugin|mcp):[\w./@-]{1,200}|extra:[\w ./@-]{1,200}")
-_lock = threading.Lock()
+
+
+class _FileLock:
+    """창고 파일을 읽고-고치고-쓰는 동안의 잠금 (with). 앱과 MCP는 다른 프로세스라, 프로세스 안의 잠금만으로는 서로 덮어쓴다."""
+
+    def __init__(self):
+        self._inside, self._depth, self._file = threading.RLock(), 0, None
+
+    def __enter__(self):
+        self._inside.acquire()
+        try:
+            if not self._depth:
+                config.NOTES_DIR.mkdir(parents=True, exist_ok=True)
+                until = time.monotonic() + 10
+                while not (f := P.try_lock(config.NOTES_DIR / "_toolbox.lock")):
+                    if time.monotonic() > until:
+                        raise P.UserError("다른 곳에서 도구 창고를 저장하고 있어 멈췄습니다. 잠시 뒤 다시 시도해 주세요")
+                    time.sleep(0.02)
+                self._file = f
+            self._depth += 1
+        except BaseException:
+            self._inside.release()
+            raise
+
+    def __exit__(self, *_):
+        self._depth -= 1
+        if not self._depth:
+            self._file.close()
+        self._inside.release()
+
+
+_lock = _FileLock()
 
 # 테마 = 어디에 쓰는 도구인가 (보여 주는 순서, 픽셀 마을의 구역). 분류는 이름·저장소 → 설명·노트 속 문장 순으로 아래 규칙을
 # 차례로 맞춰 본다. 노트 태그는 보지 않는다 (여러 도구를 소개한 노트에서는 다른 도구의 태그가 섞인다).
@@ -406,6 +440,29 @@ def _explain(told: list[tuple[int, str]], it: dict) -> tuple[str, str]:
 _scan_cache: dict[str, tuple[str, tuple]] = {}   # 노트 id → (요약 글, (_scan 결과 둘, 설명이 있을 만한 줄, 가린 글))
 _collect_cache: dict = {"key": None, "items": None, "about": {}}   # 내 표시를 붙이기 전의 목록
 _cache_lock = threading.Lock()
+# 새로 켠 프로세스(대화마다 하나씩 뜨는 MCP)는 기억이 비어 있어 노트 200개에 2~3초가 걸린다. 그래서 마지막 목록을 파일에도 남긴다.
+# 노트나 이 규칙(코드)이 바뀌면 쓰지 않고 다시 만든다. 지워도 되고, 노트 저장소에는 올리지 않는다.
+CACHE_FILE = "_toolbox.cache.json"
+_CODE = hashlib.sha1(b"".join(Path(__file__).with_name(f"{n}.py").read_bytes() for n in ("toolbox", "pipeline", "redact"))).hexdigest()
+
+
+def _collect_saved(notes: list[tuple[dict, str]]) -> tuple[list[dict], dict[str, str]]:
+    """_collect와 같다. 같은 노트로 만들어 둔 파일이 있으면 그것을 쓴다."""
+    path = config.NOTES_DIR / CACHE_FILE
+    key = hashlib.sha1(json.dumps([_CODE, [(m["id"], m.get("title"), m.get("created_at"), m.get("tags"), t) for m, t in notes]]).encode()).hexdigest()
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if saved["key"] == key:
+            return saved["items"], saved["about"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    items, about = _collect(notes)
+    if notes:
+        try:
+            P._write_atomic(path, json.dumps({"key": key, "items": items, "about": about}))
+        except OSError:   # 다른 프로세스가 같은 파일을 쓰는 중이면 다음에 남긴다
+            pass
+    return items, about
 
 
 def _scan_note(nid: str, text: str) -> tuple:
@@ -434,7 +491,7 @@ def collect() -> list[dict]:
                                         for m, t in notes))
     with _cache_lock:
         if _collect_cache["key"] != key:
-            items, about = _collect(notes)
+            items, about = _collect_saved(notes)
             for nid in set(_scan_cache) - {m["id"] for m, _ in notes}:   # 지운 노트·다시 처리 중인 노트
                 _scan_cache.pop(nid, None)
             _collect_cache.update(key=key, items=items, about=about)
@@ -725,7 +782,6 @@ def save_user(key: str, star: bool | None = None, status: str | None = None, mem
             data[key] = cur
         else:
             data.pop(key, None)
-        config.NOTES_DIR.mkdir(parents=True, exist_ok=True)
         if old is not None:   # 마지막 정상본을 남겨 둔다
             P._write_atomic(config.NOTES_DIR / f"{USER_FILE}.bak", old)
         P._write_atomic(config.NOTES_DIR / USER_FILE, json.dumps(data, ensure_ascii=False, indent=2))
@@ -755,26 +811,29 @@ def save_found(name: str, type: str, theme: str, url: str, desc: str, install: s
     else:
         key = "extra:" + re.sub(r"[^\w./@-]+", "-", name.lower()).strip("-")
     was = {k for it in collect() for k in _keys(it)}
-    old = [p for p in _picks(load_user().get(key)) if p["name"].lower() != name.lower()]
-    save_user(key, found=[*old, {"name": name, "type": type, "theme": theme, "url": url, "desc": desc, "installs": installs, "why": why,
-                                 "date": datetime.now().strftime("%Y-%m-%d")}][-PICKS_MAX:])
+    pick = {"name": name, "type": type, "theme": theme, "url": url, "desc": desc, "installs": installs, "why": why, "date": datetime.now().strftime("%Y-%m-%d")}
+    with _lock:
+        old = [p for p in _picks(_read_user()[0].get(key)) if p["name"].lower() != name.lower()]
+        save_user(key, found=[*old, pick][-PICKS_MAX:])
     return {"key": key, "name": name, "new": key not in was}
 
 
 def merge_user(entries) -> int:
     """다른 PC에서 가져온 표시 중 여기에 없는 것만 더한다. 더한 수를 돌려준다."""
-    mine, added = load_user(), 0
-    for key, u in (entries.items() if isinstance(entries, dict) else ()):
-        fields = {k: v for k, v in _entry(u).items() if v and key not in mine}
-        if (picks := _picks(u)) and not _picks(mine.get(key)):
-            fields["found"] = picks
-        if not fields:
-            continue
-        try:
-            save_user(key, **fields)
-            added += 1
-        except P.UserError:
-            pass
+    added = 0
+    with _lock:
+        mine = load_user()
+        for key, u in (entries.items() if isinstance(entries, dict) else ()):
+            fields = {k: v for k, v in _entry(u).items() if v and key not in mine}
+            if (picks := _picks(u)) and not _picks(mine.get(key)):
+                fields["found"] = picks
+            if not fields:
+                continue
+            try:
+                save_user(key, **fields)
+                added += 1
+            except P.UserError:
+                pass
     return added
 
 

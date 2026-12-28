@@ -3473,6 +3473,7 @@ def test_mcp_server_searches_toolbox_read_only(notes_dir):
     import os
     import subprocess
     import sys
+    from app import toolbox as T
     nid = _done_note(notes_dir, "픽셀 이펙트 모음", "글")
     (notes_dir / nid / "summary.md").write_text("- [demo-fx](https://github.com/example/demo-fx) — 픽셀 게임 이펙트", encoding="utf-8")
     before = {p: p.read_bytes() for p in notes_dir.rglob("*") if p.is_file()}
@@ -3493,7 +3494,7 @@ def test_mcp_server_searches_toolbox_read_only(notes_dir):
     assert json.loads(text(5))["notes"][0]["title"] == "픽셀 이펙트 모음"
     assert json.loads(text(8))["notes"][0]["tools"] == ["demo-fx"] and "픽셀 게임 이펙트" in json.loads(text(9))["summary"]
     assert got[6]["result"]["isError"] and got[7]["error"]["code"] == -32601
-    assert {p: p.read_bytes() for p in notes_dir.rglob("*") if p.is_file()} == before
+    assert {p: p.read_bytes() for p in notes_dir.rglob("*") if p.is_file() and p.name != T.CACHE_FILE} == before
 
 
 def test_chat_gets_matching_notes_and_tools(notes_dir, monkeypatch):
@@ -3550,6 +3551,54 @@ def test_tools_found_outside_stay_in_the_warehouse(notes_dir, tmp_path_factory, 
     monkeypatch.setattr(config, "NOTES_DIR", here)
     assert c.delete("/api/toolbox", params={"key": "gh:example/table-grab"}).status_code == 200
     assert [x["key"] for x in T.collect()] == ["gh:example/demo-fx"]
+
+
+def test_app_and_mcp_saving_at_once_keep_both(notes_dir, monkeypatch):
+    """화면에서 메모를 저장하는 사이에 MCP(다른 프로세스)가 도구를 넣어도 둘 다 남는다."""
+    import os
+    import subprocess
+    import sys
+    from app import toolbox as T
+    T.save_user("gh:a/b", star=True)
+    call = lambda i, method, **params: json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}).encode() + b"\n"
+    mcp = subprocess.Popen([sys.executable, str(config.ROOT / "mcp_server.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           env={**os.environ, "NOTES_DIR": str(notes_dir)})
+    mcp.stdin.write(call(1, "initialize"))
+    mcp.stdin.flush()
+    mcp.stdout.readline()
+    write, tool = P._write_atomic, {"name": "table-grab", "type": "오픈소스", "theme": "기타", "url": "https://github.com/example/table-grab", "desc": "표 추출"}
+
+    def while_mcp_saves(path, text):   # 화면이 파일을 읽고 아직 쓰지 않은 때
+        if not mcp.stdin.closed:
+            try:
+                mcp.communicate(call(2, "tools/call", name="save_tool", arguments=tool), timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+        write(path, text)
+    monkeypatch.setattr(P, "_write_atomic", while_mcp_saves)
+    T.save_user("gh:a/b", memo="화면에서 쓴 메모")
+    mcp.communicate(timeout=30)
+    saved = T.load_user()
+    assert saved["gh:a/b"] == {"star": True, "memo": "화면에서 쓴 메모"} and saved["gh:example/table-grab"]["found"][0]["name"] == "table-grab"
+
+
+def test_new_process_reuses_the_tool_list(notes_dir, monkeypatch):
+    """새 대화의 첫 말이 늦지 않게, 노트가 그대로면 다른 프로세스가 만들어 둔 목록을 쓴다. 요약이 바뀌면 다시 만든다."""
+    from app import toolbox as T
+
+    def new_process():
+        T._collect_cache.update(key=None, items=None, about={})
+        T._scan_cache.clear()
+    nid = _done_note(notes_dir, "픽셀 이펙트 모음", "글")
+    (notes_dir / nid / "summary.md").write_text("- [demo-fx](https://github.com/example/demo-fx) — 픽셀 게임 이펙트", encoding="utf-8")
+    made, about = T.collect(), T.about("gh:example/demo-fx")
+    new_process()
+    with monkeypatch.context() as m:
+        m.setattr(T, "_scan", lambda text: pytest.fail("노트를 다시 훑었다"))
+        assert T.collect() == made and T.about("gh:example/demo-fx") == about
+    (notes_dir / nid / "summary.md").write_text("- [other-fx](https://github.com/example/other-fx) — 다른 도구", encoding="utf-8")
+    new_process()
+    assert [x["key"] for x in T.collect()] == ["gh:example/other-fx"]
 
 
 def test_plugin_connects_before_app_was_started(notes_dir, tmp_path_factory):
@@ -3933,6 +3982,23 @@ def test_sync_keeps_what_both_computers_wrote(two_pcs):
     _sh(there, "pull", "-q", "origin", "main")   # 다른 PC에서 받으면 똑같다
     assert (there / a / "memo.md").read_text("utf-8") == memo and not _sh(here, "status", "--porcelain")
     assert client().post("/api/sync").json()["same"] is True
+
+
+def test_sync_keeps_the_later_summary_and_hand_edits(two_pcs):
+    here, there = two_pcs
+    a, b = (m["id"] for m in sorted(P.list_notes(), key=lambda m: m["title"], reverse=True))
+    # 이 PC: 09시에 다시 요약하고 11시에 '하나'는 제목, '둘'은 태그를 손으로 고쳤다. 다른 PC: 10시에 다시 요약했다
+    for nid in (a, b):
+        _edit(there, nid, summary="10시 요약", tags=["10시"], summarized_at="2030-01-01T10:00:00", updated_at="2030-01-01T10:00:00")
+        _edit(here, nid, summary="09시 요약", tags=["09시"], summarized_at="2030-01-01T09:00:00", updated_at="2030-01-01T11:00:00")
+    _edit(here, a, title="고친 제목", title_locked=True)
+    _edit(here, b, tags=["손으로"], tags_locked=True)
+    _send(there)
+    assert client().post("/api/sync").json()["got"] == 2
+    for nid in (a, b):
+        assert [(here / nid / f).read_text("utf-8") for f in ("summary.md", "extract.md")] == ["10시 요약", "10시 원문"]
+        assert P.read_meta(nid)["summarized_at"] == "2030-01-01T10:00:00"
+    assert (P.read_meta(a)["title"], P.read_meta(a)["tags"], P.read_meta(b)["tags"]) == ("고친 제목", ["10시"], ["손으로"])
 
 
 def test_sync_deletes_into_trash_but_never_an_edited_note(two_pcs):

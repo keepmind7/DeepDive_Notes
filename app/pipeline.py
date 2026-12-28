@@ -2737,13 +2737,9 @@ class AlreadyRunning(RuntimeError):
 _instance_lock = None   # 열어 둔 잠금 파일 (프로세스가 끝나면 운영체제가 잠금을 푼다)
 
 
-def acquire_instance_lock() -> None:
-    """노트 폴더 하나에는 서버 하나만. run.bat을 두 번 실행하면 두 번째 서버가 포트 충돌로 꺼지기 전에
-    시작 정리(영상 임시 파일 삭제·진행 중 작업을 대기로 되돌림)를 해서 첫 서버의 작업을 망가뜨렸다.
-    uvicorn은 포트를 잡기 전에 시작 처리를 하므로, 시작 처리의 맨 앞에서 폴더 잠금부터 잡는다."""
-    global _instance_lock
-    config.NOTES_DIR.mkdir(parents=True, exist_ok=True)
-    f = open(config.NOTES_DIR / "_server.lock", "a+b")
+def try_lock(path: Path):
+    """파일을 잠가 연 채로 돌려준다. 다른 프로세스가 잠갔으면 None. 닫거나 프로세스가 끝나면 운영체제가 잠금을 푼다."""
+    f = open(path, "a+b")
     try:
         if os.name == "nt":
             import msvcrt
@@ -2752,10 +2748,22 @@ def acquire_instance_lock() -> None:
         else:
             import fcntl
             fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
     except OSError:
         f.close()
+        return None
+
+
+def acquire_instance_lock() -> None:
+    """노트 폴더 하나에는 서버 하나만. run.bat을 두 번 실행하면 두 번째 서버가 포트 충돌로 꺼지기 전에
+    시작 정리(영상 임시 파일 삭제·진행 중 작업을 대기로 되돌림)를 해서 첫 서버의 작업을 망가뜨렸다.
+    uvicorn은 포트를 잡기 전에 시작 처리를 하므로, 시작 처리의 맨 앞에서 폴더 잠금부터 잡는다."""
+    global _instance_lock
+    config.NOTES_DIR.mkdir(parents=True, exist_ok=True)
+    f = try_lock(config.NOTES_DIR / "_server.lock")
+    if not f:
         raise AlreadyRunning(f"이미 다른 DeepDive Notes 서버가 이 노트 폴더를 쓰고 있습니다 ({config.NOTES_DIR}). "
-                             "열려 있는 서버 창을 쓰거나, 그 창을 닫은 뒤 다시 실행하세요.") from None
+                             "열려 있는 서버 창을 쓰거나, 그 창을 닫은 뒤 다시 실행하세요.")
     _instance_lock = f
 
 

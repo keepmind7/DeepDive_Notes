@@ -47,7 +47,7 @@ flowchart LR
 | `memo.md` / `chat.jsonl` / `guide.json` | 내 메모 / 채팅 / 사용법에서 뽑은 것 |
 | `source.*` | 직접 넣은 글과 파일 |
 
-`notes/` 바로 아래의 `_toolbox.json`(즐겨찾기·메모, 밖에서 찾은 도구), `_village.json`(마을), `_graph_chat.jsonl`(노트 전체 채팅)은 모든 노트가 함께 쓴다.
+`notes/` 바로 아래의 `_toolbox.json`(즐겨찾기·메모, 밖에서 찾은 도구), `_village.json`(마을), `_graph_chat.jsonl`(노트 전체 채팅)은 모든 노트가 함께 쓴다. 앱과 MCP가 함께 고치는 `_toolbox.json`은 `_toolbox.lock`을 잠그고 쓴다. `_toolbox.cache.json`은 새 대화가 바로 찾도록 남겨 둔 도구 목록이라 지워도 다시 만들어진다.
 
 ## CLI를 부를 때 주의할 점
 
